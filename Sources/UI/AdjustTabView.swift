@@ -110,6 +110,10 @@ struct AdjustPanelState {
     /// once; this only tracks which one the panel is currently editing.
     var selectedToneCurveChannel: ToneCurveChannel = .composite
 
+    /// Which editor the Curve section shows: the point curve (with its channel picker) or the Parametric region curve.
+    /// Presentation-only; both edits stay in `EditState` whichever is shown.
+    var curveMode: CurveMode = .point
+
     /// Color Grading Slice B: which of the 4 wheels (3 tonal ranges + Global) the section's
     /// single shared `ColorGradingWheelView` currently shows/edits.
     /// Presentation-only, exactly like `selectedSelectiveColorBand`/
@@ -450,6 +454,57 @@ struct AdjustTabView: View {
             Text("Applies on top of the Light sliders.")
                 .font(.caption2)
                 .foregroundStyle(Theme.textSecondary)
+            Picker("", selection: $panel.curveMode) {
+                ForEach(CurveMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .labelsHidden()
+            .accessibilityLabel("Curve mode")
+            if panel.curveMode == .parametric {
+                parametricCurveBody
+            } else {
+                pointCurveBody
+            }
+        }
+        .onAppear {
+            // Open on Parametric when that is the only kind of curve edit the photo has.
+            if document.editState.hasRegionCurveEdit && !hasPointCurveEdit { panel.curveMode = .parametric }
+        }
+    }
+
+    private var hasPointCurveEdit: Bool {
+        let s = document.editState
+        return !s.toneCurvePoints.isEmpty || !s.toneCurvePointsRed.isEmpty || !s.toneCurvePointsGreen.isEmpty || !s.toneCurvePointsBlue.isEmpty
+    }
+
+    /// Parametric mode: the region canvas with its split thumbs, then the four region amounts (Lightroom's order, top of the tone range first).
+    private var parametricCurveBody: some View {
+        Group {
+            RegionCurveView(
+                state: document.editState,
+                splitLow: $document.editState.regionSplitLow,
+                splitMid: $document.editState.regionSplitMid,
+                splitHigh: $document.editState.regionSplitHigh,
+                histogramData: document.histogramData
+            )
+            EditSliderRow(label: "Highlights", value: $document.editState.regionHighlights, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f%%", $0 * 100) }
+            EditSliderRow(label: "Lights", value: $document.editState.regionLights, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f%%", $0 * 100) }
+            EditSliderRow(label: "Darks", value: $document.editState.regionDarks, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f%%", $0 * 100) }
+            EditSliderRow(label: "Shadows", value: $document.editState.regionShadows, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f%%", $0 * 100) }
+            if hasPointCurveEdit {
+                Text("A point curve is also applied (Point mode).")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            Button("Reset Parametric") { document.resetRegionCurve() }
+                .buttonStyle(FlatButtonStyle(fullWidth: true))
+                .disabled(!document.editState.hasRegionCurveEdit)
+        }
+    }
+
+    private var pointCurveBody: some View {
+        Group {
             targetedButton(.curve)
             // Curves v2 slice 3: which of the four curves the canvas below
             // shows/edits. A segmented `Picker` (the house pattern for a

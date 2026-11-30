@@ -21,6 +21,10 @@ enum TargetedAdjustmentRules {
         return Availability(isEnabled: true, help: instruction(for: tool))
     }
 
+    /// The Curve tool's button lives in the Curve section's POINT mode only: in Parametric mode it (and its Stop button) is hidden, so
+    /// that must disarm the tool just as collapsing the section does.
+    static func curveToolButtonVisible(sectionOpen: Bool, pointModeShown: Bool) -> Bool { sectionOpen && pointModeShown }
+
     /// Whether the section holding the armed tool's button is expanded (its Stop button is hidden otherwise). `true` for no tool.
     static func sectionIsOpen(tool: TargetedTool?, curveExpanded: Bool, selectiveColorExpanded: Bool, blackAndWhiteExpanded: Bool) -> Bool {
         switch tool {

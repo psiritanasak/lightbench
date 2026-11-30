@@ -2330,6 +2330,17 @@ final class ImageDocumentModel: ObservableObject {
         applyHistoryState(history.current)
     }
 
+    /// "Reset Parametric": the four region amounts and the three splits, one labelled history step.
+    func resetRegionCurve() {
+        finalizePendingCommit()
+        var next = editState
+        next.regionHighlights = 0; next.regionLights = 0; next.regionDarks = 0; next.regionShadows = 0
+        next.regionSplitLow = 0.25; next.regionSplitMid = 0.5; next.regionSplitHigh = 0.75
+        guard next != editState else { return }
+        history.commit(next, summary: "Reset Parametric Curve")
+        applyHistoryState(history.current)
+    }
+
     /// Curves v2 slice 2B's "Reset Curve", extended in slice 3 to take
     /// WHICH curve — clears exactly `channel`'s own point array, leaving
     /// the other three (and the parametric Shadows/Highlights/Black Point

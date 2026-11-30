@@ -96,6 +96,16 @@ final class TargetedAdjustmentWiringTests: XCTestCase {
         XCTAssertTrue(String(text[edge.lowerBound...].prefix(200)).contains("interactionMode = .none"))
     }
 
+    func testCurveToolButtonIsHiddenInParametricMode() throws {
+        XCTAssertTrue(TargetedAdjustmentRules.curveToolButtonVisible(sectionOpen: true, pointModeShown: true))
+        XCTAssertFalse(TargetedAdjustmentRules.curveToolButtonVisible(sectionOpen: true, pointModeShown: false), "Parametric mode hides the Stop button, so it must disarm")
+        XCTAssertFalse(TargetedAdjustmentRules.curveToolButtonVisible(sectionOpen: false, pointModeShown: true))
+        // ContentView must feed the rule through this helper (a source pin: the bare isOpen(.curve) was the bug).
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/UI/ContentView.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("curveToolButtonVisible(sectionOpen: adjustPanel.editSections.isOpen(.curve), pointModeShown: adjustPanel.curveMode == .point)"))
+    }
+
     func testSectionOpenRule() {
         func open(_ tool: TargetedTool?, _ c: Bool, _ s: Bool, _ b: Bool) -> Bool {
             TargetedAdjustmentRules.sectionIsOpen(tool: tool, curveExpanded: c, selectiveColorExpanded: s, blackAndWhiteExpanded: b)

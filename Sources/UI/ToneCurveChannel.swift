@@ -74,3 +74,11 @@ enum ToneCurveChannelLabels {
         editedCaption(editedChannels: edited) ?? " "
     }
 }
+
+/// The Curve section's two editors (presentation only).
+enum CurveMode: String, CaseIterable, Identifiable {
+    case point = "Point"
+    case parametric = "Parametric"
+
+    var id: String { rawValue }
+}

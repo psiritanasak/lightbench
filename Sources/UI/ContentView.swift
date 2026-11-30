@@ -454,7 +454,8 @@ struct ContentView: View {
     /// (like Point Color's section-collapse disarm).
     private var targetedSectionOpen: Bool {
         TargetedAdjustmentRules.sectionIsOpen(
-            tool: targetedTool, curveExpanded: adjustPanel.editSections.isOpen(.curve),
+            tool: targetedTool,
+            curveExpanded: TargetedAdjustmentRules.curveToolButtonVisible(sectionOpen: adjustPanel.editSections.isOpen(.curve), pointModeShown: adjustPanel.curveMode == .point),
             selectiveColorExpanded: adjustPanel.editSections.isOpen(.selectiveColor),
             blackAndWhiteExpanded: adjustPanel.editSections.isOpen(.blackAndWhite))
     }

@@ -462,3 +462,155 @@ struct ToneCurveEditorView: View {
             + "output \(Int(round(clampedY * 100))) percent."
     }
 }
+
+// MARK: - Parametric (region) curve canvas
+
+/// The Parametric mode's canvas: the histogram, the four region bands, the curve the four region amounts build (read-only: the amounts
+/// are edited with the sliders under it) and, below, three draggable split thumbs. Drawn on the sRGB-encoded tone axis, the same axis the
+/// histogram uses. Split drags are horizontal only and start after a small movement, so a vertical scroll of the sidebar over the canvas is
+/// never taken as a drag; a double-click on a thumb resets that split. All geometry is `RegionToneCurve` (pure, tested).
+struct RegionCurveView: View {
+    let state: EditState
+    @Binding var splitLow: Double
+    @Binding var splitMid: Double
+    @Binding var splitHigh: Double
+    let histogramData: HistogramData
+
+    private static let canvasInset: CGFloat = 10
+    private static let thumbBarHeight: CGFloat = 26
+    private static let thumbWidth: CGFloat = 14
+
+    /// The split value when a drag began (nil between drags); the thumb follows start + translation, so it never jumps to the pointer.
+    /// Keyed with the drag's own `startLocation` so a start left behind by a dropped `onEnded` is recaptured by the next drag.
+    @State private var dragStart: [RegionToneCurve.Split: (location: CGPoint, value: Double)] = [:]
+
+    private var splits: (low: Double, mid: Double, high: Double) {
+        RegionToneCurve.sanitizedSplits(low: splitLow, mid: splitMid, high: splitHigh)
+    }
+
+    private func value(of split: RegionToneCurve.Split) -> Double {
+        switch split {
+        case .low: return splits.low
+        case .mid: return splits.mid
+        case .high: return splits.high
+        }
+    }
+
+    private func write(_ s: (low: Double, mid: Double, high: Double)) {
+        if s.low != splitLow { splitLow = s.low }
+        if s.mid != splitMid { splitMid = s.mid }
+        if s.high != splitHigh { splitHigh = s.high }
+    }
+
+    private static func name(of split: RegionToneCurve.Split) -> String {
+        switch split {
+        case .low: return "Shadows / Darks split"
+        case .mid: return "Darks / Lights split"
+        case .high: return "Lights / Highlights split"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: Theme.Space.xs) {
+            canvas
+                .aspectRatio(1, contentMode: .fit)
+                .frame(minHeight: 140, maxHeight: 220)
+                .background(Color.black.opacity(0.2))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.s))
+                .accessibilityHidden(true)
+            splitBar
+        }
+    }
+
+    private var canvas: some View {
+        GeometryReader { proxy in
+            let plotRect = CGRect(
+                x: Self.canvasInset, y: Self.canvasInset,
+                width: max(proxy.size.width - 2 * Self.canvasInset, 0),
+                height: max(proxy.size.height - 2 * Self.canvasInset, 0)
+            )
+            ZStack {
+                HistogramBars(data: histogramData, channels: .luminanceOnly)
+                    .opacity(0.45)
+                    .padding(Self.canvasInset)
+                Canvas { context, _ in draw(into: context, plotRect: plotRect) }
+            }
+        }
+    }
+
+    private func draw(into context: GraphicsContext, plotRect: CGRect) {
+        // Alternate region bands, so the four regions read at a glance.
+        let edges = [0, splits.low, splits.mid, splits.high, 1]
+        for i in 0..<4 where i % 2 == 1 {
+            let band = CGRect(x: plotRect.minX + plotRect.width * edges[i], y: plotRect.minY,
+                              width: plotRect.width * (edges[i + 1] - edges[i]), height: plotRect.height)
+            context.fill(Path(band), with: .color(.white.opacity(0.05)))
+        }
+        var diagonal = Path()
+        diagonal.move(to: ToneCurveEditing.screenPoint(ToneCurvePoint(x: 0, y: 0), in: plotRect))
+        diagonal.addLine(to: ToneCurveEditing.screenPoint(ToneCurvePoint(x: 1, y: 1), in: plotRect))
+        context.stroke(diagonal, with: .color(.white.opacity(0.3)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+
+        guard let kernelPoints = RegionToneCurve.points(for: state) else { return }
+        let sampleCount = 64
+        var path = Path()
+        for i in 0...sampleCount {
+            let x = Double(i) / Double(sampleCount)
+            guard let y = RegionToneCurve.perceptualValue(ofKernelPoints: kernelPoints, at: x), y.isFinite else { return }
+            let screen = ToneCurveEditing.screenPoint(ToneCurvePoint(x: x, y: y), in: plotRect)
+            if i == 0 { path.move(to: screen) } else { path.addLine(to: screen) }
+        }
+        context.stroke(path, with: .color(.black.opacity(0.6)), lineWidth: 3)
+        context.stroke(path, with: .color(.white), lineWidth: 1.5)
+    }
+
+    private var splitBar: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width - 2 * Self.canvasInset, 1)
+            ZStack(alignment: .topLeading) {
+                ForEach(RegionToneCurve.Split.allCases, id: \.rawValue) { split in
+                    thumb(for: split, plotWidth: width)
+                        .position(x: Self.canvasInset + width * value(of: split), y: Self.thumbBarHeight / 2)
+                }
+            }
+        }
+        .frame(height: Self.thumbBarHeight)
+    }
+
+    private func thumb(for split: RegionToneCurve.Split, plotWidth: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: Theme.Radius.px3)
+            .fill(Theme.markOn)
+            .frame(width: Self.thumbWidth, height: Self.thumbBarHeight - Theme.Space.s)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.px3).stroke(Theme.hairline, lineWidth: 1))
+            .contentShape(Rectangle().inset(by: -Theme.Space.xs))
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { drag in
+                        var start = dragStart[split]
+                        if start == nil || start?.location != drag.startLocation {
+                            start = (drag.startLocation, value(of: split))
+                            dragStart[split] = start
+                        }
+                        write(RegionToneCurve.moving(split, to: (start?.value ?? value(of: split)) + Double(drag.translation.width / plotWidth), from: splits))
+                    }
+                    .onEnded { _ in dragStart[split] = nil }
+            )
+            .onTapGesture(count: 2) { write(RegionToneCurve.moving(split, to: defaultValue(of: split), from: splits)) }
+            .accessibilityElement()
+            .accessibilityLabel(Self.name(of: split))
+            .accessibilityValue(Text("\(Int((value(of: split) * 100).rounded())) percent"))
+            .accessibilityAdjustableAction { direction in
+                let step = direction == .increment ? 0.01 : -0.01
+                write(RegionToneCurve.moving(split, to: value(of: split) + step, from: splits))
+            }
+            .help("Drag to move the split; double-click to reset it")
+    }
+
+    private func defaultValue(of split: RegionToneCurve.Split) -> Double {
+        switch split {
+        case .low: return RegionToneCurve.defaultSplits.low
+        case .mid: return RegionToneCurve.defaultSplits.mid
+        case .high: return RegionToneCurve.defaultSplits.high
+        }
+    }
+}

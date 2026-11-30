@@ -233,6 +233,25 @@ final class LightroomMappingTests: XCTestCase {
         XCTAssertEqual(r.mapped, ["Exposure2012"])
     }
 
+    func testParametricCurveSettingsAreMapped() {
+        let r = map(["ParametricHighlights": "-40", "ParametricLights": "+20", "ParametricDarks": "-10", "ParametricShadows": "+60",
+                     "ParametricShadowSplit": "30", "ParametricMidtoneSplit": "50", "ParametricHighlightSplit": "80"])
+        XCTAssertEqual(r.state.regionHighlights, -0.4, accuracy: 1e-12)
+        XCTAssertEqual(r.state.regionLights, 0.2, accuracy: 1e-12)
+        XCTAssertEqual(r.state.regionDarks, -0.1, accuracy: 1e-12)
+        XCTAssertEqual(r.state.regionShadows, 0.6, accuracy: 1e-12)
+        XCTAssertEqual([r.state.regionSplitLow, r.state.regionSplitMid, r.state.regionSplitHigh], [0.3, 0.5, 0.8])
+        XCTAssertFalse(r.ignored.contains { $0.hasPrefix("Parametric") })
+        XCTAssertTrue(r.mapped.contains("ParametricShadows"))
+    }
+
+    func testFactoryParametricSplitsAreNeitherMappedNorIgnored() {
+        let r = map(["ParametricShadowSplit": "25", "ParametricMidtoneSplit": "50", "ParametricHighlightSplit": "75"])
+        XCTAssertTrue(r.mapped.isEmpty)
+        XCTAssertTrue(r.ignored.isEmpty)
+        XCTAssertEqual(r.state.regionSplitMid, 0.5, accuracy: 1e-12)
+    }
+
     func testWhiteBalanceIsNotReportedForAsShotFiles() {
         XCTAssertTrue(map(["WhiteBalance": "As Shot", "Temperature": "5200", "Tint": "+3"]).ignored.isEmpty)
     }
@@ -476,6 +495,8 @@ final class LightroomMappingTests: XCTestCase {
             "ColorNoiseReduction": "25", "ConvertToGrayscale": "False", "HasSettings": "True", "HasCrop": "False", "CameraProfile": "Adobe Standard",
             "Exposure2012": "+0.65", "Contrast2012": "+28", "Whites2012": "+21", "Vibrance": "+10"
         ]
+        // The three splits are listed at Lightroom's factory 25 / 50 / 75, not 0 (0 would be a real, clamped edit).
+        scalars["ParametricShadowSplit"] = "25"; scalars["ParametricMidtoneSplit"] = "50"; scalars["ParametricHighlightSplit"] = "75"
         for rule in LightroomMapping.rules where scalars[rule.key] == nil { scalars[rule.key] = "0" }
         scalars["Exposure2012"] = "+0.65"
         let straight = [CGPoint(x: 0, y: 0), CGPoint(x: 255, y: 255)]

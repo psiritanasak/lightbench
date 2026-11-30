@@ -94,6 +94,15 @@ enum LightroomMapping {
             rule("Highlights2012", \.curvesHighlights),
             rule("Shadows2012", \.curvesShadows),
             rule("Whites2012", \.whites),
+            // Parametric curve: four region amounts (-100...100) and the three splits (0...100, factory 25 / 50 / 75). The scale and the
+            // region shape are this app's own convention, not a measured match to Camera Raw's curve.
+            rule("ParametricHighlights", \.regionHighlights),
+            rule("ParametricLights", \.regionLights),
+            rule("ParametricDarks", \.regionDarks),
+            rule("ParametricShadows", \.regionShadows),
+            rule("ParametricShadowSplit", \.regionSplitLow, range: 0.1...0.9),
+            rule("ParametricMidtoneSplit", \.regionSplitMid, range: 0.1...0.9),
+            rule("ParametricHighlightSplit", \.regionSplitHigh, range: 0.1...0.9),
             rule("Blacks2012", \.blackPoint),
             rule("Texture", \.texture),
             rule("Clarity2012", \.clarity),
@@ -130,7 +139,6 @@ enum LightroomMapping {
     private static let factoryDefaults: [String: Double] = [
         "Sharpness": 25, "SharpenRadius": 1.0, "SharpenDetail": 25, "SharpenEdgeMasking": 0,
         "ColorNoiseReduction": 25, "ColorNoiseReductionDetail": 50, "ColorNoiseReductionSmoothness": 50,
-        "ParametricShadowSplit": 25, "ParametricMidtoneSplit": 50, "ParametricHighlightSplit": 75,
         "DefringePurpleHueLo": 30, "DefringePurpleHueHi": 70, "DefringeGreenHueLo": 40, "DefringeGreenHueHi": 60,
         "PerspectiveScale": 100, "PostCropVignetteMidpoint": 50, "PostCropVignetteFeather": 50, "PostCropVignetteRoundness": 0,
         "PostCropVignetteStyle": 1, "PostCropVignetteHighlightContrast": 0,

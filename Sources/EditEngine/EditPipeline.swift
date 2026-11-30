@@ -487,6 +487,7 @@ enum EditPipeline {
             || effective.contrast != 0
             || curvesActive(effective, state.blackPoint)
             || state.whites != 0
+            || RegionToneCurve.points(for: state) != nil
             || pointCurveActive(state)
             || state.hslHue != 0
             || selectiveColorActive(state)
@@ -520,6 +521,12 @@ enum EditPipeline {
         if state.whites != 0 {
             let identityTone = EffectiveTone(contrast: 0, shadows: 0, highlights: 0, saturation: 0, vibrance: 0)
             img = applyCurves(identityTone, 0, whitePoint: clamped(state.whites), to: img)
+        }
+        // Parametric region curve: its own pass after Whites and before the point curves (see `RegionToneCurve`). The two curves were measured NOT to commute for one input (0.15547 gap at linear 0.214, see `testRegionCurveRunsBeforeThePointCurve`);
+        // the chosen order (region first, as the corrective base layer, like the parametric curve) is a product convention. Region-vs-Whites
+        // order was not measured (a convention). Same Fritsch-Carlson kernel as the point curve.
+        if let regionPoints = RegionToneCurve.points(for: state) {
+            img = applyPointCurve(regionPoints, channelMask: PointCurveChannelMask.all, to: img)
         }
         // The user's point curve(s) run immediately AFTER the parametric
         // one, keeping CLAUDE.md's fixed …→contrast→curves→HSL→… order with

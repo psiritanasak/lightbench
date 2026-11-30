@@ -161,6 +161,27 @@ struct EditState: Equatable, Codable {
     /// and Styles do not feed it. Decodes `?? 0`.
     var whites: Double = 0
 
+    // MARK: - Parametric region curve
+
+    /// Lightroom-style Parametric Curve: four region amounts (-1...1, identity 0) between three movable splits. A look, not a RAW field
+    /// (`requiresRawRedecode` ignores it). Built into curve points by `RegionToneCurve`; its own pass after Whites and before the point
+    /// curves. All decode `?? default`.
+    var regionHighlights: Double = 0
+    var regionLights: Double = 0
+    var regionDarks: Double = 0
+    var regionShadows: Double = 0
+    /// The splits between Shadows/Darks, Darks/Lights and Lights/Highlights, as fractions of the encoded tone range. NON-zero defaults: a
+    /// missing key must decode to 0.25 / 0.5 / 0.75, never 0 (the `levelsWhitePoint` hazard class). Moving a split alone never changes the render.
+    var regionSplitLow: Double = 0.25
+    var regionSplitMid: Double = 0.5
+    var regionSplitHigh: Double = 0.75
+
+    /// True when any region AMOUNT or split differs from its default (the Parametric mode's "Reset" and "edited" state).
+    var hasRegionCurveEdit: Bool {
+        regionHighlights != 0 || regionLights != 0 || regionDarks != 0 || regionShadows != 0
+            || regionSplitLow != 0.25 || regionSplitMid != 0.5 || regionSplitHigh != 0.75
+    }
+
     // MARK: - Point Curve (Curves v2)
 
     /// The user's own freely-placed tone curve — Curves v2's point curve,
@@ -1562,6 +1583,13 @@ struct EditState: Equatable, Codable {
         s.curvesShadows = 0
         s.blackPoint = 0
         s.whites = 0
+        s.regionHighlights = 0
+        s.regionLights = 0
+        s.regionDarks = 0
+        s.regionShadows = 0
+        s.regionSplitLow = 0.25
+        s.regionSplitMid = 0.5
+        s.regionSplitHigh = 0.75
         // Cleared: Compare's "original" means zero tone edits, and a
         // surviving point curve would show tone shaping on the BEFORE side.
         // Safe for this method's pixel-alignment guarantee — the point
@@ -1676,6 +1704,13 @@ struct EditState: Equatable, Codable {
         result.curvesShadows = curvesShadows
         result.blackPoint = blackPoint
         result.whites = whites
+        result.regionHighlights = regionHighlights
+        result.regionLights = regionLights
+        result.regionDarks = regionDarks
+        result.regionShadows = regionShadows
+        result.regionSplitLow = regionSplitLow
+        result.regionSplitMid = regionSplitMid
+        result.regionSplitHigh = regionSplitHigh
         // COPIED, unlike `redEyePoints`/`masks`. A tone curve is the
         // archetypal reusable look, and this is the first variable-length
         // field the preset path copies — so the rule is not "arrays are
@@ -1806,6 +1841,8 @@ extension EditState {
         case brightness
         case contrast
         case curvesShadows, curvesHighlights, blackPoint, whites
+        case regionHighlights, regionLights, regionDarks, regionShadows
+        case regionSplitLow, regionSplitMid, regionSplitHigh
         case toneCurvePoints
         case toneCurvePointsRed, toneCurvePointsGreen, toneCurvePointsBlue
         case brilliance
@@ -1893,6 +1930,13 @@ extension EditState {
         curvesHighlights = try container.decodeIfPresent(Double.self, forKey: .curvesHighlights) ?? 0
         blackPoint = try container.decodeIfPresent(Double.self, forKey: .blackPoint) ?? 0
         whites = try container.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        regionHighlights = try container.decodeIfPresent(Double.self, forKey: .regionHighlights) ?? 0
+        regionLights = try container.decodeIfPresent(Double.self, forKey: .regionLights) ?? 0
+        regionDarks = try container.decodeIfPresent(Double.self, forKey: .regionDarks) ?? 0
+        regionShadows = try container.decodeIfPresent(Double.self, forKey: .regionShadows) ?? 0
+        regionSplitLow = try container.decodeIfPresent(Double.self, forKey: .regionSplitLow) ?? 0.25
+        regionSplitMid = try container.decodeIfPresent(Double.self, forKey: .regionSplitMid) ?? 0.5
+        regionSplitHigh = try container.decodeIfPresent(Double.self, forKey: .regionSplitHigh) ?? 0.75
         // `try?`, DELIBERATELY DIFFERENT from the bare `try` that
         // `redEyePoints`/`masks`/`rawWhiteBalanceNeutralPoints` use below.
         // Every sidecar read wraps the whole decode in `try?`

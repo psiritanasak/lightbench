@@ -64,7 +64,7 @@ final class AdjustSectionTests: XCTestCase {
     func testTheCountsMatchThePlan() {
         let inSections = AdjustSection.allCases.reduce(0) { $0 + $1.fields.count }
         XCTAssertEqual(allFieldNames.count, inSections + Self.outsideTheEditTab.count)
-        XCTAssertEqual(inSections, 94)
+        XCTAssertEqual(inSections, 101)
         XCTAssertEqual(Self.outsideTheEditTab.count, 31)
     }
 

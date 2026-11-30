@@ -46,7 +46,9 @@ enum AdjustSection: String, CaseIterable {
                     .of(\.curvesHighlights), .of(\.curvesShadows), .of(\.blackPoint), .of(\.whites),
                     .of(\.levelsBlackPoint), .of(\.levelsWhitePoint), .of(\.levelsGamma)]
         case .curve:
-            return [.of(\.toneCurvePoints), .of(\.toneCurvePointsRed), .of(\.toneCurvePointsGreen), .of(\.toneCurvePointsBlue)]
+            return [.of(\.toneCurvePoints), .of(\.toneCurvePointsRed), .of(\.toneCurvePointsGreen), .of(\.toneCurvePointsBlue),
+                    .of(\.regionHighlights), .of(\.regionLights), .of(\.regionDarks), .of(\.regionShadows),
+                    .of(\.regionSplitLow), .of(\.regionSplitMid), .of(\.regionSplitHigh)]
         case .color:
             return [.of(\.whiteBalanceTemperature), .of(\.whiteBalanceTint), .of(\.hslHue), .of(\.vibrance), .of(\.hslSaturation)]
         case .selectiveColor:

@@ -4,15 +4,20 @@ import Foundation
 /// read from `EditState()` (never copied by hand), so a changed default cannot leave a section's "edited" dot or reset stale.
 struct EditStateField {
     let keyPath: PartialKeyPath<EditState>
+    /// The field's name (`\EditState.exposureEV` -> "exposureEV"), for coverage checks.
+    var name: String { String(describing: keyPath).replacingOccurrences(of: "\\EditState.", with: "") }
     let isAtDefault: (EditState) -> Bool
     let reset: (inout EditState) -> Void
+    /// Copies this field's value from `source` onto `target` (Sync Settings).
+    let copy: (EditState, inout EditState) -> Void
 
     static func of<V: Equatable>(_ keyPath: WritableKeyPath<EditState, V>) -> EditStateField {
         let defaultValue = EditState()[keyPath: keyPath]
         return EditStateField(
             keyPath: keyPath,
             isAtDefault: { $0[keyPath: keyPath] == defaultValue },
-            reset: { $0[keyPath: keyPath] = defaultValue }
+            reset: { $0[keyPath: keyPath] = defaultValue },
+            copy: { source, target in target[keyPath: keyPath] = source[keyPath: keyPath] }
         )
     }
 }

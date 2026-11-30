@@ -162,6 +162,7 @@ struct ContentView: View {
     /// between photos without leaving the Editor) is shown. Presentation-
     /// only, defaults on to match Lightroom/Photos' own default.
     @State private var isFilmstripVisible = true
+    @State private var isInfoPanelVisible = AppPreferences.shared.libraryInfoPanelVisible
     /// The toolbar's History popover (`HistoryPopoverView`). Dismissed on a photo switch, in Library mode and on the Crop tab.
     @State private var isHistoryPresented = false
 
@@ -597,6 +598,7 @@ struct ContentView: View {
         c.compareMode = compareMode
         c.selectedTab = selectedTab
         c.filmstripVisible = isFilmstripVisible
+        c.infoPanelVisible = isInfoPanelVisible
         return c
     }
 
@@ -605,7 +607,7 @@ struct ContentView: View {
     private var editorViewStatus: EditorViewStatus {
         let hasImage = document.currentImage != nil
         return EditorViewStatus(
-            compareMode: compareMode, selectedTab: selectedTab, filmstripVisible: isFilmstripVisible,
+            compareMode: compareMode, selectedTab: selectedTab, filmstripVisible: isFilmstripVisible, infoPanelVisible: isInfoPanelVisible,
             canCompare: EditorRailActionRules.canCompare(hasImage: hasImage, isCropping: isCroppingActive, armed: armedModes),
             canRevert: EditorRailActionRules.canRevert(
                 hasImage: hasImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: document.isLoadInFlight),
@@ -631,6 +633,9 @@ struct ContentView: View {
             showLibrary = false
         case .toggleFilmstrip:
             isFilmstripVisible.toggle()
+        case .toggleInfoPanel:
+            isInfoPanelVisible.toggle()
+            AppPreferences.shared.libraryInfoPanelVisible = isInfoPanelVisible
         case .revertToOriginal:
             document.revertToOriginal()
         case .export:
@@ -1899,6 +1904,10 @@ struct ContentView: View {
                 }
             }
             .appKeys { handleAppKey($0) }
+            if isInfoPanelVisible {
+                LibraryInfoPanelView(catalog: catalog)
+                    .frame(minWidth: Theme.Metrics.adjustPanelMinWidth, idealWidth: Theme.Metrics.adjustPanelMinWidth, maxWidth: Theme.Metrics.adjustPanelMaxWidth)
+            }
         }
         // Catches the app keys that bubble up from the sidebar or the filter bar (the grid's own handler calls `handleAppKey` first).
         .onKeyPress { keyPress in handleAppKey(keyPress) }

@@ -6,6 +6,7 @@ struct EditorViewStatus: Equatable {
     var compareMode: CompareViewMode = .off
     var selectedTab: EditorTab = .adjust
     var filmstripVisible = true
+    var infoPanelVisible = false
     var canCompare = false
     var canRevert = false
     var canExport = false

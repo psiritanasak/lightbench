@@ -10,6 +10,7 @@ enum ViewCommand: Equatable {
     case setCompare(CompareViewMode)
     case selectTab(EditorTab)
     case toggleFilmstrip
+    case toggleInfoPanel
     case revertToOriginal
     case export
 }
@@ -36,6 +37,7 @@ struct ViewCommandContext: Equatable {
     var compareMode: CompareViewMode = .off
     var selectedTab: EditorTab = .adjust
     var filmstripVisible = false
+    var infoPanelVisible = false
 }
 
 enum ViewCommandRules {
@@ -53,6 +55,8 @@ enum ViewCommandRules {
             return editor && free && EditorTab.railTabs.contains(tab)
         case .toggleFilmstrip:
             return editor && free
+        case .toggleInfoPanel:
+            return c.mode == .library && free
         case .revertToOriginal:
             return editor && c.hasOpenImage && c.canRevert && !c.loadInFlight && !c.renameWorking && free
         case .export:
@@ -68,6 +72,7 @@ enum ViewCommandRules {
         case .setCompare(let mode): return c.compareMode == mode
         case .selectTab(let tab): return c.selectedTab == tab
         case .toggleFilmstrip: return c.filmstripVisible
+        case .toggleInfoPanel: return c.infoPanelVisible
         case .showLibrary, .showEditor, .revertToOriginal, .export: return false
         }
     }

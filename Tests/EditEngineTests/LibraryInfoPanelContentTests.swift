@@ -72,4 +72,37 @@ final class LibraryInfoPanelContentTests: XCTestCase {
         XCTAssertNil(LibraryInfoPanelContent.captureText(.nan))
         XCTAssertNil(LibraryInfoPanelContent.captureText(1e300))
     }
+
+    // MARK: Toggle plumbing (batch 2)
+
+    func testTheInfoPanelToggleIsLibraryOnlyAndNeedsNoModal() {
+        var c = ViewCommandContext()
+        c.mode = .library
+        XCTAssertTrue(ViewCommandRules.isEnabled(.toggleInfoPanel, context: c))
+        c.modalUp = true
+        XCTAssertFalse(ViewCommandRules.isEnabled(.toggleInfoPanel, context: c))
+        c.modalUp = false; c.mode = .editor
+        XCTAssertFalse(ViewCommandRules.isEnabled(.toggleInfoPanel, context: c))
+        c.mode = .cull
+        XCTAssertFalse(ViewCommandRules.isEnabled(.toggleInfoPanel, context: c))
+        c.mode = .library; c.infoPanelVisible = true
+        XCTAssertTrue(ViewCommandRules.isChecked(.toggleInfoPanel, context: c))
+    }
+
+    func testTheOpenStateIsRememberedAndDefaultsToHidden() throws {
+        let name = "InfoPanelPrefs-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let prefs = AppPreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: name)))
+        XCTAssertFalse(prefs.libraryInfoPanelVisible)
+        prefs.libraryInfoPanelVisible = true
+        XCTAssertTrue(prefs.libraryInfoPanelVisible)
+    }
+
+    func testThePanelReadsKeywordsPerVersionNotFromTheMaster() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/UI/LibraryInfoPanelView.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("catalog.keywords(for: photo)"), "a virtual copy shows its OWN keywords")
+        XCTAssertFalse(text.contains("keywordIDsByPhotoID"))
+    }
 }

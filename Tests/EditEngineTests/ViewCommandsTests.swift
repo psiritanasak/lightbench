@@ -215,7 +215,7 @@ final class ViewCommandsTests: XCTestCase {
     func testTheBridgeStatusCarriesNoZoomOrSliderState() {
         // The scene re-runs its body whenever the status changes, so it may only hold coarse fields. A new field must be added here on purpose.
         let fields = Set(Mirror(reflecting: EditorViewStatus()).children.compactMap(\.label))
-        XCTAssertEqual(fields, ["compareMode", "selectedTab", "filmstripVisible", "canCompare", "canRevert", "canExport", "hasOpenImage", "blocked"])
+        XCTAssertEqual(fields, ["compareMode", "selectedTab", "filmstripVisible", "infoPanelVisible", "canCompare", "canRevert", "canExport", "hasOpenImage", "blocked"])
     }
 
     func testTheSceneTreatsTheWindowsOwnModalsAsBlocking() throws {

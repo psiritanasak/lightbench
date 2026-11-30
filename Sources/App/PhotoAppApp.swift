@@ -189,6 +189,9 @@ struct PhotoAppApp: App {
                 }
                 viewToggle("Show Filmstrip", .toggleFilmstrip, viewContext)
                     .disabled(!ViewCommandRules.isEnabled(.toggleFilmstrip, context: viewContext))
+                viewToggle("Show Info Panel", .toggleInfoPanel, viewContext)
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                    .disabled(!ViewCommandRules.isEnabled(.toggleInfoPanel, context: viewContext))
                 // The six panels, in rail order (`EditorTab.railTabs`). Written out, not a loop: the shortcut list is checked against
                 // the literal `.keyboardShortcut(` lines.
                 Menu("Editor Panel") {
@@ -403,6 +406,7 @@ struct PhotoAppApp: App {
         c.compareMode = status.compareMode
         c.selectedTab = status.selectedTab
         c.filmstripVisible = status.filmstripVisible
+        c.infoPanelVisible = status.infoPanelVisible
         return c
     }
 

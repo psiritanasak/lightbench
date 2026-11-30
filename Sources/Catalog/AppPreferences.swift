@@ -23,6 +23,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let showPhotosInSubfolders = "prefs.v1.showPhotosInSubfolders"
         static let findSmallFaces = "prefs.v1.findSmallFaces"
         static let quickRawPreviews = "prefs.v1.quickRawPreviews"
+        static let libraryInfoPanelVisible = "prefs.v1.libraryInfoPanelVisible"
         static let editPanelOpenSections = "prefs.v1.editPanelOpenSections"
         static let toolPanelOpenSections = "prefs.v1.toolPanelOpenSections"
     }
@@ -77,6 +78,12 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var toolPanelOpenSections: [String]? {
         get { defaults.stringArray(forKey: Key.toolPanelOpenSections) }
         nonmutating set { defaults.set(newValue, forKey: Key.toolPanelOpenSections) }
+    }
+
+    /// Whether the Library's right-hand info panel is shown (default OFF: the grid keeps its full width until asked).
+    var libraryInfoPanelVisible: Bool {
+        get { bool(Key.libraryInfoPanelVisible, default: false) }
+        nonmutating set { defaults.set(newValue, forKey: Key.libraryInfoPanelVisible) }
     }
 
     /// Library: while a RAW photo's real thumbnail is still rendering, show the camera's embedded JPEG preview in its cell (it has the camera's

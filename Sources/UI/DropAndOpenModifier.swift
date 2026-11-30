@@ -74,15 +74,33 @@ struct DropAndOpenModifier: ViewModifier {
 
     private func apply(_ plan: DroppedItemsPlan) {
         // Posted to the queue, not written to the catalog's single slot: `importFolders` below writes its own result in the same turn, which
-        // would replace this note.
-        if let message = DroppedItems.leftOutMessage(for: plan) {
+        // would replace this note. Several dropped photos are imported (and reported) by `DropImportRunner`, so the old "only the first was
+        // opened" note is left out for them.
+        var shown = plan
+        if plan.importsSeveralPhotos { shown.skippedPhotoCount = 0 }
+        if let message = DroppedItems.leftOutMessage(for: shown) {
             catalog.post(Feedback(kind: .incomplete, title: CatalogModel.feedbackTitle, message: message))
         }
         if !plan.folders.isEmpty { catalog.importFolders(plan.folders) }
-        if let photo = plan.photoToOpen {
-            // Switch to the Editor BEFORE the load, like `Open…`, so a RAW photo's loading indicator is visible.
-            showLibrary = false
-            Task { await document.load(from: photo) }
+        if plan.importsSeveralPhotos {
+            // Stay in the Library: the imported photos are shown there, selected.
+            showLibrary = true
+            let runner = DropImportRunner(catalog: catalog, refusal: {
+                DropImportRunner.refusal(catalog: catalog, renameWorking: renameModel.isWorking, culling: cull.isActive,
+                                         loadInFlight: document.isLoadInFlight)
+            })
+            Task {
+                let outcome = await runner.run(photos: plan.photos)
+                if outcome.fellBack, let photo = plan.photoToOpen { open(photo) }
+            }
+        } else if let photo = plan.photoToOpen {
+            open(photo)
         }
+    }
+
+    private func open(_ photo: URL) {
+        // Switch to the Editor BEFORE the load, like `Open…`, so a RAW photo's loading indicator is visible.
+        showLibrary = false
+        Task { await document.load(from: photo) }
     }
 }

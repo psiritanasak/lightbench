@@ -215,4 +215,13 @@ final class OpenRequestsTests: XCTestCase {
         XCTAssertTrue(requests.drain().isEmpty)
         XCTAssertTrue(requests.pending.isEmpty)
     }
+
+    func testSeveralDroppedPhotosGoThroughTheImportRunnerAndASingleOneStillOpens() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/UI/DropAndOpenModifier.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("plan.importsSeveralPhotos"))
+        XCTAssertTrue(source.contains("DropImportRunner(catalog: catalog"))
+        XCTAssertTrue(source.contains("outcome.fellBack"), "a declined folder prompt falls back to opening the first photo")
+        XCTAssertEqual(source.components(separatedBy: "if let message = refusal()").count - 1, 2, "the two refusal checks stay")
+    }
 }

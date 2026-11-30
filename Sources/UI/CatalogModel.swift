@@ -243,6 +243,8 @@ final class CatalogModel: ObservableObject {
     /// `importCopyBusy` mirrors "a source is being scanned, the options sheet is up or photos are being copied".
     @Published var importCopyRequested = false
     @Published var importCopyBusy = false
+    /// True while several dropped photos are being imported (a folder prompt can be up): menus, a second drop and rename wait.
+    @Published var dropImportBusy = false
     /// The Copy Photos setup sheet is up (set by `ImportCopyModel`, exactly while its `setup` is non-nil): the toast clock pauses under it.
     @Published var importCopySheetPresented = false
 
@@ -251,7 +253,7 @@ final class CatalogModel: ObservableObject {
     @Published var postedFeedback: [Feedback] = []
     func post(_ feedback: Feedback) { postedFeedback.append(feedback) }
     /// A file tool (XMP read/write, Move to Trash, Copy Photos) is up or running: the menus that act on the selection's files wait for it.
-    var fileToolBusy: Bool { xmpBusy || trashBusy || importCopyBusy }
+    var fileToolBusy: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy }
     let xmp = XMPModel()
     let trash = TrashModel()
     /// "Create Virtual Copy" (Photo menu, grid cell menu).
@@ -641,6 +643,27 @@ final class CatalogModel: ObservableObject {
         defer { importsInFlight -= 1 }
         let before = Set(try await database.allPhotos().compactMap(\.id))
         let result = try await database.importCopiedFiles(urls, under: root)
+        await refresh()
+        await autoReadXMP(newerThan: before)
+        return (result, warning)
+    }
+
+    /// True when `folder` is, or sits inside, a folder the catalog already has access to (an active root), so no prompt is needed for it.
+    func isFolderCovered(_ folder: URL) -> Bool {
+        activeFolders.contains { root in folder.path == root || folder.path.hasPrefix(root + "/") }
+    }
+
+    /// Adds loose photos that were DROPPED from Finder (two or more): `granted` (a folder the user chose in the access panel, or nil when
+    /// the catalog already covers `parent`) gets the same saved access an imported folder gets, so thumbnails open after a relaunch; the
+    /// rows join the collection of their own folder `parent` (no collection above it is created), the Library refreshes and `.xmp`
+    /// metadata is read. Runs inside an `importsInFlight` window so a rename cannot start under it.
+    func registerDroppedPhotos(_ urls: [URL], under parent: URL, access granted: URL?) async throws -> (result: ImportResult, accessWarning: String?) {
+        guard let database else { throw CatalogDatabaseError(message: "The photo catalog isn't ready yet.") }
+        let warning = granted.flatMap { activateFolderAccess(for: $0) }
+        importsInFlight += 1
+        defer { importsInFlight -= 1 }
+        let before = Set(try await database.allPhotos().compactMap(\.id))
+        let result = try await database.importCopiedFiles(urls, under: parent)
         await refresh()
         await autoReadXMP(newerThan: before)
         return (result, warning)
@@ -1657,7 +1680,11 @@ final class CatalogModel: ObservableObject {
     }
 
     /// True while a Library tool sheet (keywords, duplicates, people) is up or one of their scans runs; batch rename must not start then.
-    var toolSheetIsBusy: Bool {
+    var toolSheetIsBusy: Bool { toolSheetIsBusyExceptDropImport || dropImportBusy }
+
+    /// `toolSheetIsBusy` without the drop import's OWN flag: what the drop import itself checks, so a running import does not refuse itself
+    /// (the same pattern as Trash leaving `isTrashBusy` out of its own providers).
+    var toolSheetIsBusyExceptDropImport: Bool {
         keywordSheetPhotoIDs != nil || infoSheetPhotoIDs != nil || duplicatesSheetPresented || recentlyDeletedPresented || recentlyDeleted.isWorking || duplicates.isScanning || peopleSheetPresented || autoStackSheetPresented || autoStack.isWorking || faces.isWorking || mergeBusy || xmpBusy || trashBusy || importCopyBusy || backupBusy
     }
 

@@ -59,6 +59,8 @@ final class DroppedItemsTests: XCTestCase {
         let plan = DroppedItems.classify([a, b, c])
         XCTAssertEqual(plan.photoToOpen, a)
         XCTAssertEqual(plan.skippedPhotoCount, 2)
+        XCTAssertEqual(plan.photos, [a, b, c], "every dropped photo is kept, in drop order, for the import")
+        XCTAssertTrue(plan.importsSeveralPhotos)
         XCTAssertTrue(plan.folders.isEmpty)
         let message = try XCTUnwrap(DroppedItems.leftOutMessage(for: plan))
         XCTAssertTrue(message.contains("2 other photos were not opened"))
@@ -87,6 +89,23 @@ final class DroppedItemsTests: XCTestCase {
         let a = try touch("dup/a.jpg")
         let plan = DroppedItems.classify([a, a])
         XCTAssertEqual(plan.skippedPhotoCount, 0)
+        XCTAssertEqual(plan.photos, [a], "dropped twice, listed once")
+        XCTAssertFalse(plan.importsSeveralPhotos)
+    }
+
+    func testASinglePhotoStaysAnEditorOpenNotAnImport() throws {
+        let a = try touch("single/a.jpg")
+        let plan = DroppedItems.classify([a])
+        XCTAssertEqual(plan.photoToOpen, a)
+        XCTAssertEqual(plan.photos, [a])
+        XCTAssertFalse(plan.importsSeveralPhotos)
+    }
+
+    func testOnlySupportedImagesAreCollectedForTheImport() throws {
+        let a = try touch("mixed/a.jpg"), b = try touch("mixed/b.nef")
+        let plan = DroppedItems.classify([a, try touch("mixed/notes.txt"), b])
+        XCTAssertEqual(plan.photos, [a, b])
+        XCTAssertEqual(plan.ignoredCount, 1)
     }
 
     func testFoldersAndAPhotoCanArriveTogether() throws {

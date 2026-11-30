@@ -14,6 +14,9 @@ struct DroppedItemsPlan: Equatable, Sendable {
     var folders: [FolderImport] = []
     /// The photo to open in the Editor, if any file was a supported image.
     var photoToOpen: URL?
+    /// EVERY supported image that was dropped (the first one included), de-duplicated, in drop order. Two or more are imported together
+    /// (`DropImportPlan`); exactly one opens in the Editor.
+    var photos: [URL] = []
     /// Supported images beyond the first one, which are not opened.
     var skippedPhotoCount = 0
     /// Folders with no photos anywhere inside them.
@@ -24,6 +27,9 @@ struct DroppedItemsPlan: Equatable, Sendable {
     var packages: [URL] = []
 
     var isEmpty: Bool { folders.isEmpty && photoToOpen == nil && emptyFolders.isEmpty && packages.isEmpty }
+
+    /// Two or more loose photos were dropped: they are imported together instead of opening the first in the Editor.
+    var importsSeveralPhotos: Bool { photos.count >= 2 }
 }
 
 enum DroppedItems {
@@ -45,6 +51,7 @@ enum DroppedItems {
                 }
                 plan.folders.append(.init(url: url, asTree: !node.children.isEmpty))
             } else if PhotoImporter.isSupportedImage(url) {
+                plan.photos.append(url)
                 if plan.photoToOpen == nil { plan.photoToOpen = url } else { plan.skippedPhotoCount += 1 }
             } else {
                 plan.ignoredCount += 1

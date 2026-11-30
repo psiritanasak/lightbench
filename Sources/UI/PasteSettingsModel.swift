@@ -96,7 +96,7 @@ enum PasteSettingsPlan {
     /// sidecar at all — so pasting an ALSO-untouched look onto it produces
     /// `.unchanged` (no phantom sidecar created for a paste that changes
     /// nothing observable).
-    static func decide(source: EditState, existing: SidecarStore.ReadResult) -> Decision {
+    static func decide(source: EditState, existing: SidecarStore.ReadResult, groups: Set<SyncGroup> = SyncGroup.defaultOn) -> Decision {
         let baseline: EditState
         switch existing {
         case .undecodable:
@@ -106,7 +106,7 @@ enum PasteSettingsPlan {
         case .decoded(let state):
             baseline = state
         }
-        let merged = source.applyingPreset(onto: baseline)
+        let merged = source.syncing(groups, onto: baseline)
         return merged == baseline ? .unchanged : .write(merged)
     }
 }
@@ -123,6 +123,10 @@ final class PasteSettingsModel: ObservableObject {
     /// list its own "Paste" action will operate on. `performPaste` is the
     /// actual, mostly-irreversible work; this only requests it.
     @Published var pendingTargets: [Photo]?
+    /// Which groups the next paste carries (Sync Settings); `SyncGroup.defaultOn` = exactly the old whole-look paste.
+    @Published var syncGroups: Set<SyncGroup> = SyncGroup.stored(AppPreferences.shared) {
+        didSet { if syncGroups != oldValue { SyncGroup.store(syncGroups, AppPreferences.shared) } }
+    }
     /// The result of the last paste, taken by `feedbackAlert` (a toast or an alert, by its kind). Written ONCE per completed action.
     @Published var feedback: Feedback?
 
@@ -319,7 +323,7 @@ final class PasteSettingsModel: ObservableObject {
                 }
                 let photoURL = URL(fileURLWithPath: photo.path)
                 let existing = SidecarStore.read(forPhotoAt: photoURL, versionKey: photo.versionKey)
-                switch PasteSettingsPlan.decide(source: copied.state, existing: existing) {
+                switch PasteSettingsPlan.decide(source: copied.state, existing: existing, groups: syncGroups) {
                 case .unchanged:
                     unchanged += 1
                 case .undecodable:
@@ -381,5 +385,18 @@ final class PasteSettingsModel: ObservableObject {
         if skipped > 0 { parts.append("\(skipped) skipped") }
         if failed > 0 { parts.append("\(failed) failed") }
         return parts.isEmpty ? "No photos to paste onto." : parts.joined(separator: ", ") + "."
+    }
+}
+
+
+extension SyncGroup {
+    /// The remembered choice (unknown names dropped; never set = `defaultOn`).
+    static func stored(_ prefs: AppPreferences) -> Set<SyncGroup> {
+        guard let names = prefs.pasteSyncGroups else { return defaultOn }
+        return Set(names.compactMap(SyncGroup.init(rawValue:)))
+    }
+
+    static func store(_ groups: Set<SyncGroup>, _ prefs: AppPreferences) {
+        prefs.pasteSyncGroups = allCases.filter { groups.contains($0) }.map(\.rawValue)
     }
 }

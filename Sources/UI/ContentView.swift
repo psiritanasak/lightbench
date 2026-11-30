@@ -105,44 +105,66 @@ struct ContentView: View {
         catalog.selectedPhotos
     }
 
+    /// The confirmed paste (moved out of the old confirmation dialog's button; every race guard is unchanged).
+    private func confirmPaste(_ targets: [Photo]) {
+            // Reviewer-caught (2 rounds on this exact race): the
+            // `isLoadInFlight` guard on REQUESTING a paste (the
+            // toolbar button/menu item's own `.disabled`) isn't
+            // enough alone — the confirmation dialog can stay open
+            // across a load that starts AFTER the request (⇧⌘V
+            // isn't Library-scoped, so a user can open it, then
+            // press ⌘→ to start opening a different photo, then
+            // confirm). Re-check here too, at the moment of the
+            // actual, mostly-irreversible write.
+            guard pasteModel.pendingTargets != nil else { return } // a second Return during the sheet's dismiss animation
+            guard !document.isLoadInFlight, !renameModel.isWorking else {
+                pasteModel.pendingTargets = nil // close the sheet first (the alert sits under it), as the old dialog closed itself
+                pasteModel.feedback = .error(PasteSettingsModel.feedbackTitle, "A photo is still loading or being renamed — try Paste Settings again in a moment.")
+                return
+            }
+            // Captured ONCE, synchronously, in the same step as
+            // the guard above — `openPhotoPath` must name the
+            // photo this exact confirm is acting on.
+            let openPhotoPath = document.currentEditKey // an edit key (see PasteSettingsPlan.make)
+            pasteModel.performPaste(
+                onto: targets,
+                openPhotoPath: openPhotoPath,
+                // Reviewer-caught, a THIRD round on this race: by
+                // the time this runs, no load was in flight (the
+                // guard above just confirmed it) — but
+                // `performPaste`'s OWN folder-access pre-flight
+                // can show `NSOpenPanel`, which pumps the AppKit
+                // modal run loop and CAN let a NEW load start
+                // during it (e.g. a Photo-menu shortcut firing
+                // while the panel is up), not merely let an
+                // already-in-flight one resume. `performPaste`
+                // checks this ONCE, right after its own pre-flight
+                // and before any write, aborting the whole batch
+                // if it fails rather than risk writing over a
+                // target that just became "the open photo" (or
+                // vice versa) mid-batch.
+                canProceed: {
+                    !document.isLoadInFlight && !renameModel.isWorking
+                        && document.currentEditKey == openPhotoPath
+                },
+                applyToOpenPhoto: { source in
+                    // Cheap backstop, not the primary guard (that's
+                    // `canProceed` above) — re-verified once more
+                    // at the point of actually applying the paste.
+                    guard document.currentEditKey == openPhotoPath else { return .skipped }
+                    return document.pasteSettings(source, groups: pasteModel.syncGroups)
+                },
+                onSidecarWritten: { catalog.invalidateThumbnail(for: $0) },
+                clearDeclinedFolder: { document.clearDeclinedFolder($0) }
+            )
+    }
+
     /// Kept as a small helper, not inlined into the `.confirmationDialog`
     /// closure below — this file's own `mainContent`/`body` have hit a
     /// real Swift type-checker scaling limit before from too much packed
     /// into one `@ViewBuilder` closure; string interpolation this size
     /// stays out of that closure on principle, not because it's strictly
     /// required here.
-    private var pasteConfirmationTitle: String {
-        let count = pasteModel.pendingTargets?.count ?? 0
-        return "Paste settings onto \(count) photo\(count == 1 ? "" : "s")?"
-    }
-
-    /// Names the copied source and states the irreversibility caveat —
-    /// only the currently-open photo (if included in `targets`) is
-    /// undoable; every other target is overwritten on disk directly.
-    /// Reviewer-caught: the original wording ("Crop, masks, and red-eye
-    /// corrections are kept") understated what `EditState.
-    /// applyingPreset(onto:)` — the merge this feature reuses — actually
-    /// leaves untouched on each target: geometry (crop, straighten,
-    /// perspective, scale/stretch, flip), masks, red-eye POINTS (their
-    /// correction intensity IS copied, matching how Presets already treat
-    /// this field), and every RAW-native field (white balance set via the
-    /// RAW eyedropper fast-path, Boost, RAW noise reduction/sharpness/
-    /// contrast/detail/moiré, the decoder version pin). A photo whose
-    /// White Balance was set via that RAW-native fast path won't get its
-    /// White Balance carried at all — a real, user-visible v1 gap this
-    /// message now names rather than implies is comprehensive.
-    private func pasteConfirmationMessage(for targets: [Photo]) -> String {
-        let source = pasteModel.copied?.sourceFileName ?? "the copied photo"
-        let openKey = document.currentEditKey
-        let includesOpenPhoto = openKey != nil && targets.contains { $0.editKey == openKey }
-        let undoNote = includesOpenPhoto
-            ? "This can't be undone, except for the currently open photo."
-            : "This can't be undone."
-        return """
-        Settings copied from \(source). Each photo's own crop, geometry, masks, Point Color, Calibration, and \
-        RAW-specific adjustments (including White Balance set with the RAW eyedropper) are kept. \(undoNote)
-        """
-    }
 
     /// Phase 4 slice 2: toggles the main window between the single-photo
     /// Editor (the existing `HSplitView`, unchanged) and the Library
@@ -1260,77 +1282,12 @@ struct ContentView: View {
         // together, hence one modifier with many sources.
         contentWithExportAlerts
             .feedbackAlert(feedbackSources, queues: feedbackQueues)
-            // Irreversibility mitigation: only the currently-open photo
-            // (if it's among the targets) gets an undo step, via
-            // `ImageDocumentModel.pasteSettings(_:)`'s own `EditHistory`
-            // commit — every OTHER target photo is overwritten on disk
-            // directly, with no undo at all. This confirmation is v1's
-            // only safeguard against a batch paste onto the wrong
-            // selection.
-            .confirmationDialog(
-                pasteConfirmationTitle,
-                isPresented: Binding(
-                    get: { pasteModel.pendingTargets != nil },
-                    set: { isPresented in
-                        if !isPresented { pasteModel.pendingTargets = nil }
-                    }
-                ),
-                presenting: pasteModel.pendingTargets
-            ) { targets in
-                Button("Paste Settings", role: .destructive) {
-                    // Reviewer-caught (2 rounds on this exact race): the
-                    // `isLoadInFlight` guard on REQUESTING a paste (the
-                    // toolbar button/menu item's own `.disabled`) isn't
-                    // enough alone — the confirmation dialog can stay open
-                    // across a load that starts AFTER the request (⇧⌘V
-                    // isn't Library-scoped, so a user can open it, then
-                    // press ⌘→ to start opening a different photo, then
-                    // confirm). Re-check here too, at the moment of the
-                    // actual, mostly-irreversible write.
-                    guard !document.isLoadInFlight, !renameModel.isWorking else {
-                        pasteModel.feedback = .error(PasteSettingsModel.feedbackTitle, "A photo is still loading or being renamed — try Paste Settings again in a moment.")
-                        return
-                    }
-                    // Captured ONCE, synchronously, in the same step as
-                    // the guard above — `openPhotoPath` must name the
-                    // photo this exact confirm is acting on.
-                    let openPhotoPath = document.currentEditKey // an edit key (see PasteSettingsPlan.make)
-                    pasteModel.performPaste(
-                        onto: targets,
-                        openPhotoPath: openPhotoPath,
-                        // Reviewer-caught, a THIRD round on this race: by
-                        // the time this runs, no load was in flight (the
-                        // guard above just confirmed it) — but
-                        // `performPaste`'s OWN folder-access pre-flight
-                        // can show `NSOpenPanel`, which pumps the AppKit
-                        // modal run loop and CAN let a NEW load start
-                        // during it (e.g. a Photo-menu shortcut firing
-                        // while the panel is up), not merely let an
-                        // already-in-flight one resume. `performPaste`
-                        // checks this ONCE, right after its own pre-flight
-                        // and before any write, aborting the whole batch
-                        // if it fails rather than risk writing over a
-                        // target that just became "the open photo" (or
-                        // vice versa) mid-batch.
-                        canProceed: {
-                            !document.isLoadInFlight && !renameModel.isWorking
-                                && document.currentEditKey == openPhotoPath
-                        },
-                        applyToOpenPhoto: { source in
-                            // Cheap backstop, not the primary guard (that's
-                            // `canProceed` above) — re-verified once more
-                            // at the point of actually applying the paste.
-                            guard document.currentEditKey == openPhotoPath else { return .skipped }
-                            return document.pasteSettings(source)
-                        },
-                        onSidecarWritten: { catalog.invalidateThumbnail(for: $0) },
-                        clearDeclinedFolder: { document.clearDeclinedFolder($0) }
-                    )
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { targets in
-                Text(pasteConfirmationMessage(for: targets))
-            }
+            // Sync Settings: the confirmation is a sheet with a checkbox per group of adjustments (`PasteSyncSheet.swift`); only the open
+            // photo gets an undo step, every other target is overwritten on disk, so the sheet says so.
+            .pasteSyncSheet(model: pasteModel, openPhotoIsTarget: { targets in
+                let key = document.currentEditKey
+                return key != nil && targets.contains { $0.editKey == key }
+            }, onPaste: { confirmPaste($0) })
             // Bridges these two otherwise fully-decoupled models (same
             // direction of composition as `LibraryGridView`'s own
             // `document.load(from:)` callback below) so editing a photo
@@ -1419,6 +1376,7 @@ struct ContentView: View {
         exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
             || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented
+            || pasteModel.pendingTargets != nil
     }
 
     /// Library toolbar "People" button (its own property: `body` is at the type-checker's limit).

@@ -26,6 +26,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let libraryInfoPanelVisible = "prefs.v1.libraryInfoPanelVisible"
         static let editPanelOpenSections = "prefs.v1.editPanelOpenSections"
         static let toolPanelOpenSections = "prefs.v1.toolPanelOpenSections"
+        static let pasteSyncGroups = "prefs.v1.pasteSyncGroups"
     }
 
     let defaults: UserDefaults
@@ -72,6 +73,12 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var editPanelOpenSections: [String]? {
         get { defaults.stringArray(forKey: Key.editPanelOpenSections) }
         nonmutating set { defaults.set(newValue, forKey: Key.editPanelOpenSections) }
+    }
+
+    /// The Sync Settings groups last ticked for Paste (`SyncGroup` raw values). nil = never set: the defaults. `[]` = none.
+    var pasteSyncGroups: [String]? {
+        get { defaults.stringArray(forKey: Key.pasteSyncGroups) }
+        nonmutating set { defaults.set(newValue, forKey: Key.pasteSyncGroups) }
     }
 
     /// Which Masks / Crop groups are open (`ToolSection` raw values). nil = never set: every group open. `[]` = all closed.

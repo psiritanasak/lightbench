@@ -2687,9 +2687,9 @@ final class ImageDocumentModel: ObservableObject {
     /// confirm-time. See `PasteSettingsModel.performPaste`'s own doc
     /// comment for the full, three-round story of this specific race.
     @discardableResult
-    func pasteSettings(_ source: EditState) -> PasteSettingsResult {
+    func pasteSettings(_ source: EditState, groups: Set<SyncGroup> = SyncGroup.defaultOn) -> PasteSettingsResult {
         finalizePendingCommit()
-        let merged = source.applyingPreset(onto: editState)
+        let merged = source.syncing(groups, onto: editState)
         guard merged != editState else {
             // Reviewer-caught: even on this no-op-merge path, a burst still
             // in flight just before this call (a slider drag settling)

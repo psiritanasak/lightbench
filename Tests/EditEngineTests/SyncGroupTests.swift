@@ -87,3 +87,34 @@ final class SyncGroupTests: XCTestCase {
         XCTAssertEqual(all.subtracting(seen).subtracting(SyncGroup.neverCarried), [], "a new EditState field must join a SyncGroup or SyncGroup.neverCarried")
     }
 }
+
+/// The Paste plumbing: the chosen groups reach the merge, and the default is the old behaviour.
+final class SyncGroupPasteTests: XCTestCase {
+    func testDecideUsesTheChosenGroupsAndDefaultsToTheOldPaste() {
+        var source = EditState(); source.exposureEV = 1; source.vibrance = 0.4
+        let target = EditState()
+        XCTAssertEqual(PasteSettingsPlan.decide(source: source, existing: .decoded(target)), .write(source.applyingPreset(onto: target)))
+        guard case .write(let onlyLight) = PasteSettingsPlan.decide(source: source, existing: .decoded(target), groups: [.light]) else { return XCTFail("expected a write") }
+        XCTAssertEqual(onlyLight.exposureEV, 1)
+        XCTAssertEqual(onlyLight.vibrance, 0, "Color was not ticked")
+        XCTAssertEqual(PasteSettingsPlan.decide(source: source, existing: .decoded(target), groups: []), .unchanged)
+    }
+
+    @MainActor
+    func testTheModelStartsWithTheDefaultGroups() {
+        XCTAssertEqual(PasteSettingsModel().syncGroups, SyncGroup.defaultOn)
+    }
+
+    func testTheChoiceIsRememberedAndUnknownNamesAreDropped() throws {
+        let name = "SyncPrefs-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let prefs = AppPreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: name)))
+        XCTAssertEqual(SyncGroup.stored(prefs), SyncGroup.defaultOn, "never set = the old whole-look paste")
+        SyncGroup.store([.light, .calibration], prefs)
+        XCTAssertEqual(SyncGroup.stored(prefs), [.light, .calibration])
+        SyncGroup.store([], prefs)
+        XCTAssertEqual(SyncGroup.stored(prefs), [], "none ticked is remembered, not treated as first run")
+        prefs.pasteSyncGroups = ["light", "someFutureGroup"]
+        XCTAssertEqual(SyncGroup.stored(prefs), [.light])
+    }
+}

@@ -89,6 +89,7 @@ enum EditPipeline {
         var image = input
         image = applyRetouch(state, to: image)                // pixel repair (spot removal), source frame, before everything
         image = applyWhiteBalance(state, to: image)           // scene-linear
+        image = applyCalibration(state, to: image)            // scene-linear: shifted primaries + shadow tint (a convention: after WB, before exposure)
         image = applyExposure(state.exposureEV, to: image)    // scene-linear
         image = applyStyledPerceptualAdjustments(state, to: image, truncatingColorAt: truncation)  // sRGB-gamma domain (twice, blended, while "Protect skin" is active)
         image = applyGeometry(state, to: image)               // straighten → perspective → scale/aspect → flip → crop
@@ -1076,6 +1077,28 @@ enum EditPipeline {
         let mb = CIVector(x: m[4], y: m[5], z: m[6], w: m[7])
 
         return kernel.apply(extent: image.extent, arguments: [image, xa, xb, ya, yb, ma, mb, channelMask]) ?? image
+    }
+
+    // MARK: - Calibration
+
+    private static let calibrationKernel: CIColorKernel? = {
+        guard let url = Bundle.main.url(forResource: "Calibration", withExtension: "cikernel"),
+              let source = try? String(contentsOf: url, encoding: .utf8)
+        else { return nil }
+        return CIColorKernel(source: source)
+    }()
+
+    /// Scene-linear matrix of shifted primaries plus the shadow-weighted green/magenta tint (one kernel). The image is returned untouched when
+    /// every calibration slider is 0 or the kernel is missing (a missing kernel looks like identity: tests load it for real).
+    private static func applyCalibration(_ state: EditState, to image: CIImage) -> CIImage {
+        guard CalibrationMath.isActive(state), let kernel = calibrationKernel else { return image }
+        let matrix = CalibrationMath.matrix(for: state)
+        let rows = (0..<3).map { i -> CIVector in
+            let r = CalibrationMath.row(i, of: matrix)
+            return CIVector(x: r[0], y: r[1], z: r[2], w: 0)
+        }
+        let stops = CalibrationMath.tintStops(state.calibrationShadowTint)
+        return kernel.apply(extent: image.extent, arguments: [image, rows[0], rows[1], rows[2], NSNumber(value: stops)]) ?? image
     }
 
     // MARK: - HSL (global hue & saturation)

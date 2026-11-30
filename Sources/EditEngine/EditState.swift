@@ -182,6 +182,19 @@ struct EditState: Equatable, Codable {
             || regionSplitLow != 0.25 || regionSplitMid != 0.5 || regionSplitHigh != 0.75
     }
 
+    // MARK: - Calibration
+
+    /// Calibration (this app's take on Lightroom's panel; there is NO per-camera profile data, so these are RELATIVE shifts of the working
+    /// space's red/green/blue primaries, neutral-preserving, see `CalibrationMath`). Each -1...1, identity 0, decode `?? 0`. A scene-linear
+    /// stage right after white balance. NOT carried by Presets/Paste (a calibration is camera-specific); Compare's original drops it.
+    var calibrationShadowTint: Double = 0
+    var calibrationRedHue: Double = 0
+    var calibrationRedSaturation: Double = 0
+    var calibrationGreenHue: Double = 0
+    var calibrationGreenSaturation: Double = 0
+    var calibrationBlueHue: Double = 0
+    var calibrationBlueSaturation: Double = 0
+
     // MARK: - Point Curve (Curves v2)
 
     /// The user's own freely-placed tone curve — Curves v2's point curve,
@@ -1583,6 +1596,13 @@ struct EditState: Equatable, Codable {
         s.curvesShadows = 0
         s.blackPoint = 0
         s.whites = 0
+        s.calibrationShadowTint = 0
+        s.calibrationRedHue = 0
+        s.calibrationRedSaturation = 0
+        s.calibrationGreenHue = 0
+        s.calibrationGreenSaturation = 0
+        s.calibrationBlueHue = 0
+        s.calibrationBlueSaturation = 0
         s.regionHighlights = 0
         s.regionLights = 0
         s.regionDarks = 0
@@ -1685,7 +1705,8 @@ struct EditState: Equatable, Codable {
 
     /// Applies `self` as a saved preset onto `target`, returning the merged
     /// result. Every field `comparisonOriginal()` resets to identity gets
-    /// copied from `self` (the preset) instead; everything that method
+    /// copied from `self` (the preset) instead — EXCEPT the seven Calibration fields (camera-specific, a user decision: `comparisonOriginal()`
+    /// drops them but a preset never carries them, and the target keeps its own); everything that method
     /// leaves untouched — rotation/crop/straighten/perspective/transformScale/
     /// transformAspect/flip geometry, and `redEyePoints` itself — is
     /// preserved from `target`, since both are
@@ -1842,6 +1863,8 @@ extension EditState {
         case contrast
         case curvesShadows, curvesHighlights, blackPoint, whites
         case regionHighlights, regionLights, regionDarks, regionShadows
+        case calibrationShadowTint, calibrationRedHue, calibrationRedSaturation
+        case calibrationGreenHue, calibrationGreenSaturation, calibrationBlueHue, calibrationBlueSaturation
         case regionSplitLow, regionSplitMid, regionSplitHigh
         case toneCurvePoints
         case toneCurvePointsRed, toneCurvePointsGreen, toneCurvePointsBlue
@@ -1930,6 +1953,13 @@ extension EditState {
         curvesHighlights = try container.decodeIfPresent(Double.self, forKey: .curvesHighlights) ?? 0
         blackPoint = try container.decodeIfPresent(Double.self, forKey: .blackPoint) ?? 0
         whites = try container.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        calibrationShadowTint = try container.decodeIfPresent(Double.self, forKey: .calibrationShadowTint) ?? 0
+        calibrationRedHue = try container.decodeIfPresent(Double.self, forKey: .calibrationRedHue) ?? 0
+        calibrationRedSaturation = try container.decodeIfPresent(Double.self, forKey: .calibrationRedSaturation) ?? 0
+        calibrationGreenHue = try container.decodeIfPresent(Double.self, forKey: .calibrationGreenHue) ?? 0
+        calibrationGreenSaturation = try container.decodeIfPresent(Double.self, forKey: .calibrationGreenSaturation) ?? 0
+        calibrationBlueHue = try container.decodeIfPresent(Double.self, forKey: .calibrationBlueHue) ?? 0
+        calibrationBlueSaturation = try container.decodeIfPresent(Double.self, forKey: .calibrationBlueSaturation) ?? 0
         regionHighlights = try container.decodeIfPresent(Double.self, forKey: .regionHighlights) ?? 0
         regionLights = try container.decodeIfPresent(Double.self, forKey: .regionLights) ?? 0
         regionDarks = try container.decodeIfPresent(Double.self, forKey: .regionDarks) ?? 0

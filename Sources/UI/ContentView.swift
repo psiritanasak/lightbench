@@ -139,7 +139,7 @@ struct ContentView: View {
             ? "This can't be undone, except for the currently open photo."
             : "This can't be undone."
         return """
-        Settings copied from \(source). Each photo's own crop, geometry, masks, Point Color, and \
+        Settings copied from \(source). Each photo's own crop, geometry, masks, Point Color, Calibration, and \
         RAW-specific adjustments (including White Balance set with the RAW eyedropper) are kept. \(undoNote)
         """
     }

@@ -22,12 +22,13 @@ struct EditStateField {
 /// the RAW determinism pin) are listed in `AdjustSectionTests`, whose Mirror check fails when a new `EditState` field is in
 /// neither place. Pure: no UI.
 enum AdjustSection: String, CaseIterable {
-    case light, curve, color, selectiveColor, pointColor, blackAndWhite, colorGrading, effects, raw
+    case light, curve, color, selectiveColor, pointColor, blackAndWhite, colorGrading, effects, calibration, raw
 
     var title: String {
         switch self {
         case .light: return "Light"
         case .curve: return "Curve"
+        case .calibration: return "Calibration"
         case .color: return "Color"
         case .selectiveColor: return "Selective Color"
         case .pointColor: return "Point Color"
@@ -57,6 +58,10 @@ enum AdjustSection: String, CaseIterable {
                 all += SelectiveColorBandWeights.selectiveColorKeyPaths(for: property).map { .of($0) }
             }
             return all
+        case .calibration:
+            return [.of(\.calibrationShadowTint), .of(\.calibrationRedHue), .of(\.calibrationRedSaturation),
+                    .of(\.calibrationGreenHue), .of(\.calibrationGreenSaturation),
+                    .of(\.calibrationBlueHue), .of(\.calibrationBlueSaturation)]
         case .pointColor:
             return [.of(\.pointColors)]
         case .blackAndWhite:

@@ -1,0 +1,27 @@
+// Calibration — a 3x3 colour matrix on scene-linear RGB (the shifted-primaries calibration, see CalibrationMath.swift) followed by
+// Shadow Tint: a green/magenta shift weighted towards the shadows.
+//
+// Arguments: r0, r1, r2 = the matrix rows (xyz used; w ignored), tintStops = stops of GREEN gain at full shadow weight (negative = less
+// green = more magenta). The shadow weight is 1 - smoothstep(0, edge, encodedLuma) of the pixel AFTER the matrix, luma = Rec.709 weights
+// on the linear values, encoded with the sRGB curve, `edge` = 0.5 (a by-eye convention shared with CalibrationMath.kShadowEdge).
+//
+// Alpha: the input is premultiplied, so rgb is divided by alpha, transformed, and multiplied back. Nothing is clamped: a linear matrix
+// and a positive green gain keep headroom above 1.0, and negative channels (out-of-gamut after a primary shift) pass through, which the
+// extended-range working space tolerates. Identity arguments (identity rows, tintStops 0) return the input exactly.
+
+float srgbEncode(float x) {
+    float a = abs(x);
+    float e = (a <= 0.0031308) ? 12.92 * a : 1.055 * pow(a, 1.0 / 2.4) - 0.055;
+    return (x < 0.0) ? -e : e;
+}
+
+kernel vec4 calibrate(__sample s, vec4 r0, vec4 r1, vec4 r2, float tintStops) {
+    float a = s.a;
+    vec3 c = (a > 0.0) ? s.rgb / a : s.rgb;
+    vec3 o = vec3(dot(r0.xyz, c), dot(r1.xyz, c), dot(r2.xyz, c));
+    float luma = max(dot(o, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    float t = clamp(srgbEncode(luma) / 0.5, 0.0, 1.0);
+    float w = 1.0 - t * t * (3.0 - 2.0 * t);
+    o.g = o.g * exp2(tintStops * w);
+    return vec4(o * a, a);
+}

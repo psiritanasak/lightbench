@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 /// color band to Red on every tab round-trip. Hoisting it here keeps the
 /// previous (correct) behavior, where these lived on `ContentView` directly.
 ///
-/// The Edit tab's nine sections are ONE value, `editSections`: Light and Color are open on first run, and after that
+/// The Edit tab's ten sections are ONE value, `editSections`: Light and Color are open on first run, and after that
 /// the set stored in `AppPreferences.editPanelOpenSections` (written by `AdjustTabView.setSections`). The struct also
 /// carries the Looks tab's section flags (`isLooksSectionExpanded`, `isStyleSectionExpanded`, `isPresetsSectionExpanded`),
 /// read by `LooksTabView` (the struct keeps its Adjust-era name); Looks and Style default OPEN, Presets closed.
@@ -363,6 +363,8 @@ struct AdjustTabView: View {
             section(.colorGrading) { colorGradingSection }
             Divider()
             section(.effects) { effectsSection }
+            Divider()
+            section(.calibration) { calibrationSection }
             rawSectionContainer
             Divider()
             resetAdjustmentsButton
@@ -439,6 +441,23 @@ struct AdjustTabView: View {
         TargetedAdjustmentButton(
             tool: tool, hasImage: document.currentImage != nil, geometryAtIdentity: document.editState.isGeometryAtIdentity,
             interactionMode: $interactionMode, onEnter: onEnterPointPickingMode)
+    }
+
+    /// Calibration: Shadows Tint plus Hue/Saturation of the red, green and blue primaries. Relative shifts of the working space's
+    /// primaries (no per-camera data), neutral-preserving; see `CalibrationMath`.
+    private var calibrationSection: some View {
+        Group {
+            Text("Shifts the red, green and blue primaries; greys stay grey.")
+                .font(.caption2)
+                .foregroundStyle(Theme.textSecondary)
+            EditSliderRow(label: "Shadows Tint", value: $document.editState.calibrationShadowTint, range: -1...1, identity: 0, displayMultiplier: 100, track: SliderTrackPalette.tint) { String(format: "%+.0f", $0 * 100) }
+            EditSliderRow(label: "Red Hue", value: $document.editState.calibrationRedHue, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f", $0 * 100) }
+            EditSliderRow(label: "Red Saturation", value: $document.editState.calibrationRedSaturation, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f", $0 * 100) }
+            EditSliderRow(label: "Green Hue", value: $document.editState.calibrationGreenHue, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f", $0 * 100) }
+            EditSliderRow(label: "Green Saturation", value: $document.editState.calibrationGreenSaturation, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f", $0 * 100) }
+            EditSliderRow(label: "Blue Hue", value: $document.editState.calibrationBlueHue, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f", $0 * 100) }
+            EditSliderRow(label: "Blue Saturation", value: $document.editState.calibrationBlueSaturation, range: -1...1, identity: 0, displayMultiplier: 100) { String(format: "%+.0f", $0 * 100) }
+        }
     }
 
     /// Curves v2 slice 2B: the interactive point-curve editor. Its own

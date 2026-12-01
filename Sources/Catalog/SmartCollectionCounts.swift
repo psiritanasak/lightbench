@@ -8,7 +8,7 @@ enum SmartCollectionCounts {
     nonisolated static func counts(
         smartCollections: [SmartCollection], photos: [Photo], keywords: [Keyword],
         keywordIDsByPhotoID: [Int64: Set<Int64>], metadataByPhotoID: [Int64: PhotoMetadata],
-        infoByPhotoID: [Int64: PhotoInfo],
+        infoByPhotoID: [Int64: PhotoInfo], personIDsByPhotoID: [Int64: Set<Int64>] = [:],
         isCancelled: @Sendable () -> Bool = { false }
     ) -> [Int64: Int] {
         guard !smartCollections.isEmpty else { return [:] }
@@ -23,6 +23,9 @@ enum SmartCollectionCounts {
             metadata = CatalogModel.inheritingFromMasters(metadataByPhotoID, photos: photos)
             info = CatalogModel.inheritingFromMasters(infoByPhotoID, photos: photos)
         }
+        // A virtual copy inherits its master's people (as the Library's Person filter sees it); only when a collection needs it.
+        let people = smartCollections.contains { $0.criteria.personID != nil }
+            ? CatalogModel.inheritingFromMasters(personIDsByPhotoID, photos: photos) : [:]
         var result: [Int64: Int] = [:]
         for smart in smartCollections {
             if isCancelled() { return result } // partial: the caller discards a cancelled result
@@ -32,7 +35,7 @@ enum SmartCollectionCounts {
                 to: photos, keywords: keywords, keywordIDsByPhotoID: keywordIDsByPhotoID,
                 keywordNamesByPhotoID: hasSearch ? keywordNames : [:],
                 metadataByPhotoID: metadataByPhotoID.isEmpty ? [:] : (anySearch ? metadata : metadataByPhotoID),
-                infoByPhotoID: hasSearch ? info : [:]
+                infoByPhotoID: hasSearch ? info : [:], personIDsByPhotoID: people
             ).count
         }
         return result

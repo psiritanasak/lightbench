@@ -332,7 +332,7 @@ struct CollectionSidebarView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .selectionChip(isSelected: isSelected, isHovered: hoveredRowID == row.id)
         .contentShape(Rectangle())
-        .help(row.tooltip ?? "")
+        .help(tooltip(for: row))
         .onHover { inside in
             if inside { hoveredRowID = row.id } else if hoveredRowID == row.id { hoveredRowID = nil }
         }
@@ -352,6 +352,15 @@ struct CollectionSidebarView: View {
     }
 
     /// A click takes keyboard focus (a bare `.focusable()` view does not on macOS), so Up / Down reach the sidebar, not the grid.
+    /// A smart collection's hover text; a person criterion is resolved against the live people list ("Person (removed)" once
+    /// the person is gone), but only after the catalog has loaded (before that the list is empty, not "everyone removed").
+    private func tooltip(for row: SidebarRow) -> String {
+        if case .smart(let smart)? = row.source, smart.criteria.personID != nil {
+            return smart.criteria.summary(people: catalog.isLoaded ? catalog.people : nil)
+        }
+        return row.tooltip ?? ""
+    }
+
     private func select(_ row: SidebarRow) {
         isFocused = true
         if let filter = row.filter { catalog.selectedFilter = filter }

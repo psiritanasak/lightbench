@@ -278,8 +278,20 @@ extension CatalogDatabase {
                 targetPerson.nameKey = sourcePerson.nameKey
                 try targetPerson.update(db)
             }
+            try Self.repointSmartCollections(from: source, to: targetPerson, in: db)
             _ = try Person.filter(Person.Columns.id == source).deleteAll(db)
             return moved
+        }
+    }
+
+    /// A smart collection that required the merged-away person now requires the survivor (same transaction as the merge). Only
+    /// the criteria column of affected rows is rewritten; rows this build cannot read are left byte-for-byte alone.
+    private static func repointSmartCollections(from source: Int64, to target: Person, in db: Database) throws {
+        guard let targetID = target.id else { return }
+        for var smart in try SmartCollection.fetchAll(db) where smart.criteria.personID == source && !smart.criteria.hasUnrecognizedCriterion {
+            smart.criteria.personID = targetID
+            smart.criteria.personName = target.name
+            try smart.update(db, columns: [SmartCollection.Columns.criteria])
         }
     }
 

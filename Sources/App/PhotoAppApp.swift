@@ -264,6 +264,16 @@ struct PhotoAppApp: App {
                 Button(PhotoActionMenu.title(.pasteSettings)) { actions.perform(.run(.pasteSettings), clicked: nil) }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
                     .disabled(!PhotoActionMenu.isEnabled(.pasteSettings, target: actionTarget, context: actionContext))
+                // One-level undo of the last BATCH paste (restores only photos not edited since). No shortcut; the open photo uses History.
+                Button("Undo Paste") {
+                    pasteModel.undoPaste(openEditKey: document.currentEditKey, onSidecarWritten: { catalog.invalidateThumbnail(for: $0) })
+                }
+                .disabled(
+                    cull.isActive || !pasteModel.canUndoPaste || document.isLoadInFlight || renameModel.isWorking || renameModel.isPresentingSheet
+                        || catalog.mergeBusy || catalog.fileToolBusy || pasteModel.pendingTargets != nil
+                        || actionContext.sheetUp || catalog.peopleSheetPresented || catalog.autoStackSheetPresented
+                        || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented
+                )
                 // Editor-only: acts on the OPEN photo (reads its Lightroom / Camera Raw .xmp). No shortcut. Only REQUESTS; the modifier confirms.
                 Button("Import Lightroom Settings…") { lightroomImport.request(for: document) }
                     .disabled(

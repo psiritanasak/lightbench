@@ -1291,12 +1291,13 @@ struct ContentView: View {
         // together, hence one modifier with many sources.
         contentWithExportAlerts
             .feedbackAlert(feedbackSources, queues: feedbackQueues)
-            // Sync Settings: the confirmation is a sheet with a checkbox per group of adjustments (`PasteSyncSheet.swift`); only the open
-            // photo gets an undo step, every other target is overwritten on disk, so the sheet says so.
+            // Sync Settings: the confirmation is a sheet with a checkbox per group of adjustments (`PasteSyncSheet.swift`); the open
+            // photo has its History step, every other target is overwritten on disk (Undo Paste in the Photo menu reverses it).
             .pasteSyncSheet(model: pasteModel, openPhotoIsTarget: { targets in
                 let key = document.currentEditKey
                 return key != nil && targets.contains { $0.editKey == key }
             }, onPaste: { confirmPaste($0) })
+            .pasteUndoInvalidation(model: pasteModel, renameWorking: renameModel.isWorking, fileToolBusy: catalog.fileToolBusy, mergeBusy: catalog.mergeBusy)
             // Bridges these two otherwise fully-decoupled models (same
             // direction of composition as `LibraryGridView`'s own
             // `document.load(from:)` callback below) so editing a photo

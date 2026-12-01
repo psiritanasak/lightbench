@@ -130,6 +130,10 @@ final class PasteSettingsModel: ObservableObject {
     /// The result of the last paste, taken by `feedbackAlert` (a toast or an alert, by its kind). Written ONCE per completed action.
     @Published var feedback: Feedback?
 
+    /// What the last batch paste changed (see `PasteUndoSnapshot`); nil = nothing to undo. Cleared by a new paste, an undo and `invalidateUndo()`.
+    @Published private(set) var undoSnapshot: PasteUndoSnapshot?
+    var canUndoPaste: Bool { undoSnapshot != nil }
+
     private let folderAccess = SidecarFolderAccess()
 
     private static let sidecarFolderAccessMessage =
@@ -305,6 +309,7 @@ final class PasteSettingsModel: ObservableObject {
     ) {
         pendingTargets = nil
         guard let copied else { return }
+        var undoEntries: [PasteUndoSnapshot.Entry] = []
         let plan = PasteSettingsPlan.make(targets: photos, openPhotoPath: openPhotoPath)
 
         // Pre-flight EVERY distinct folder up front — one NSOpenPanel per
@@ -369,7 +374,7 @@ final class PasteSettingsModel: ObservableObject {
                     continue
                 }
                 let photoURL = URL(fileURLWithPath: photo.path)
-                let existing = SidecarStore.read(forPhotoAt: photoURL, versionKey: photo.versionKey)
+                let (existing, existingData) = SidecarStore.readWithData(forPhotoAt: photoURL, versionKey: photo.versionKey) // ONE read: snapshot and decision see the same bytes
                 switch PasteSettingsPlan.decide(source: copied.state, existing: existing, groups: syncGroups) {
                 case .unchanged:
                     unchanged += 1
@@ -380,6 +385,8 @@ final class PasteSettingsModel: ObservableObject {
                         try SidecarStore.write(merged, forPhotoAt: photoURL, versionKey: photo.versionKey)
                         onSidecarWritten(photoURL)
                         written += 1
+                        undoEntries.append(PasteUndoSnapshot.Entry(
+                            editKey: photo.editKey, path: photo.path, versionKey: photo.versionKey, prior: existing, priorData: existingData, written: merged))
                     } catch {
                         failed += 1
                     }
@@ -402,7 +409,89 @@ final class PasteSettingsModel: ObservableObject {
             }
         }
 
+        // A paste that wrote at least one batch target replaces the old snapshot (one level); one that wrote none leaves a valid undo alone.
+        if !undoEntries.isEmpty { undoSnapshot = PasteUndoSnapshot(entries: undoEntries, date: Date()) }
         feedback = Self.feedback(written: written, unchanged: unchanged, skipped: skipped, failed: failed)
+    }
+
+    // MARK: - Undo Paste
+
+    /// Forgets the snapshot: called when files were moved, removed or merged (rename, trash, merge, import-copy), which would make it stale.
+    func invalidateUndo() { undoSnapshot = nil }
+
+    /// "Undo Paste": puts each batch target's edit file back to what it was before the paste, ONLY where it still equals what the paste
+    /// wrote. A photo edited since, now open in the Editor, in a folder whose access is gone, or with no edit file before is skipped and
+    /// reported (an alert); nothing newer is ever overwritten. Folder access is only RESOLVED, never requested. Runs synchronously (a few KB
+    /// of JSON per photo, like the paste itself).
+    func undoPaste(openEditKey: String?, onSidecarWritten: (URL) -> Void) {
+        guard let snapshot = undoSnapshot else { return }
+        undoSnapshot = nil // one level; even a partial undo is final
+        let access = folderAccess
+        let outcome = Self.restore(snapshot, openEditKey: openEditKey, openFolder: { folder in
+            guard let url = access.resolvedURL(for: URL(fileURLWithPath: folder)), url.startAccessingSecurityScopedResource() else { return nil }
+            return { url.stopAccessingSecurityScopedResource() }
+        }, onSidecarWritten: onSidecarWritten)
+        feedback = Self.undoFeedback(restored: outcome.restored, changedSince: outcome.changedSince, notDone: outcome.notDone)
+    }
+
+    struct UndoOutcome: Equatable {
+        var restored = 0, changedSince = 0, notDone = 0
+    }
+
+    /// The disk half of Undo Paste. `openFolder` returns a release closure when the folder is accessible (nil = no access: every photo in it is
+    /// `notDone`); a test passes a plain temp directory.
+    nonisolated static func restore(
+        _ snapshot: PasteUndoSnapshot, openEditKey: String?, openFolder: (String) -> (() -> Void)?, onSidecarWritten: (URL) -> Void
+    ) -> UndoOutcome {
+        var out = UndoOutcome()
+        var byFolder: [String: [PasteUndoSnapshot.Entry]] = [:]
+        for entry in snapshot.entries {
+            byFolder[URL(fileURLWithPath: entry.path).deletingLastPathComponent().path, default: []].append(entry)
+        }
+        for folder in byFolder.keys.sorted() {
+            let entries = byFolder[folder] ?? []
+            guard let release = openFolder(folder) else {
+                out.notDone += entries.count
+                continue
+            }
+            defer { release() }
+            for entry in entries {
+                if entry.editKey == openEditKey { out.changedSince += 1; continue } // the Editor owns that file now
+                let url = URL(fileURLWithPath: entry.path)
+                let current = SidecarStore.read(forPhotoAt: url, versionKey: entry.versionKey)
+                switch PasteUndoPlan.decide(entry, currentRead: current) {
+                case .restore(let prior):
+                    do {
+                        if case .decoded = entry.prior, let data = entry.priorData, let file = SidecarStore.versionedSidecarURL(for: url, versionKey: entry.versionKey) {
+                            try data.write(to: file, options: .atomic) // the file exactly as it was
+                        } else {
+                            try SidecarStore.write(prior, forPhotoAt: url, versionKey: entry.versionKey)
+                        }
+                        onSidecarWritten(url)
+                        out.restored += 1
+                    } catch { out.notDone += 1 }
+                case .skipChangedSince: out.changedSince += 1
+                case .skipUnreadable: out.notDone += 1
+                }
+            }
+        }
+        return out
+    }
+
+    nonisolated static let undoFeedbackTitle = "Undo Paste"
+
+    /// Anything the user asked to undo that was not undone is an alert (`.incomplete`), never a toast.
+    nonisolated static func undoFeedback(restored: Int, changedSince: Int, notDone: Int) -> Feedback {
+        let notRestored = changedSince + notDone
+        var parts: [String] = []
+        if restored > 0 { parts.append("Restored \(restored) photo\(restored == 1 ? "" : "s")") }
+        if changedSince > 0 { parts.append("\(changedSince) left alone because edited since (or open in the Editor)") }
+        if notDone > 0 { parts.append("\(notDone) could not be restored (folder access or unreadable file)") }
+        return Feedback(
+            kind: FeedbackClassifier.batch(written: restored, notWritten: notRestored),
+            title: undoFeedbackTitle,
+            message: parts.isEmpty ? "Nothing to undo." : parts.joined(separator: ", ") + "."
+        )
     }
 
     nonisolated static let feedbackTitle = "Paste Settings"

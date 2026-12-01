@@ -28,7 +28,8 @@ struct LibraryInfoPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             if let content {
-                panel(content)
+                // The grid's cells are built ONCE per body (it filters and sorts); the photo keys act only on a photo the grid shows.
+                panel(content, isShown: LibraryInfoPanelEditing.isShown(editKey: catalog.focusedPhotoPath, in: catalog.gridPhotos))
             } else {
                 Text("Select a photo to see its details.")
                     .font(.caption)
@@ -47,7 +48,7 @@ struct LibraryInfoPanelView: View {
     }
 
     @ViewBuilder
-    private func panel(_ content: LibraryInfoPanelContent) -> some View {
+    private func panel(_ content: LibraryInfoPanelContent, isShown: Bool) -> some View {
         Text(content.fileName)
             .font(.headline)
             .foregroundStyle(Theme.textPrimary)
@@ -73,7 +74,7 @@ struct LibraryInfoPanelView: View {
         }
         Divider()
         if let photo = focusedPhoto {
-            let enabled = LibraryInfoPanelEditing.isEnabled(context: actionContext)
+            let enabled = LibraryInfoPanelEditing.isEnabled(context: actionContext, isShown: isShown)
             HStack(spacing: Theme.Space.m) {
                 StarRatingRow(rating: content.rating) { catalog.setRating($0, for: photo) }
                 ForEach([FlagStatus.picked, .rejected], id: \.self) { target in

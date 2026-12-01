@@ -109,7 +109,7 @@ final class LibraryInfoPanelContentTests: XCTestCase {
 
 final class LibraryInfoPanelEditingTests: XCTestCase {
     func testEnabledInTheIdleLibrary() {
-        XCTAssertTrue(LibraryInfoPanelEditing.isEnabled(context: PhotoActionContext()))
+        XCTAssertTrue(LibraryInfoPanelEditing.isEnabled(context: PhotoActionContext(), isShown: true))
     }
 
     func testEveryBusyGateTurnsTheControlsOff() {
@@ -123,16 +123,33 @@ final class LibraryInfoPanelEditingTests: XCTestCase {
         for (name, apply) in gates {
             var context = PhotoActionContext()
             apply(&context)
-            XCTAssertFalse(LibraryInfoPanelEditing.isEnabled(context: context), name)
+            XCTAssertFalse(LibraryInfoPanelEditing.isEnabled(context: context, isShown: true), name)
         }
     }
 
-    func testItAgreesWithTheCellMenuForTheSameOnePhoto() {
-        var context = PhotoActionContext()
-        context.trashBusy = true
-        for action in [PhotoActionID.ratingMenu, .flagMenu, .labelMenu] {
-            XCTAssertFalse(PhotoActionMenu.isEnabled(action, target: LibraryInfoPanelEditing.target, context: context))
+    func testItIsExactlyTheCellMenuGateOverTheSameContexts() {
+        var contexts = [PhotoActionContext()]
+        for mutate: (inout PhotoActionContext) -> Void in [
+            { $0.mode = .editor }, { $0.mode = .cull }, { $0.trashBusy = true }, { $0.mergeBusy = true }, { $0.fileToolBusy = true },
+            { $0.exportActive = true }, { $0.pastePending = true }, { $0.renameSheet = true }, { $0.keywordSheetOpen = true },
+            { $0.editorPopoverOpen = true }, { $0.loadInFlight = true }, { $0.hasCollections = true }
+        ] {
+            var c = PhotoActionContext(); mutate(&c); contexts.append(c)
         }
+        for context in contexts {
+            for shown in [true, false] {
+                let target = LibraryInfoPanelEditing.target(isShown: shown)
+                let expected = [PhotoActionID.ratingMenu, .flagMenu, .labelMenu].allSatisfy { PhotoActionMenu.isEnabled($0, target: target, context: context) }
+                XCTAssertEqual(LibraryInfoPanelEditing.isEnabled(context: context, isShown: shown), expected)
+            }
+        }
+    }
+
+    func testAPhotoTheGridDoesNotShowDisablesTheControlsEvenWhenIdle() {
+        XCTAssertFalse(LibraryInfoPanelEditing.isEnabled(context: PhotoActionContext(), isShown: false))
+        XCTAssertEqual(LibraryInfoPanelEditing.target(isShown: false).visibleCount, 0)
+        XCTAssertEqual(LibraryInfoPanelEditing.target(isShown: true).visibleCount, 1)
+        XCTAssertFalse(LibraryInfoPanelEditing.isShown(editKey: nil, in: []))
     }
 
     func testPressingTheCurrentFlagOrLabelClearsIt() {
@@ -151,6 +168,6 @@ final class LibraryInfoPanelEditingTests: XCTestCase {
         XCTAssertTrue(text.contains("catalog.setColorLabel("))
         XCTAssertFalse(text.contains("forPhotoIDs"), "the panel never writes a batch")
         XCTAssertFalse(text.contains("selectedPhoto"), "the panel never acts on the selection")
-        XCTAssertTrue(text.contains("LibraryInfoPanelEditing.isEnabled(context: actionContext)"))
+        XCTAssertTrue(text.contains("LibraryInfoPanelEditing.isEnabled(context: actionContext, isShown: isShown)"))
     }
 }

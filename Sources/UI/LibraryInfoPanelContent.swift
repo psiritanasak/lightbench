@@ -83,11 +83,22 @@ struct LibraryInfoPanelContent: Equatable {
 /// `PhotoActionMenu.isEnabled` about a one-photo target, so no second gate list exists to drift.
 enum LibraryInfoPanelEditing {
     /// The target of the panel's controls: exactly the one photo the panel shows.
-    static let target = PhotoActionTarget(count: 1, visibleCount: 1)
+    /// `isShown`: the photo is a cell of what the grid shows (a photo hidden by the filters, or inside a collapsed stack, is not).
+    static func target(isShown: Bool) -> PhotoActionTarget {
+        PhotoActionTarget(count: 1, visibleCount: isShown ? 1 : 0)
+    }
 
-    /// False while a sheet, a background tool or Trash runs (or outside the Library): the controls are shown disabled.
-    static func isEnabled(context: PhotoActionContext) -> Bool {
-        PhotoActionMenu.isEnabled(.ratingMenu, target: target, context: context)
+    /// True when `editKey` is one of the grid's cells, the same lookup the grid's photo keys make on the focused photo.
+    static func isShown(editKey: String?, in cells: [StackGridItem]) -> Bool {
+        guard let editKey else { return false }
+        return cells.contains { $0.photo.editKey == editKey }
+    }
+
+    /// False while a sheet, a background tool or Trash runs (or outside the Library), or when the photo is not shown by the grid:
+    /// the controls are shown disabled.
+    static func isEnabled(context: PhotoActionContext, isShown: Bool) -> Bool {
+        let target = target(isShown: isShown)
+        return PhotoActionMenu.isEnabled(.ratingMenu, target: target, context: context)
             && PhotoActionMenu.isEnabled(.flagMenu, target: target, context: context)
             && PhotoActionMenu.isEnabled(.labelMenu, target: target, context: context)
     }

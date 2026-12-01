@@ -87,10 +87,11 @@ struct LibraryInfoPanelView: View {
         }
         if let id = focusedPhoto?.id {
             HStack(spacing: Theme.Space.s) {
-                Button("Title and Caption…") { catalog.infoSheetPhotoIDs = [id] }
+                Button("Info…") { catalog.infoSheetPhotoIDs = [id] }
                 Button("Keywords…") { catalog.keywordSheetPhotoIDs = [id] }
             }
             .buttonStyle(FlatButtonStyle(fullWidth: true))
+            .lineLimit(1)
         }
     }
 }

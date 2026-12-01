@@ -23,11 +23,13 @@ struct PasteSyncSheet: View {
             onPrimary: onPaste,
             leading: {
                 HStack(spacing: Theme.Space.s) {
-                    Button("Select All") { model.syncGroups = Set(SyncGroup.allCases) }
+                    Button("All") { model.syncGroups = Set(SyncGroup.allCases) }
                     Button("Defaults") { model.syncGroups = SyncGroup.defaultOn }
                     Button("None") { model.syncGroups = [] }
                 }
                 .buttonStyle(FlatButtonStyle())
+                .lineLimit(1)
+                .fixedSize() // never wrap a button label when the status text beside them is long
             },
             content: { groupList }
         )

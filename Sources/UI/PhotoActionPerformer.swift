@@ -79,7 +79,7 @@ extension PhotoActionTarget {
     /// is computed at most once here, only in the Library with a non-empty selection. `virtualCopyTargets` is not called when that
     /// visible selection already answers it (it returns exactly that in the Library); when it is empty (no selection, or one the filters
     /// hide entirely) `virtualCopyTargets` runs and recomputes it to find the focused photo, as the old item did. `isOpenPhoto` is
-    /// `hasOpenImage`: Copy Settings (⇧⌘C) copies the open photo whatever the Library selection is.
+    /// `hasOpenImage`: Copy Settings (⇧⌘C) copies the open photo's live state unless the Library shows exactly one selected photo (`PhotoActionMenu.copySource`).
     @MainActor
     static func menuBar(catalog: CatalogModel, showLibrary: Bool, cullActive: Bool = false, openEditKey: String?, hasOpenImage: Bool) -> PhotoActionTarget {
         var target = PhotoActionTarget()
@@ -164,7 +164,7 @@ struct PhotoActionPerformer {
         case .editInfo:
             if showLibrary { catalog.infoSheetRequested = true } else { catalog.editorInfoToggleRequested = true }
         case .copySettings:
-            pasteModel.copy(document.editState, fileName: document.currentFileName ?? "photo")
+            copySettings(clicked: clicked)
         case .pasteSettings:
             pasteModel.requestPaste(onto: catalog.selectedPhotos)
         case .stackSelected:
@@ -215,6 +215,19 @@ struct PhotoActionPerformer {
     }
 
     // MARK: Helpers
+
+    /// Copy Settings. The photo copied FROM is the clicked cell's photo, or in the Library the one shown selected photo; when that
+    /// photo is the open one (or there is none: the Editor, and the menu bar with a bigger selection) the LIVE in-memory state is
+    /// copied, which can be newer than the saved file. Any other photo is read from its saved edits.
+    private func copySettings(clicked: Photo?) {
+        let shown = catalog.selectedPhotosInDisplayedGrid
+        let source = PhotoActionMenu.copySource(clicked: clicked, selectedCount: catalog.selectedPhotos.count, shown: shown, showLibrary: showLibrary)
+        if let source, source.editKey != document.currentEditKey {
+            pasteModel.copySettings(from: source)
+        } else {
+            pasteModel.copy(document.editState, fileName: document.currentFileName ?? "photo")
+        }
+    }
 
     private func collection(_ id: Int64) -> PhotoCollection? { catalog.collections.first { $0.id == id } }
 

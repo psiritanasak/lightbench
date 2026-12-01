@@ -2256,6 +2256,7 @@ struct ContentView: View {
                 fitRect: ZoomPanGeometry.displayedRect(fitRect: fitRect, zoom: zoomScale, pan: panOffset),
                 paneSize: containerSize,
                 spots: document.editState.retouchSpots,
+                candidates: document.detectedDust,
                 selectedID: isEditingRetouchSpot ? adjustPanel.selectedRetouchSpotID : nil,
                 isArmed: isPlacingRetouchSpot,
                 defaultRadius: adjustPanel.retouchNewSpotRadius,

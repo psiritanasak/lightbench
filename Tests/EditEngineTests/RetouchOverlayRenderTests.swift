@@ -110,6 +110,49 @@ final class RetouchOverlayRenderTests: XCTestCase {
         XCTAssertGreaterThan(c.x, pane.width, "premise: the selected spot is beyond the pane")
         XCTAssertEqual(alpha(rep, CGPoint(x: c.x + r + 3, y: c.y), width: big.width), 0, accuracy: 0.01, "its handle must not draw out there")
     }
+
+    // MARK: - Detected dust candidates
+
+    private func candidate(x: Double, y: Double, radius: Double) -> DustDetector.Candidate {
+        DustDetector.Candidate(x: x, y: y, radius: radius, contrast: 0.1, roundness: 1, score: 5, requiredSensitivity: 0)
+    }
+
+    func testCandidateRingGeometryFlipsYAndFollowsZoomAndPan() {
+        let c = candidate(x: 0.25, y: 0.75, radius: 0.05)
+        let atFit = RetouchOverlayGeometry.candidateRing(of: c, in: fit)
+        XCTAssertEqual(atFit?.center.x ?? -1, fit.minX + 0.25 * fit.width, accuracy: 1e-9)
+        XCTAssertEqual(atFit?.center.y ?? -1, fit.minY + 0.25 * fit.height, accuracy: 1e-9, "y UP 0.75 is a quarter down from the top")
+        XCTAssertEqual(atFit?.radius ?? -1, 0.05 * 200, accuracy: 1e-9)
+        let zoomed = ZoomPanGeometry.displayedRect(fitRect: fit, zoom: 2, pan: CGSize(width: 0.1, height: -0.05))
+        let atZoom = RetouchOverlayGeometry.candidateRing(of: c, in: zoomed)
+        XCTAssertEqual(atZoom?.radius ?? -1, 0.05 * 400, accuracy: 1e-9)
+        XCTAssertEqual(atZoom?.center.x ?? -1, zoomed.minX + 0.25 * zoomed.width, accuracy: 1e-9)
+        XCTAssertNil(RetouchOverlayGeometry.candidateRing(of: candidate(x: .nan, y: 0.5, radius: 0.01), in: fit))
+        XCTAssertNil(RetouchOverlayGeometry.candidateRing(of: c, in: .zero))
+    }
+
+    func testCandidateRingsAreDrawnAtTheirPositionAndLeaveSpotHitTestsAlone() {
+        let c = candidate(x: 0.3, y: 0.7, radius: 0.05)
+        let rep = render(RetouchSpotsOverlay(fitRect: fit, paneSize: pane, spots: [], candidates: [c], selectedID: nil, isArmed: false,
+                                             defaultRadius: 0.015, onSelect: { _ in }, onPlace: { _, _, _ in }))
+        let ring = RetouchOverlayGeometry.candidateRing(of: c, in: fit)!
+        XCTAssertGreaterThan(alpha(rep, CGPoint(x: ring.center.x + ring.radius, y: ring.center.y)), 0.3, "ring at the right edge")
+        XCTAssertEqual(alpha(rep, ring.center), 0, accuracy: 0.01, "an outline, centre empty")
+        let flipped = CGPoint(x: ring.center.x + ring.radius, y: fit.minY + 0.7 * fit.height)
+        XCTAssertEqual(alpha(rep, flipped), 0, accuracy: 0.01, "not drawn at the y-down reading")
+        XCTAssertNil(RetouchOverlayGeometry.hitTest(point: ring.center, spots: [], fitRect: fit), "candidates are not spots")
+    }
+
+    func testCandidateRingsAreClippedToThePane() {
+        let big = CGSize(width: 600, height: 400)
+        let wide = CGRect(x: 50, y: 25, width: 800, height: 400)
+        let outside = candidate(x: 0.6, y: 0.8, radius: 0.05)
+        let rep = render(RetouchSpotsOverlay(fitRect: wide, paneSize: pane, spots: [], candidates: [outside], selectedID: nil, isArmed: false,
+                                             defaultRadius: 0.015, onSelect: { _ in }, onPlace: { _, _, _ in }), size: big)
+        let ring = RetouchOverlayGeometry.candidateRing(of: outside, in: wide)!
+        XCTAssertGreaterThan(ring.center.x, pane.width)
+        XCTAssertEqual(alpha(rep, CGPoint(x: ring.center.x + ring.radius, y: ring.center.y), width: big.width), 0, accuracy: 0.01)
+    }
 }
 
 final class RetouchZoomedPressTests: XCTestCase {

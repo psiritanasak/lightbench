@@ -58,6 +58,18 @@ enum RetouchOverlayGeometry {
         return spot
     }
 
+    // MARK: - Detected dust candidates (display only)
+
+    /// Where a detected dust candidate's ring is drawn: its centre (y flipped from UP to screen-down, in the displayed picture rect, so
+    /// zoom and pan follow `ZoomPanGeometry.displayedRect`) and its radius in points. Nil for a non-finite candidate or a degenerate rect.
+    /// Candidates are never hit-tested: they are not spots, only a preview of what Accept All would add.
+    static func candidateRing(of candidate: DustDetector.Candidate, in fitRect: CGRect) -> (center: CGPoint, radius: CGFloat)? {
+        guard candidate.x.isFinite, candidate.y.isFinite, candidate.radius.isFinite, fitRect.width > 0, fitRect.height > 0 else { return nil }
+        let r = min(max(candidate.radius, RetouchSpot.radiusRange.lowerBound), RetouchSpot.radiusRange.upperBound)
+        return (CGPoint(x: fitRect.minX + candidate.x * fitRect.width, y: fitRect.minY + (1 - candidate.y) * fitRect.height),
+                r * minSide(fitRect))
+    }
+
     // MARK: - Placing and picking spots on the image (Place Spots tool)
 
     /// The default radius for a spot placed by a plain click (a drag shorter than `minimumSizingDrag`): `RetouchSpot`'s own default.

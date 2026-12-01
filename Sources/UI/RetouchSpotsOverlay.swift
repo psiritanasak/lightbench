@@ -16,6 +16,8 @@ struct RetouchSpotsOverlay: View {
     /// and accepts presses only on the visible part of the picture.
     let paneSize: CGSize
     let spots: [RetouchSpot]
+    /// Detected dust candidates (transient, from Detect Dust): thin rings in a different colour, drawing only (never hit-tested).
+    var candidates: [DustDetector.Candidate] = []
     let selectedID: UUID?
     let isArmed: Bool
     /// The radius a plain click gives a new spot (the last one the user sized).
@@ -39,6 +41,12 @@ struct RetouchSpotsOverlay: View {
                 ring(at: RetouchOverlayGeometry.centerPoint(of: spot, in: fitRect),
                      radius: max(RetouchOverlayGeometry.radiusPoints(of: spot, in: fitRect), 4), color: .white.opacity(0.85))
                     .allowsHitTesting(false)
+            }
+            ForEach(Array(candidates.enumerated()), id: \.offset) { _, candidate in
+                if let placed = RetouchOverlayGeometry.candidateRing(of: candidate, in: fitRect) {
+                    ring(at: placed.center, radius: max(placed.radius, 4), color: Theme.warning)
+                        .allowsHitTesting(false)
+                }
             }
             if isArmed, let preview = creationPreview {
                 ring(at: preview.center, radius: max(preview.radius, 4), color: .yellow)

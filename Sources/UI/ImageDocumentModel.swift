@@ -100,6 +100,7 @@ final class ImageDocumentModel: ObservableObject {
     var willSwitchPhoto: (() -> Void)?
     @Published var editState = EditState() {
         didSet {
+            if dustDetectionActive { invalidateDustIfStale() }
             scheduleHistogramUpdate()
             // Skip re-recording a write WE made while applying an undo/redo
             // (`applyHistoryState`) — otherwise undoing would immediately
@@ -1410,7 +1411,7 @@ final class ImageDocumentModel: ObservableObject {
     /// `autoTone()`. Returns the work for tests; the UI ignores it.
     @discardableResult
     func autoStraighten() -> Task<Void, Never>? {
-        guard !isAutoStraightening, !isAutoUprighting, !isAutoCropping else { return nil }
+        guard !isAutoStraightening, !isAutoUprighting, !isAutoCropping, !isDetectingDust else { return nil }
         guard let currentImage, !isLoadInFlight else {
             straightenMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -1480,7 +1481,7 @@ final class ImageDocumentModel: ObservableObject {
     /// staleness, plus: nothing changes if the geometry was edited while measuring. Returns the work for tests.
     @discardableResult
     func autoCrop(aspectRatio: Double?) -> Task<Void, Never>? {
-        guard !isAutoCropping, !isAutoStraightening, !isAutoUprighting else { return nil }
+        guard !isAutoCropping, !isAutoStraightening, !isAutoUprighting, !isDetectingDust else { return nil }
         guard let currentImage, !isLoadInFlight else {
             autoCropMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -1684,6 +1685,143 @@ final class ImageDocumentModel: ObservableObject {
         }
     }
 
+    // MARK: - Detect Dust
+
+    /// Test seams: the bitmap the detector reads (off the main actor, from the photo's UNEDITED oriented image) and the detector.
+    var dustBitmapProvider: @Sendable (CIImage) -> RetouchSourceSearch.Bitmap? = {
+        RetouchSourceBitmap.make(from: $0, longSide: DustDetector.detectionLongSide)
+    }
+    var dustDetector: @Sendable (RetouchSourceSearch.Bitmap) -> [DustDetector.Candidate] = { DustDetector.detect(in: $0) }
+
+    /// True while a detection runs (single-flight with the other analyses: disables the Detect Dust button).
+    @Published private(set) var isDetectingDust = false
+    /// True from a finished detection until it is accepted, cleared or goes stale (even when it found nothing).
+    @Published private(set) var dustDetectionActive = false
+    /// The candidates offered at `dustSensitivity` (best first). TRANSIENT: never in `EditState`, history or a sidecar; they become
+    /// spots only through `acceptDetectedDust()`.
+    @Published private(set) var detectedDust: [DustDetector.Candidate] = []
+    @Published private(set) var dustSensitivity = DustDetector.defaultSensitivity
+
+    /// Every candidate at the loosest sensitivity, the bitmap they came from (the batch source search reads it) and the spots the
+    /// photo had when they were found (any change to `retouchSpots` or the geometry makes them stale).
+    private var dustCandidates: [DustDetector.Candidate] = []
+    private var dustBitmap: RetouchSourceSearch.Bitmap?
+    private var dustSpotsSnapshot: [RetouchSpot] = []
+
+    /// Spots that can still be added to this photo.
+    var dustRemainingSlots: Int { max(0, EditState.maxRetouchSpots - editState.retouchSpots.count) }
+
+    /// Looks for small dark round marks (dust) on the UNEDITED image and offers them as candidates (`detectedDust`); nothing is
+    /// written to the edit state. Single-flight with Auto Straighten / Upright / Auto Crop; refused (with a message) while a photo
+    /// loads, unless geometry is at identity (spots live in the unedited frame, like Place Spots) or at the 50-spot cap. Same stale
+    /// guards as `autoStraighten()`. Returns the work for tests.
+    @discardableResult
+    func detectDust() -> Task<Void, Never>? {
+        guard !isDetectingDust, !isAutoStraightening, !isAutoUprighting, !isAutoCropping else { return nil }
+        guard let currentImage, !isLoadInFlight else {
+            retouchMessage = "Wait for the photo to finish loading, then try again."
+            return nil
+        }
+        finalizePendingCommit()
+        guard editState.isGeometryAtIdentity else {
+            retouchMessage = "Reset crop, straighten, rotation, perspective, scale and flip to detect dust. Existing spots still apply."
+            return nil
+        }
+        guard editState.retouchSpots.count < EditState.maxRetouchSpots else {
+            retouchMessage = "A photo can have at most \(EditState.maxRetouchSpots) spots."
+            return nil
+        }
+        clearDetectedDust()
+        isDetectingDust = true
+        let provider = dustBitmapProvider
+        let detector = dustDetector
+        let myGeneration = analysisGeneration
+        return Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { () -> (RetouchSourceSearch.Bitmap, [DustDetector.Candidate])? in
+                guard let bitmap = provider(currentImage) else { return nil }
+                return (bitmap, detector(bitmap))
+            }.value
+            guard let self else { return }
+            self.isDetectingDust = false
+            guard self.analysisGeneration == myGeneration, !self.isLoadInFlight else { return }
+            guard let result else {
+                self.retouchMessage = "Dust detection could not read this photo."
+                return
+            }
+            // The geometry may have changed while the detector ran.
+            guard self.editState.isGeometryAtIdentity else { return }
+            self.dustBitmap = result.0
+            self.dustCandidates = result.1
+            self.dustSpotsSnapshot = self.editState.retouchSpots
+            self.dustDetectionActive = true
+            self.refilterDust()
+        }
+    }
+
+    /// Changes the sensitivity (clamped to 0...1; non-finite is ignored) and re-filters the stored candidates synchronously:
+    /// nothing is re-detected, and a higher value only adds candidates.
+    func setDustSensitivity(_ value: Double) {
+        guard value.isFinite else { return }
+        dustSensitivity = min(max(value, 0), 1)
+        if dustDetectionActive { refilterDust() }
+    }
+
+    private func refilterDust() {
+        let existing = editState.retouchSpots.map { RetouchSourceSearch.Obstacle(x: $0.x, y: $0.y, radius: $0.radius) }
+        let aspect = dustBitmap.map { Double($0.width) / Double($0.height) } ?? 1
+        detectedDust = DustDetector.select(dustCandidates, sensitivity: dustSensitivity, existing: existing, aspect: aspect)
+    }
+
+    /// Adds every offered candidate as a heal spot in ONE undo step ("Detect Dust"), then clears the detection. Re-checks the cap and
+    /// identity geometry at press time; candidates with no usable source are skipped and reported. Returns how many spots were added.
+    @discardableResult
+    func acceptDetectedDust() -> Int {
+        guard !isLoadInFlight else { return 0 }
+        finalizePendingCommit()   // only commits a pending burst to history; it never writes `editState`, so the detection survives it
+        guard dustDetectionActive, let bitmap = dustBitmap, !detectedDust.isEmpty else { return 0 }
+        guard editState.isGeometryAtIdentity else {
+            retouchMessage = "Reset crop, straighten, rotation, perspective, scale and flip to add spots."
+            clearDetectedDust()
+            return 0
+        }
+        let room = dustRemainingSlots
+        guard room > 0 else {
+            retouchMessage = "A photo can have at most \(EditState.maxRetouchSpots) spots."
+            return 0
+        }
+        let batch = RetouchSourceSearch.bestSources(in: bitmap, for: detectedDust, existing: editState.retouchSpots, cap: room,
+                                                    allCandidates: dustCandidates)
+        guard !batch.spots.isEmpty else {
+            retouchMessage = "No source could be found for the detected marks, so no spots were added."
+            clearDetectedDust()
+            return 0
+        }
+        var next = editState
+        next.retouchSpots.append(contentsOf: batch.spots)
+        history.commit(next, summary: "Detect Dust")
+        applyHistoryState(history.current)
+        clearDetectedDust()
+        let skipped = batch.droppedNoSource + batch.droppedOverCap
+        if skipped > 0 {
+            retouchMessage = "Added \(batch.spots.count) spots. \(skipped) detected marks were skipped (no usable source, or the spot limit)."
+        }
+        return batch.spots.count
+    }
+
+    /// Drops the candidates without touching the edit state or history.
+    func clearDetectedDust() {
+        dustCandidates = []
+        dustBitmap = nil
+        dustSpotsSnapshot = []
+        if dustDetectionActive { dustDetectionActive = false }
+        if !detectedDust.isEmpty { detectedDust = [] }
+    }
+
+    /// Called from `editState`'s `didSet`: candidates belong to the spots and geometry they were found with.
+    private func invalidateDustIfStale() {
+        if editState.retouchSpots != dustSpotsSnapshot || !editState.isGeometryAtIdentity { clearDetectedDust() }
+    }
+
     // MARK: - Subject mask (AI)
 
     /// Toggles the subject under a click (`normalizedX/Y`: fractions of the displayed photo, top-left origin) in or
@@ -1883,7 +2021,7 @@ final class ImageDocumentModel: ObservableObject {
     /// `autoTone()`: single-flight, `analysisGeneration` and `isLoadInFlight` staleness. Returns the work for tests.
     @discardableResult
     func autoUpright(_ mode: UprightMode) -> Task<Void, Never>? {
-        guard !isAutoUprighting, !isAutoStraightening, !isAutoCropping else { return nil }
+        guard !isAutoUprighting, !isAutoStraightening, !isAutoCropping, !isDetectingDust else { return nil }
         guard let currentImage, !isLoadInFlight else {
             uprightMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -2046,6 +2184,7 @@ final class ImageDocumentModel: ObservableObject {
         // generation before it writes, and that is the real guard. The editor tools' messages are posted as feedback the moment they are set
         // (`postEditorMessage`, nil posts nothing), so the resets below pop nothing up; they only keep each stored message describing the
         // photo that is open (tests read them). `skinProtectionMessage` is the exception: it is shown inline in the Style section.
+        clearDetectedDust()
         subjectMaskMessage = nil
         depthMaskMessage = nil
         retouchMessage = nil

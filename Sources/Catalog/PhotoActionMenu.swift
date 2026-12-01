@@ -88,9 +88,9 @@ struct PhotoActionTarget: Equatable, Sendable {
     var visibleCount = 0
     /// What `virtualCopyTargets` would return.
     var virtualCopyCount = 0
-    /// The action would act on the photo open in the Editor. A MENU-BAR target sets it to true whenever a photo is open, because
-    /// Copy Settings (⇧⌘C) always copies the open photo regardless of the Library selection; a cell or selection-bar target sets it
-    /// only when the open photo is among the target's photos.
+    /// The action would act on the photo open in the Editor. A MENU-BAR target sets it to true whenever a photo is open (Copy Settings
+    /// ⇧⌘C copies the open photo's live state unless the Library shows exactly one selected photo, which is then read from its saved
+    /// edits: `PhotoActionMenu.copySource`); a cell or selection-bar target sets it only when the open photo is among the target's photos.
     var isOpenPhoto = false
     /// The distinct values among the target (a checkmark is drawn only when a set holds exactly one value).
     var ratings: Set<Int> = []
@@ -231,7 +231,7 @@ enum PhotoActionMenu {
             // its cover) or a single shown selected photo. Reading an edit file needs the tools that move or rewrite files to be idle
             // (the gate of Create Virtual Copy, minus its own sheet rule).
             let openPhoto = c.hasOpenImage && t.isOpenPhoto
-            let single = t.count > 0 && (t.cell != nil || (t.count == 1 && t.visibleCount == 1))
+            let single = t.count > 0 && (t.cell != nil || isSingleCopySource(count: t.count, visibleCount: t.visibleCount))
             let fromLibrary = library && single && !(t.cell?.isMissing ?? false) && !renameBusy && !c.renameInProgress
                 && !c.mergeBusy && !c.fileToolBusy && !c.trashBusy
             return openPhoto || fromLibrary
@@ -273,6 +273,17 @@ enum PhotoActionMenu {
             // selection can always be cleared.
             return library
         }
+    }
+
+    /// Exactly one selected photo, and the grid shows it: the Library selection Copy Settings reads saved edits from.
+    static func isSingleCopySource(count: Int, visibleCount: Int) -> Bool { count == 1 && visibleCount == 1 }
+
+    /// The photo Copy Settings reads from, or nil for "copy the open photo's live state". The ONE rule the enabled state and the
+    /// performer share: the clicked cell's photo; else, in the Library, the only selected photo when it is also shown.
+    static func copySource(clicked: Photo?, selectedCount: Int, shown: [Photo], showLibrary: Bool) -> Photo? {
+        if let clicked { return clicked }
+        guard showLibrary, isSingleCopySource(count: selectedCount, visibleCount: shown.count) else { return nil }
+        return shown[0]
     }
 
     /// Stack / Unstack: the stack sheets, a trash in progress and the rename tool, plus every other dialog or long operation.

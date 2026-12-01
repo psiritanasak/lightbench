@@ -583,6 +583,15 @@ struct ContentView: View {
     /// `ZoomPanGeometry`, which only ever reasons in fit-rect-normalized
     /// terms.
     private func handleScrollZoom(paneFraction: CGPoint, delta: CGFloat) {
+        applyZoom(paneFraction: paneFraction) { ZoomPanGeometry.steppedZoom(current: $0, scrollDelta: delta) }
+    }
+
+    /// A trackpad pinch: same gating (`canZoom`), state and pan maths as scroll-zoom, only the zoom-factor mapping differs.
+    private func handleMagnifyZoom(paneFraction: CGPoint, magnification: CGFloat) {
+        applyZoom(paneFraction: paneFraction) { ZoomPanGeometry.magnifiedZoom(current: $0, magnification: magnification) }
+    }
+
+    private func applyZoom(paneFraction: CGPoint, newZoomFor: (CGFloat) -> CGFloat) {
         guard canZoom else { return }
         let cursorPoint = CGPoint(x: paneFraction.x * containerSize.width, y: paneFraction.y * containerSize.height)
         let targetFitRect: CGRect
@@ -594,7 +603,7 @@ struct ContentView: View {
             return
         }
         let cursorFraction = ZoomPanGeometry.cursorFractionInFitRect(cursor: cursorPoint, fitRect: targetFitRect)
-        let newZoom = ZoomPanGeometry.steppedZoom(current: zoomScale, scrollDelta: delta)
+        let newZoom = newZoomFor(zoomScale)
         let newPan = ZoomPanGeometry.panForZoomAboutCursor(
             oldZoom: zoomScale, newZoom: newZoom, cursorFraction: cursorFraction, oldPan: panOffset
         )
@@ -1946,7 +1955,8 @@ struct ContentView: View {
                         MetalImageView(
                             image: document.currentImage, editState: compareMode == .before ? compareOriginalEditState : displayEditState, compare: compareRenderConfig,
                             zoomScale: zoomScale, panOffset: panOffset, zoomEnabled: canZoom,
-                            onScrollZoom: { fraction, delta in handleScrollZoom(paneFraction: fraction, delta: delta) }
+                            onScrollZoom: { fraction, delta in handleScrollZoom(paneFraction: fraction, delta: delta) },
+                            onMagnifyZoom: { fraction, magnification in handleMagnifyZoom(paneFraction: fraction, magnification: magnification) }
                         )
                         // Covers the async gap while a RAW photo's one-time
                         // `RawDecoder.materialize` is in flight (see

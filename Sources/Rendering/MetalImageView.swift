@@ -19,6 +19,8 @@ struct MetalImageView: NSViewRepresentable {
     /// (it needs to know which fit rect — single-image vs. a Side-by-Side
     /// half — the cursor fraction should be interpreted against).
     var onScrollZoom: ((CGPoint, CGFloat) -> Void)?
+    /// Trackpad pinch: (pane fraction y-DOWN, incremental magnification).
+    var onMagnifyZoom: ((CGPoint, CGFloat) -> Void)?
 
     func makeNSView(context: Context) -> MTKView {
         let renderer = context.coordinator
@@ -70,6 +72,7 @@ struct MetalImageView: NSViewRepresentable {
             || zoomScale != renderer.zoomScale || panOffset != renderer.panOffset
         else {
             (nsView as? ResizingMTKView)?.onScrollZoom = onScrollZoom
+            (nsView as? ResizingMTKView)?.onMagnifyZoom = onMagnifyZoom
             (nsView as? ResizingMTKView)?.zoomEnabled = zoomEnabled
             return
         }
@@ -79,6 +82,7 @@ struct MetalImageView: NSViewRepresentable {
         renderer.zoomScale = zoomScale
         renderer.panOffset = panOffset
         (nsView as? ResizingMTKView)?.onScrollZoom = onScrollZoom
+        (nsView as? ResizingMTKView)?.onMagnifyZoom = onMagnifyZoom
         (nsView as? ResizingMTKView)?.zoomEnabled = zoomEnabled
         nsView.setNeedsDisplay(nsView.bounds)
         (nsView as? ResizingMTKView)?.watchdog.requested()
@@ -98,6 +102,8 @@ struct MetalImageView: NSViewRepresentable {
 private final class ResizingMTKView: MTKView {
     /// Set (every `updateNSView` call) from `MetalImageView.onScrollZoom`.
     var onScrollZoom: ((CGPoint, CGFloat) -> Void)?
+    /// Trackpad pinch: (pane fraction y-DOWN, incremental magnification).
+    var onMagnifyZoom: ((CGPoint, CGFloat) -> Void)?
     /// Set from `MetalImageView.zoomEnabled` — mirrors `ContentView.
     /// canZoom`.
     var zoomEnabled: Bool = false
@@ -164,6 +170,26 @@ private final class ResizingMTKView: MTKView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         installScrollMonitorIfNeeded()
+        installMagnifyMonitorIfNeeded()
+    }
+
+    nonisolated(unsafe) private var magnifyMonitor: Any?
+
+    private func installMagnifyMonitorIfNeeded() {
+        guard window != nil, magnifyMonitor == nil else { return }
+        magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [weak self] event in
+            guard let self,
+                  let window = self.window, event.window === window, self.zoomEnabled,
+                  let onMagnifyZoom = self.onMagnifyZoom
+            else { return event }
+            let pointInView = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(pointInView), self.bounds.width > 0, self.bounds.height > 0 else { return event }
+            let fraction = CGPoint(
+                x: pointInView.x / self.bounds.width, y: 1 - pointInView.y / self.bounds.height
+            )
+            onMagnifyZoom(fraction, event.magnification)
+            return nil
+        }
     }
 
     private func installScrollMonitorIfNeeded() {
@@ -189,6 +215,7 @@ private final class ResizingMTKView: MTKView {
     }
 
     deinit {
+        if let magnifyMonitor { NSEvent.removeMonitor(magnifyMonitor) }
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
         }

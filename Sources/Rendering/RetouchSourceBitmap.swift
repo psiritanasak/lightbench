@@ -14,7 +14,8 @@ enum RetouchSourceBitmap {
         .cacheIntermediates: false
     ])
 
-    static func make(from image: CIImage) -> RetouchSourceSearch.Bitmap? {
+    static func make(from image: CIImage, longSide: Int = RetouchSourceBitmap.longSide) -> RetouchSourceSearch.Bitmap? {
+        guard longSide > 0 else { return nil }
         let extent = image.extent
         guard !extent.isEmpty, !extent.isInfinite else { return nil }
         let scale = min(1, Double(longSide) / Double(max(extent.width, extent.height)))

@@ -139,7 +139,12 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertEqual(spooled, try Data(contentsOf: sidecar))
         let plain = try PendingEditStore.payload(state: state, historyObject: nil)
         try SidecarStore.write(state, forPhotoAt: photo)
-        XCTAssertEqual(plain, try Data(contentsOf: sidecar))
+        // Without history a normal save uses a plain JSONEncoder (no sortedKeys), so two encodes of the same state may order
+        // dictionary keys differently (seen as a rare failure of a raw byte comparison): compare the parsed JSON instead.
+        let written = try Data(contentsOf: sidecar)
+        XCTAssertEqual(plain.count, written.count)
+        XCTAssertTrue(NSDictionary(dictionary: try XCTUnwrap(JSONSerialization.jsonObject(with: plain) as? [String: Any]))
+            .isEqual(to: try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [String: Any])))
     }
 
     func testSecondEnqueueKeepsTheFirstBaseAndStatus() async throws {

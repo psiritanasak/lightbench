@@ -286,7 +286,7 @@ final class ZoomPanToCenterTests: XCTestCase {
 
     func testMagnifiedZoomNonFiniteInputsAreSafe() {
         XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 3, magnification: .nan), 3)
-        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 3, magnification: .infinity), ZoomPanGeometry.maxZoom)
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 3, magnification: .infinity), 3, "a non-finite pinch is ignored (treated as 0), never a jump to the limit")
         XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: .nan, magnification: 0.2), ZoomPanGeometry.minZoom)
     }
 

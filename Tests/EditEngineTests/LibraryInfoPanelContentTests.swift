@@ -106,3 +106,51 @@ final class LibraryInfoPanelContentTests: XCTestCase {
         XCTAssertFalse(text.contains("keywordIDsByPhotoID"))
     }
 }
+
+final class LibraryInfoPanelEditingTests: XCTestCase {
+    func testEnabledInTheIdleLibrary() {
+        XCTAssertTrue(LibraryInfoPanelEditing.isEnabled(context: PhotoActionContext()))
+    }
+
+    func testEveryBusyGateTurnsTheControlsOff() {
+        let gates: [(String, (inout PhotoActionContext) -> Void)] = [
+            ("editor", { $0.mode = .editor }), ("cull", { $0.mode = .cull }), ("trash", { $0.trashBusy = true }),
+            ("merge", { $0.mergeBusy = true }), ("fileTool", { $0.fileToolBusy = true }), ("export", { $0.exportActive = true }),
+            ("paste", { $0.pastePending = true }), ("renameWorking", { $0.renameWorking = true }), ("renameSheet", { $0.renameSheet = true }),
+            ("keywords", { $0.keywordSheetOpen = true }), ("info", { $0.infoSheetOpen = true }), ("duplicates", { $0.duplicatesSheetOpen = true }),
+            ("people", { $0.peopleSheetOpen = true }), ("autoStack", { $0.autoStackSheetOpen = true }), ("popover", { $0.editorPopoverOpen = true })
+        ]
+        for (name, apply) in gates {
+            var context = PhotoActionContext()
+            apply(&context)
+            XCTAssertFalse(LibraryInfoPanelEditing.isEnabled(context: context), name)
+        }
+    }
+
+    func testItAgreesWithTheCellMenuForTheSameOnePhoto() {
+        var context = PhotoActionContext()
+        context.trashBusy = true
+        for action in [PhotoActionID.ratingMenu, .flagMenu, .labelMenu] {
+            XCTAssertFalse(PhotoActionMenu.isEnabled(action, target: LibraryInfoPanelEditing.target, context: context))
+        }
+    }
+
+    func testPressingTheCurrentFlagOrLabelClearsIt() {
+        XCTAssertEqual(LibraryInfoPanelEditing.flag(pressing: .picked, current: .picked), FlagStatus.none)
+        XCTAssertEqual(LibraryInfoPanelEditing.flag(pressing: .rejected, current: .picked), .rejected)
+        XCTAssertEqual(LibraryInfoPanelEditing.label(pressing: .red, current: .red), ColorLabel.none)
+        XCTAssertEqual(LibraryInfoPanelEditing.label(pressing: .blue, current: .red), .blue)
+    }
+
+    func testThePanelWritesOnlyTheFocusedPhotoThroughTheSingleCellSetters() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/UI/LibraryInfoPanelView.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("catalog.setRating($0, for: photo)"))
+        XCTAssertTrue(text.contains("catalog.setFlagStatus("))
+        XCTAssertTrue(text.contains("catalog.setColorLabel("))
+        XCTAssertFalse(text.contains("forPhotoIDs"), "the panel never writes a batch")
+        XCTAssertFalse(text.contains("selectedPhoto"), "the panel never acts on the selection")
+        XCTAssertTrue(text.contains("LibraryInfoPanelEditing.isEnabled(context: actionContext)"))
+    }
+}

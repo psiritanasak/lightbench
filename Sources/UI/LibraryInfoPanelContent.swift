@@ -77,3 +77,28 @@ struct LibraryInfoPanelContent: Equatable {
         return "\(w) × \(h) · " + String(format: "%.1f MP", megapixels)
     }
 }
+
+/// The panel's editable rating, flag and label. They write the FOCUSED photo's own row only (a virtual copy is its own row, a stack's
+/// cover is the focused cell's photo), like the grid keys, and obey the SAME gates as the cell menu: the panel asks
+/// `PhotoActionMenu.isEnabled` about a one-photo target, so no second gate list exists to drift.
+enum LibraryInfoPanelEditing {
+    /// The target of the panel's controls: exactly the one photo the panel shows.
+    static let target = PhotoActionTarget(count: 1, visibleCount: 1)
+
+    /// False while a sheet, a background tool or Trash runs (or outside the Library): the controls are shown disabled.
+    static func isEnabled(context: PhotoActionContext) -> Bool {
+        PhotoActionMenu.isEnabled(.ratingMenu, target: target, context: context)
+            && PhotoActionMenu.isEnabled(.flagMenu, target: target, context: context)
+            && PhotoActionMenu.isEnabled(.labelMenu, target: target, context: context)
+    }
+
+    /// Pick / Reject buttons: pressing the photo's current state clears it back to unflagged (the Editor bar's rule).
+    static func flag(pressing pressed: FlagStatus, current: FlagStatus) -> FlagStatus {
+        current == pressed ? .none : pressed
+    }
+
+    /// Label dots: pressing the current label clears it (the grid's `6`-`9` rule).
+    static func label(pressing pressed: ColorLabel, current: ColorLabel) -> ColorLabel {
+        current.toggled(to: pressed)
+    }
+}

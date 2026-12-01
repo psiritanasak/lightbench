@@ -475,6 +475,14 @@ final class PhotoActionMenuTests: XCTestCase {
         }
 
         // Sources/App/PhotoAppApp.swift, item "Copy Settings".
+        /// Copy Settings from a Library photo (reads its saved edits): the Library, exactly one photo (a cell, or one shown selected photo),
+        /// not missing, and no tool that moves or rewrites files running. Replaces the open-photo requirement.
+        static func libraryCopyApplies(_ c: PhotoActionContext, _ t: PhotoActionTarget) -> Bool {
+            let single = t.count > 0 && (t.cell != nil || (t.count == 1 && t.visibleCount == 1))
+            return c.mode == .library && single && !(t.cell?.isMissing ?? false) && !c.renameWorking && !c.renameSheet
+                && !c.renameInProgress && !c.mergeBusy && !c.fileToolBusy && !c.trashBusy
+        }
+
         static func menuCopy(_ c: PhotoActionContext) -> Bool {
             c.editorPopoverOpen || c.mode == .cull || !c.hasOpenImage
         }
@@ -579,7 +587,7 @@ final class PhotoActionMenuTests: XCTestCase {
         case .locate: old = Reference.toolbarLocate(c, t)
         case .moveToTrash: old = Reference.toolbarTrash(c, t)
         case .collectionMenu: old = Reference.toolbarCollection(c, t)
-        case .copySettings: old = Reference.menuCopy(c)
+        case .copySettings: old = Reference.menuCopy(c) && !Reference.libraryCopyApplies(c, t)
         // Sources/UI/ContentView.swift `libraryToolbarItems`, item "Clear Selection": no `.disabled` at all (D33).
         case .clearSelection: old = false
         // Sources/UI/ContentView.swift ~1738, the toolbar Export button: `photosToExport.isEmpty || exportModel.isExporting || renameModel.isWorking`.
@@ -685,13 +693,65 @@ final class PhotoActionMenuTests: XCTestCase {
         var open = PhotoActionTarget(count: 1, visibleCount: 1, isOpenPhoto: true, cell: .init())
         XCTAssertTrue(enabled(.copySettings, open, library))
         open.isOpenPhoto = false
-        XCTAssertFalse(enabled(.copySettings, open, library))
+        // Not the open photo: no live copy, but in the Library the cell's saved edits can be copied; in the Editor there is nothing.
+        var editor = library
+        editor.mode = .editor
+        XCTAssertFalse(enabled(.copySettings, open, editor))
+        XCTAssertTrue(enabled(.copySettings, open, library))
     }
 
     func testCopySettingsNeedsAnOpenImage() {
         var context = library
         context.hasOpenImage = false
-        XCTAssertFalse(enabled(.copySettings, selection, context))
+        XCTAssertFalse(enabled(.copySettings, selection, context), "three photos and none open: nothing to copy from")
+    }
+
+    // MARK: Copy Settings from a Library photo (reads its saved edits)
+
+    func testCopySettingsFromALibraryPhotoNeedsExactlyOnePhoto() {
+        var context = library
+        context.hasOpenImage = false
+        let one = PhotoActionTarget(count: 1, visibleCount: 1, virtualCopyCount: 1)
+        XCTAssertTrue(enabled(.copySettings, one, context))
+        XCTAssertFalse(enabled(.copySettings, PhotoActionTarget(count: 2, visibleCount: 2), context))
+        XCTAssertFalse(enabled(.copySettings, .empty, context))
+        // A selected photo the filters hide is not "the" photo.
+        XCTAssertFalse(enabled(.copySettings, PhotoActionTarget(count: 1, visibleCount: 0), context))
+        // A collapsed stack cell is its cover (several ids, one cell).
+        let stack = PhotoActionTarget(count: 3, visibleCount: 3, cell: .init(inStack: true, isCover: true))
+        XCTAssertTrue(enabled(.copySettings, stack, context))
+        // A missing photo, the Editor and culling.
+        XCTAssertFalse(enabled(.copySettings, PhotoActionTarget(count: 1, visibleCount: 1, cell: .init(isMissing: true)), context))
+        var editor = context
+        editor.mode = .editor
+        XCTAssertFalse(enabled(.copySettings, one, editor))
+        var cull = context
+        cull.mode = .cull
+        XCTAssertFalse(enabled(.copySettings, one, cull))
+    }
+
+    func testCopySettingsFromALibraryPhotoWaitsForToolsThatMoveOrRewriteFiles() {
+        let one = PhotoActionTarget(count: 1, visibleCount: 1, virtualCopyCount: 1)
+        let flags: [WritableKeyPath<PhotoActionContext, Bool>] = [\.renameWorking, \.renameSheet, \.renameInProgress, \.mergeBusy, \.fileToolBusy, \.trashBusy, \.editorPopoverOpen]
+        for flag in flags {
+            var context = library
+            context.hasOpenImage = false
+            context[keyPath: flag] = true
+            XCTAssertFalse(enabled(.copySettings, one, context), "\(flag)")
+        }
+    }
+
+    func testCopySettingsFromTheOpenPhotoStillWorksWithAnyLibrarySelection() {
+        var context = library
+        context.mode = .editor
+        XCTAssertTrue(enabled(.copySettings, PhotoActionTarget(count: 5, visibleCount: 5, isOpenPhoto: true), context))
+    }
+
+    func testTheSingleCopySettingsRowIsInTheCellMenuForALibraryPhotoThatIsNotOpen() {
+        let cell = PhotoActionTarget(count: 1, visibleCount: 1, isOpenPhoto: false, cell: .init())
+        let row = PhotoActionMenu.entries(target: cell, context: library).flatMap { $0 }.first { $0.action == .copySettings }
+        XCTAssertEqual(row?.title, "Copy Settings")
+        XCTAssertEqual(row?.isEnabled, true)
     }
 
     // MARK: Mutation anchor

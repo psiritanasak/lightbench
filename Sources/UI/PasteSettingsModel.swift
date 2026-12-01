@@ -135,9 +135,56 @@ final class PasteSettingsModel: ObservableObject {
     private static let sidecarFolderAccessMessage =
         "\(AppInfo.name) would like to save pasted edit settings for photos in this folder. Choose the folder to grant access."
 
+    /// Copies a LIVE state (the open photo's in-memory edits). Any pending saved-edits read is superseded, so a slow read for another
+    /// photo can never overwrite this newer copy.
     func copy(_ state: EditState, fileName: String) {
+        copyGeneration += 1
         copied = CopiedEditSettings(state: state, sourceFileName: fileName)
     }
+
+    /// Copy Settings from a Library photo that is not the open one: reads its SAVED edits (its own edit file for a virtual copy) off the
+    /// main thread into the same clipboard `copy(_:fileName:)` fills. A photo with no edit file copies the unedited look and says so
+    /// (`.nothingToDo`); an unreadable edit file copies NOTHING and is an error alert (never silently identity). A newer request
+    /// supersedes a slower older one (and a live `copy` supersedes a pending read). A Paste confirmed while a read is still pending
+    /// pastes the PREVIOUS clipboard. A photo whose file cannot be found copies nothing (an error alert), never the unedited look.
+    func copySettings(from photo: Photo) {
+        copyGeneration += 1
+        let generation = copyGeneration
+        let url = URL(fileURLWithPath: photo.path)
+        let key = photo.versionKey
+        let name = photo.filename
+        Task { [weak self] in
+            let result: SidecarStore.ReadResult? = await Task.detached(priority: .userInitiated) {
+                FileManager.default.fileExists(atPath: url.path) ? SidecarStore.read(forPhotoAt: url, versionKey: key) : nil
+            }.value
+            guard let self, self.copyGeneration == generation else { return }
+            let outcome = Self.copyOutcome(read: result, fileName: name)
+            if let state = outcome.state { self.copied = CopiedEditSettings(state: state, sourceFileName: name) }
+            self.feedback = outcome.feedback
+        }
+    }
+
+    private var copyGeneration = 0
+
+    /// What copying from a saved edit file does: the state to put on the clipboard (nil = leave the clipboard alone) and the result.
+    /// `read == nil` means the photo's file could not be found (moved, folder gone or not accessible): nothing is copied.
+    nonisolated static func copyOutcome(read: SidecarStore.ReadResult?, fileName: String) -> (state: EditState?, feedback: Feedback) {
+        guard let read else {
+            return (nil, .error(copyFeedbackTitle, "\(fileName) could not be found or opened, so nothing was copied."))
+        }
+        switch read {
+        case .decoded(let state):
+            return (state, Feedback(kind: .done, title: copyFeedbackTitle,
+                                    message: "Copied the saved settings of \(fileName). Paste Settings applies them to the selected photos."))
+        case .missing:
+            return (.identity, Feedback(kind: .warning, title: copyFeedbackTitle,
+                                        message: "\(fileName) has no saved edits, so the copied settings are the unedited look. Pasting them resets the chosen groups on the target photos."))
+        case .undecodable:
+            return (nil, .error(copyFeedbackTitle, "The saved edits of \(fileName) could not be read, so nothing was copied."))
+        }
+    }
+
+    nonisolated static let copyFeedbackTitle = "Copy Settings"
 
     func requestPaste(onto photos: [Photo]) {
         pendingTargets = photos

@@ -144,7 +144,7 @@ final class PasteSettingsModel: ObservableObject {
 
     /// Copy Settings from a Library photo that is not the open one: reads its SAVED edits (its own edit file for a virtual copy) off the
     /// main thread into the same clipboard `copy(_:fileName:)` fills. A photo with no edit file copies the unedited look and says so
-    /// (`.nothingToDo`); an unreadable edit file copies NOTHING and is an error alert (never silently identity). A newer request
+    /// (a `.warning` toast: the clipboard changed); an unreadable edit file copies NOTHING and is an error alert (never silently identity). A newer request
     /// supersedes a slower older one (and a live `copy` supersedes a pending read). A Paste confirmed while a read is still pending
     /// pastes the PREVIOUS clipboard. A photo whose file cannot be found copies nothing (an error alert), never the unedited look.
     func copySettings(from photo: Photo) {

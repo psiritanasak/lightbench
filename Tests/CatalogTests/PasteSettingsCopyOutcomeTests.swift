@@ -64,7 +64,8 @@ final class PasteSettingsCopyOutcomeTests: XCTestCase {
         XCTAssertEqual(model.copied?.sourceFileName, "open.jpg")
         // Without a live copy in between, the read lands.
         model.copySettings(from: Photo(id: nil, path: file.path, filename: "a.jpg", fileSize: nil, importedAt: Date(timeIntervalSince1970: 0)))
-        try await Task.sleep(nanoseconds: 400_000_000)
+        // Poll (up to 10 s) instead of a fixed sleep: under full-suite load the detached read can take longer.
+        for _ in 0..<100 where model.copied?.state != saved { try await Task.sleep(nanoseconds: 100_000_000) }
         XCTAssertEqual(model.copied?.state, saved)
     }
 

@@ -164,7 +164,7 @@ struct PhotoActionPerformer {
         case .editInfo:
             if showLibrary { catalog.infoSheetRequested = true } else { catalog.editorInfoToggleRequested = true }
         case .copySettings:
-            pasteModel.copy(document.editState, fileName: document.currentFileName ?? "photo")
+            copySettings(clicked: clicked)
         case .pasteSettings:
             pasteModel.requestPaste(onto: catalog.selectedPhotos)
         case .stackSelected:
@@ -215,6 +215,19 @@ struct PhotoActionPerformer {
     }
 
     // MARK: Helpers
+
+    /// Copy Settings. The photo copied FROM is the clicked cell's photo, or in the Library the one shown selected photo; when that
+    /// photo is the open one (or there is none: the Editor, and the menu bar with a bigger selection) the LIVE in-memory state is
+    /// copied, which can be newer than the saved file. Any other photo is read from its saved edits.
+    private func copySettings(clicked: Photo?) {
+        let shown = catalog.selectedPhotosInDisplayedGrid
+        let source: Photo? = clicked ?? (showLibrary && shown.count == 1 ? shown[0] : nil)
+        if let source, source.editKey != document.currentEditKey {
+            pasteModel.copySettings(from: source)
+        } else {
+            pasteModel.copy(document.editState, fileName: document.currentFileName ?? "photo")
+        }
+    }
 
     private func collection(_ id: Int64) -> PhotoCollection? { catalog.collections.first { $0.id == id } }
 

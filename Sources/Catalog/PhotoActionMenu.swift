@@ -227,7 +227,14 @@ enum PhotoActionMenu {
             return t.count > 0 && !c.keywordSheetOpen && !c.infoSheetOpen && !renameBusy && !c.otherSheetIsPresented
                 && !c.sheetUp && !c.mergeBusy && !c.fileToolBusy
         case .copySettings:
-            return c.hasOpenImage && t.isOpenPhoto
+            // The open photo (live state), or in the Library exactly one photo whose saved edits are read: one cell (a collapsed stack =
+            // its cover) or a single shown selected photo. Reading an edit file needs the tools that move or rewrite files to be idle
+            // (the gate of Create Virtual Copy, minus its own sheet rule).
+            let openPhoto = c.hasOpenImage && t.isOpenPhoto
+            let single = t.count > 0 && (t.cell != nil || (t.count == 1 && t.visibleCount == 1))
+            let fromLibrary = library && single && !(t.cell?.isMissing ?? false) && !renameBusy && !c.renameInProgress
+                && !c.mergeBusy && !c.fileToolBusy && !c.trashBusy
+            return openPhoto || fromLibrary
         case .pasteSettings:
             return c.hasCopiedSettings && t.count > 0 && !c.loadInFlight && !c.mergeBusy && !c.fileToolBusy
                 && !renameBusy && !c.sheetUp

@@ -139,6 +139,43 @@ final class PasteSettingsModel: ObservableObject {
         copied = CopiedEditSettings(state: state, sourceFileName: fileName)
     }
 
+    /// Copy Settings from a Library photo that is not the open one: reads its SAVED edits (its own edit file for a virtual copy) off the
+    /// main thread into the same clipboard `copy(_:fileName:)` fills. A photo with no edit file copies the unedited look and says so
+    /// (`.nothingToDo`); an unreadable edit file copies NOTHING and is an error alert (never silently identity). A newer request
+    /// supersedes a slower older one.
+    func copySettings(from photo: Photo) {
+        copyGeneration += 1
+        let generation = copyGeneration
+        let url = URL(fileURLWithPath: photo.path)
+        let key = photo.versionKey
+        let name = photo.filename
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { SidecarStore.read(forPhotoAt: url, versionKey: key) }.value
+            guard let self, self.copyGeneration == generation else { return }
+            let outcome = Self.copyOutcome(read: result, fileName: name)
+            if let state = outcome.state { self.copy(state, fileName: name) }
+            self.feedback = outcome.feedback
+        }
+    }
+
+    private var copyGeneration = 0
+
+    /// What copying from a saved edit file does: the state to put on the clipboard (nil = leave the clipboard alone) and the result.
+    nonisolated static func copyOutcome(read: SidecarStore.ReadResult, fileName: String) -> (state: EditState?, feedback: Feedback) {
+        switch read {
+        case .decoded(let state):
+            return (state, Feedback(kind: .done, title: copyFeedbackTitle,
+                                    message: "Copied the saved settings of \(fileName). Paste Settings applies them to the selected photos."))
+        case .missing:
+            return (.identity, Feedback(kind: .nothingToDo, title: copyFeedbackTitle,
+                                        message: "\(fileName) has no saved edits, so the copied settings are the unedited look. Pasting them resets the chosen groups on the target photos."))
+        case .undecodable:
+            return (nil, .error(copyFeedbackTitle, "The saved edits of \(fileName) could not be read, so nothing was copied."))
+        }
+    }
+
+    nonisolated static let copyFeedbackTitle = "Copy Settings"
+
     func requestPaste(onto photos: [Photo]) {
         pendingTargets = photos
     }

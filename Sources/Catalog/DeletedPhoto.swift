@@ -60,7 +60,8 @@ struct DeletedPhotoSnapshot: Codable, Equatable, Sendable {
         "photo_fingerprint": .rebuiltByScanners,
         "photo_metadata": .rebuiltByScanners,
         "face": .notRestored, // detections are rescanned; face confirmations / names for the photo are not restored in v1
-        "face_scan": .rebuiltByScanners
+        "face_scan": .rebuiltByScanners,
+        "smart_preview": .rebuiltByScanners // derived cache, rebuilt on demand; its file may remain until a cleanup
     ]
 
     var copyCount: Int { rows.first?.photo.isVirtualCopy == true ? 0 : max(rows.count - 1, 0) }

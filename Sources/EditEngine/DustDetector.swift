@@ -393,3 +393,16 @@ enum DustDetector {
         return (out, bw)
     }
 }
+
+/// The wording of the Retouch tab's detection summary row (pure, so it is tested).
+enum DustCandidateSummary {
+    /// "N candidates (M will fit)": `willFit` is what the spot limit leaves room for (never more than `candidates`).
+    static func text(candidates: Int, willFit: Int) -> String {
+        let n = max(candidates, 0)
+        let fit = min(max(willFit, 0), n)
+        let noun = n == 1 ? "candidate" : "candidates"
+        return "\(n) \(noun) (\(fit) will fit)"
+    }
+
+    static let caption = "Finds small dark round marks on smooth areas such as sky. It will miss dust on texture, near edges, or near the frame border."
+}

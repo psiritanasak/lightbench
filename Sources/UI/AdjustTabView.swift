@@ -1592,6 +1592,7 @@ struct AdjustTabView: View {
             .buttonStyle(.flat)
             .disabled(document.currentImage == nil || !identity || spots.count >= EditState.maxRetouchSpots)
             .accessibilityLabel("Add Spot")
+            dustSection
             if spots.isEmpty {
                 HelpCaption(
                     short: "No spots yet.",
@@ -1605,6 +1606,48 @@ struct AdjustTabView: View {
                 retouchSpotDetail(binding: binding, id: id).id(id)
             }
         }
+    }
+
+    /// Detect Dust: a button that proposes small dark round marks as candidates (thin rings on the photo, NOT yet spots), then a
+    /// sensitivity slider that re-filters them without re-detecting, a count, Accept All (one undo step) and Clear Detected.
+    @ViewBuilder private var dustSection: some View {
+        let identity = document.editState.isGeometryAtIdentity
+        let busy = document.isDetectingDust || document.isAutoStraightening || document.isAutoUprighting || document.isAutoCropping
+        let atCap = document.editState.retouchSpots.count >= EditState.maxRetouchSpots
+        Button {
+            document.detectDust()
+        } label: {
+            Label(document.isDetectingDust ? "Detecting…" : "Detect Dust", systemImage: "sparkles")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.flat)
+        .disabled(document.currentImage == nil || !identity || atCap || busy)
+        .accessibilityLabel(document.isDetectingDust ? "Detecting dust" : "Detect Dust")
+        if document.dustDetectionActive {
+            let count = document.detectedDust.count
+            let fitting = min(count, document.dustRemainingSlots)
+            EditSliderRow(
+                label: "Sensitivity",
+                value: Binding(get: { document.dustSensitivity }, set: { document.setDustSensitivity($0) }),
+                range: 0...1, identity: DustDetector.defaultSensitivity, displayMultiplier: 100
+            ) { String(format: "%.0f%%", $0 * 100) }
+            Text(DustCandidateSummary.text(candidates: count, willFit: fitting))
+                .font(.caption).foregroundStyle(Theme.textSecondary)
+                .accessibilityLabel("Dust candidates")
+                .accessibilityValue(DustCandidateSummary.text(candidates: count, willFit: fitting))
+            HStack {
+                Button("Accept All") { document.acceptDetectedDust() }
+                    .buttonStyle(FlatButtonStyle(prominent: true, fullWidth: true))
+                    .disabled(count == 0 || fitting == 0)
+                    .accessibilityLabel("Accept All Detected Dust")
+                Button("Clear Detected") { document.clearDetectedDust() }
+                    .buttonStyle(FlatButtonStyle(fullWidth: true))
+                    .accessibilityLabel("Clear Detected Dust")
+            }
+        }
+        Text(DustCandidateSummary.caption)
+            .font(.caption).foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Selecting a spot shows its on-image circles, positioned against the DISPLAYED picture rect, so the current zoom/pan is

@@ -119,10 +119,10 @@ struct PhotoAppApp: App {
                 // While culling, ⌘Z undoes the last CULL action (flag / rating / label) and never reaches the Editor's edit history.
                 Button("Undo") { if cull.isActive { cull.undo() } else { document.undo() } }
                     .keyboardShortcut("z", modifiers: .command)
-                    .disabled(catalog.editorPopoverOpen || (cull.isActive ? !cull.canUndo : !document.canUndo))
+                    .disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || (cull.isActive ? !cull.canUndo : !document.canUndo))
                 Button("Redo") { document.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(catalog.editorPopoverOpen || cull.isActive || !document.canRedo)
+                    .disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || cull.isActive || !document.canRedo)
             }
             // Move between photos without a round-trip through the Library
             // grid. Same pattern as the Edit menu above: the Scene-level

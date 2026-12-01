@@ -195,6 +195,15 @@ final class CatalogModel: ObservableObject {
     /// Either Editor popover (Info or Keywords) is open: the user is typing, so every menu item that would act on the photo, the selection or
     /// the undo history is off (the 13 guarded items in `PhotoAppApp`). The two popovers are never open together.
     var editorPopoverOpen: Bool { editorInfoOpen || editorKeywordsOpen }
+    /// True while the Library info panel's Title or Caption field has keyboard focus (mirrored by `LibraryInfoTextFields`). Edit > Undo /
+    /// Redo are off then, so ⌘Z cannot undo the hidden Editor photo's edit history while the user types. Not part of `editorPopoverOpen`:
+    /// that also turns the panel's own fields off.
+    @Published var infoPanelFields = InfoPanelFieldRegistry()
+    var libraryTextFieldFocused: Bool { infoPanelFields.anyFocused }
+    /// Commits the info panel's unsaved Title / Caption drafts (each fields view registers under its photo's `editKey` with its own token).
+    /// Called before any sheet opens, so a draft typed for a photo is written to that photo, never dropped. A draft is lost only when the
+    /// window closes or the app quits mid-edit (accepted).
+    func flushInfoPanelDrafts() { infoPanelFields.flushAll() }
     /// The keyword the grid is filtered to; `nil` = no keyword filter.
     @Published var keywordFilterID: Int64?
     /// Faces and people (see `FacesModel`): the people list, which photos each person is in, and the Library's Person filter.
@@ -1868,6 +1877,7 @@ final class CatalogModel: ObservableObject {
     /// NOT filtered by the search/rating/keyword filters: photos the filters hide stay selected and are edited
     /// too (same as Rename/Paste), which the sheet title discloses. No-op for an empty selection.
     func beginEditingKeywords() {
+        flushInfoPanelDrafts()
         let ids = selectedPhotos.compactMap(\.id)
         guard !ids.isEmpty else { return }
         keywordSheetPhotoIDs = ids
@@ -1878,6 +1888,7 @@ final class CatalogModel: ObservableObject {
     /// Opens the Edit Info sheet over the selected photos that belong to the current source set (`selectedPhotos`), with the same
     /// semantics as `beginEditingKeywords()`: photos the filters hide stay selected and are edited too (the sheet discloses it).
     func beginEditingInfo() {
+        flushInfoPanelDrafts()
         let ids = selectedPhotos.compactMap(\.id)
         guard !ids.isEmpty else { return }
         infoSheetPhotoIDs = ids

@@ -12,6 +12,8 @@ enum Theme {
         static let adjustPanelMinWidth: CGFloat = 300, adjustPanelMaxWidth: CGFloat = 380
         /// The bar under the Editor photo (rating / flag / label); also the height of an icon-only rail cell.
         static let barHeight: CGFloat = 36
+        /// The Library info panel's Caption box (about four lines).
+        static let infoCaptionHeight: CGFloat = 72
         /// The three sheet widths (`SheetSize`): one place so every sheet lines up. By-eye conventions, not measurements.
         static let sheetSmallWidth: CGFloat = 460, sheetMediumWidth: CGFloat = 580, sheetLargeWidth: CGFloat = 780
         /// The padding inside every sheet (`SheetScaffold`).

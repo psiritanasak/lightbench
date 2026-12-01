@@ -17,7 +17,7 @@ struct PasteSyncSheet: View {
         SheetScaffold(
             title: summary,
             size: .medium,
-            status: SheetStatus(text: openPhotoIsTarget ? "This can't be undone, except for the currently open photo." : "This can't be undone.", tone: .caution),
+            status: SheetStatus(text: openPhotoIsTarget ? "Undo Paste in the Photo menu can reverse this until you edit those photos; the open photo has its own undo in History." : "Undo Paste in the Photo menu can reverse this until you edit those photos.", tone: .info),
             actions: .commit(verb: "Paste", enabled: !model.syncGroups.isEmpty),
             onDismiss: { model.pendingTargets = nil },
             onPrimary: onPaste,
@@ -71,5 +71,27 @@ struct PasteSyncSheetModifier: ViewModifier {
 extension View {
     func pasteSyncSheet(model: PasteSettingsModel, openPhotoIsTarget: @escaping ([Photo]) -> Bool, onPaste: @escaping ([Photo]) -> Void) -> some View {
         modifier(PasteSyncSheetModifier(model: model, openPhotoIsTarget: openPhotoIsTarget, onPaste: onPaste))
+    }
+}
+
+/// Forgets "Undo Paste" when files are about to move or change under it (a rename, a Trash / copy-in / XMP run, a merge). Undo also
+/// re-checks every file's content, so this is a second guard, not the only one.
+struct PasteUndoInvalidationModifier: ViewModifier {
+    let model: PasteSettingsModel
+    let renameWorking: Bool
+    let fileToolBusy: Bool
+    let mergeBusy: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: renameWorking) { _, now in if now { model.invalidateUndo() } }
+            .onChange(of: fileToolBusy) { _, now in if now { model.invalidateUndo() } }
+            .onChange(of: mergeBusy) { _, now in if now { model.invalidateUndo() } }
+    }
+}
+
+extension View {
+    func pasteUndoInvalidation(model: PasteSettingsModel, renameWorking: Bool, fileToolBusy: Bool, mergeBusy: Bool) -> some View {
+        modifier(PasteUndoInvalidationModifier(model: model, renameWorking: renameWorking, fileToolBusy: fileToolBusy, mergeBusy: mergeBusy))
     }
 }

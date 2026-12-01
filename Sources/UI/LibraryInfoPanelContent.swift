@@ -77,3 +77,39 @@ struct LibraryInfoPanelContent: Equatable {
         return "\(w) × \(h) · " + String(format: "%.1f MP", megapixels)
     }
 }
+
+/// The panel's editable rating, flag and label. They write the FOCUSED photo's own row only (a virtual copy is its own row, a stack's
+/// cover is the focused cell's photo), like the grid keys, and obey the SAME gates as the cell menu: the panel asks
+/// `PhotoActionMenu.isEnabled` about a one-photo target, so no second gate list exists to drift.
+enum LibraryInfoPanelEditing {
+    /// The target of the panel's controls: exactly the one photo the panel shows.
+    /// `isShown`: the photo is a cell of what the grid shows (a photo hidden by the filters, or inside a collapsed stack, is not).
+    static func target(isShown: Bool) -> PhotoActionTarget {
+        PhotoActionTarget(count: 1, visibleCount: isShown ? 1 : 0)
+    }
+
+    /// True when `editKey` is one of the grid's cells, the same lookup the grid's photo keys make on the focused photo.
+    static func isShown(editKey: String?, in cells: [StackGridItem]) -> Bool {
+        guard let editKey else { return false }
+        return cells.contains { $0.photo.editKey == editKey }
+    }
+
+    /// False while a sheet, a background tool or Trash runs (or outside the Library), or when the photo is not shown by the grid:
+    /// the controls are shown disabled.
+    static func isEnabled(context: PhotoActionContext, isShown: Bool) -> Bool {
+        let target = target(isShown: isShown)
+        return PhotoActionMenu.isEnabled(.ratingMenu, target: target, context: context)
+            && PhotoActionMenu.isEnabled(.flagMenu, target: target, context: context)
+            && PhotoActionMenu.isEnabled(.labelMenu, target: target, context: context)
+    }
+
+    /// Pick / Reject buttons: pressing the photo's current state clears it back to unflagged (the Editor bar's rule).
+    static func flag(pressing pressed: FlagStatus, current: FlagStatus) -> FlagStatus {
+        current == pressed ? .none : pressed
+    }
+
+    /// Label dots: pressing the current label clears it (the grid's `6`-`9` rule).
+    static func label(pressing pressed: ColorLabel, current: ColorLabel) -> ColorLabel {
+        current.toggled(to: pressed)
+    }
+}

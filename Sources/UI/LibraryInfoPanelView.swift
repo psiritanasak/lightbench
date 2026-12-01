@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// The Library's right-hand info panel (slice A6): a summary of the focused photo, built by the pure `LibraryInfoPanelContent`, with
-/// inline Title and Caption fields (`LibraryInfoPanelEditing`; keywords use the sheet button; rating, flag and label are changed
-/// with the keys and the cell menu as before). With 2+ photos selected and no focused cell it shows a `LibraryInfoSelectionSummary`.
+/// The Library's right-hand info panel (slice A6): a read-only summary of the focused photo, built by the pure
+/// `LibraryInfoPanelContent`. Editing reuses the existing sheets (the Title and Keywords buttons here); rating, flag and label are
+/// controls that write the focused photo's own row through the grid's single-photo `CatalogModel` setters, gated by
+/// `LibraryInfoPanelEditing` (the cell menu's gates).
 struct LibraryInfoPanelView: View {
     @ObservedObject var catalog: CatalogModel
-    /// The busy state the rating controls gate on (`ContentView.photoActionContext`).
-    let context: PhotoActionContext
+    /// The busy state the photo action menu gates on, read by `ContentView` (rating, flag and label are off while a sheet or tool runs).
+    let actionContext: PhotoActionContext
     /// Confirmed-missing state of the focused photo, checked off the main actor (`isPhotoConfirmedMissing`).
     @State private var missingKey: String?
 
@@ -26,10 +27,13 @@ struct LibraryInfoPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            let selection = content == nil ? catalog.selectedPhotosInDisplayedGrid : []
+            let selection = content == nil ? catalog.visibleSelectionForInfoPanel : []
             switch LibraryInfoSelectionSummary.mode(hasFocusedPhoto: content != nil, visibleSelectedCount: selection.count) {
             case .photo:
-                if let content { panel(content) }
+                // The grid's cells are built ONCE per body (it filters and sorts); the photo keys act only on a photo the grid shows.
+                if let content {
+                    panel(content, isShown: LibraryInfoPanelEditing.isShown(editKey: catalog.focusedPhotoPath, in: catalog.gridPhotos))
+                }
             case .summary:
                 if let summary = LibraryInfoSelectionSummary.make(photos: selection, keywordNames: { catalog.keywords(for: $0).map(\.name) }) {
                     summaryPanel(summary, ids: selection.compactMap(\.id))
@@ -52,7 +56,7 @@ struct LibraryInfoPanelView: View {
     }
 
     @ViewBuilder
-    private func panel(_ content: LibraryInfoPanelContent) -> some View {
+    private func panel(_ content: LibraryInfoPanelContent, isShown: Bool) -> some View {
         Text(content.fileName)
             .font(.headline)
             .foregroundStyle(Theme.textPrimary)
@@ -77,27 +81,40 @@ struct LibraryInfoPanelView: View {
             }
         }
         Divider()
-        HStack(spacing: Theme.Space.s) {
-            Text(String(repeating: "★", count: content.rating) + String(repeating: "☆", count: 5 - content.rating))
-                .foregroundStyle(Theme.markOn)
-            if content.flag != .none { Text(content.flag.menuTitle).foregroundStyle(Theme.textSecondary) }
-            if content.label != .none { Text(content.label.menuTitle).foregroundStyle(Theme.textSecondary) }
-        }
-        .font(.caption)
         if let photo = focusedPhoto {
-            // Rebuilt per photo (`.id`), so a draft can only ever belong to the photo it was typed for.
-            let shown = catalog.displayedPhotos.contains { $0.editKey == photo.editKey }
+            let enabled = LibraryInfoPanelEditing.isEnabled(context: actionContext, isShown: isShown)
+            HStack(spacing: Theme.Space.m) {
+                StarRatingRow(rating: content.rating) { catalog.setRating($0, for: photo) }
+                ForEach([FlagStatus.picked, .rejected], id: \.self) { target in
+                    FlagToggleButton(target: target, current: content.flag, isEnabled: enabled,
+                                     help: target == .picked ? "Pick (P)" : "Reject (X)") {
+                        catalog.setFlagStatus(LibraryInfoPanelEditing.flag(pressing: $0, current: content.flag), for: photo)
+                    }
+                }
+                ColorLabelDots(current: content.label, isEnabled: enabled) {
+                    catalog.setColorLabel(LibraryInfoPanelEditing.label(pressing: $0, current: content.label), for: photo)
+                }
+            }
+            .disabled(!enabled)
+            .font(.caption)
+        }
+        if let photo = focusedPhoto {
+            // Rebuilt per photo (`.id`), so a draft can only ever belong to the photo it was typed for. Same gate as the controls above.
             LibraryInfoTextFields(catalog: catalog, photo: photo, title: content.title, caption: content.caption,
-                                  enabled: LibraryInfoPanelEditing.isEnabled(context: context, isShown: shown))
+                                  enabled: LibraryInfoPanelEditing.isEnabled(context: actionContext, isShown: isShown))
                 .id(photo.editKey)
         }
         if !content.keywords.isEmpty {
             Text(content.keywords.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
         if let id = focusedPhoto?.id {
-            // Title and Caption are edited inline above; the Info sheet stays in the Photo menu for Creator and Copyright.
-            Button("Keywords…") { catalog.keywordSheetPhotoIDs = [id] }
-                .buttonStyle(FlatButtonStyle(fullWidth: true))
+            // Title and Caption are edited inline above; the Info sheet (Creator, Copyright) stays on the Info… button.
+            HStack(spacing: Theme.Space.s) {
+                Button("Info…") { catalog.infoSheetPhotoIDs = [id] }
+                Button("Keywords…") { catalog.keywordSheetPhotoIDs = [id] }
+            }
+            .buttonStyle(FlatButtonStyle(fullWidth: true))
+            .lineLimit(1)
         }
     }
 
@@ -114,10 +131,11 @@ struct LibraryInfoPanelView: View {
         }
         // Both sheets edit exactly the visible selected photos listed in the summary.
         HStack(spacing: Theme.Space.s) {
-            Button("Title and Caption…") { catalog.infoSheetPhotoIDs = ids }
+            Button("Info…") { catalog.infoSheetPhotoIDs = ids }
             Button("Keywords…") { catalog.keywordSheetPhotoIDs = ids }
         }
         .buttonStyle(FlatButtonStyle(fullWidth: true))
+        .lineLimit(1)
     }
 
     private func summaryRow<V>(_ title: String, _ value: LibraryInfoSelectionSummary.Agreement<V>, text: (V) -> String) -> some View {

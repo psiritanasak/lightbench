@@ -1,7 +1,7 @@
 import XCTest
 @testable import PhotoApp
 
-final class LibraryInfoPanelEditingTests: XCTestCase {
+final class LibraryInfoPanelTextEditingTests: XCTestCase {
     private func source(_ path: String) throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
@@ -85,11 +85,11 @@ final class LibraryInfoPanelEditingTests: XCTestCase {
         XCTAssertTrue(view.contains(".id(photo.editKey)"))
         XCTAssertTrue(view.contains("catalog.setInfo(change.info, fields: change.fields, forPhotos: [photo])"))
         XCTAssertTrue(view.contains("Draft(photoKey: photo.editKey"))
-        XCTAssertTrue(view.contains("LibraryInfoPanelEditing.isEnabled(context: context"))
+        XCTAssertTrue(view.contains("LibraryInfoPanelEditing.isEnabled(context: actionContext"))
         XCTAssertTrue(view.contains(".onExitCommand"), "Esc reverts the title")
         XCTAssertFalse(view.contains("keyboardShortcut"), "no new shortcuts")
         let content = try source("Sources/UI/ContentView.swift")
-        XCTAssertTrue(content.contains("LibraryInfoPanelView(catalog: catalog, context: photoActionContext)"))
+        XCTAssertTrue(content.contains("LibraryInfoPanelView(catalog: catalog, actionContext: photoActionContext)"))
         XCTAssertTrue(content.contains("textFieldFocused: NSApp.keyWindow?.firstResponder is NSTextView"),
                       "app keys are ignored while a text view (a TextField's editor or a TextEditor) has focus")
         XCTAssertFalse(AppKeyGate.allows(command: false, control: false, textFieldFocused: true, modalUp: false, isRepeat: false))
@@ -136,6 +136,6 @@ final class LibraryInfoSelectionSummaryTests: XCTestCase {
     func testTheSummaryUsesTheVisibleSelection() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let view = try String(contentsOf: root.appendingPathComponent("Sources/UI/LibraryInfoPanelView.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("catalog.selectedPhotosInDisplayedGrid"))
+        XCTAssertTrue(view.contains("catalog.visibleSelectionForInfoPanel"))
     }
 }

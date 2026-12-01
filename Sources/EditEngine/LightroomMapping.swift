@@ -16,12 +16,15 @@ import CoreGraphics
 ///   mapped slider. The one photo could NOT validate them (it only exercises Contrast +28, Whites +21 and Vibrance +10, and Camera
 ///   Raw's base tone curve differs from `CIRAWFilter`'s), and the confirmation dialog and result alert say so plainly
 ///   (`LightroomImportModel.honestyNote`) and list which nominal fields were applied (`Plan.appliedNominal`).
+/// - Calibration (`ShadowTint`, `Red/Green/BlueHue`, `Red/Green/BlueSaturation`) IS mapped, as NOMINAL: this app's Calibration is a relative
+///   shift of the working-space primaries, not Camera Raw's shift relative to the camera profile, so only the name, range and direction
+///   correspond; the scale and the meaning are this app's own convention, NOT a measured match to Camera Raw.
 /// - NOT CALIBRATED, left unmapped: `Contrast2012`. Once Exposure was matched, adding our contrast 0.28 made the match to
 ///   Lightroom's own render measurably WORSE on the test photo (mean error 0.0680 -> 0.0781 with it), so it is reported under
 ///   `ignored` instead of imported.
 /// - NOT MAPPED (counted by name in `ignored` when they carry a non-default value): White Balance Temperature/Tint (Camera Raw's
 ///   value is an absolute illuminant, ours is relative to a 6500 neutral and the as-shot value is not in the XMP), Sharpness
-///   (Camera Raw's raw default is 25, no measurable gain), Color Grade / Split Toning, lens, calibration, `CropAngle`, and the
+///   (Camera Raw's raw default is 25, no measurable gain), Color Grade / Split Toning, lens, `CropAngle`, and the
 ///   structures this importer never interprets (masks, spot removal, Looks/profiles: named in `ignored`, see `AdobeCameraRawSettings.structuredNames`).
 /// - ABSENT KEYS NEVER ERASE: only settings the file actually carries are written (`Plan.presentRules`, `presentCurves`,
 ///   `hasGrayscaleKey`); a PRESENT zero still replaces (preset semantics). A file in an older process version (PV2010/2003) is refused.
@@ -104,6 +107,15 @@ enum LightroomMapping {
             rule("ParametricMidtoneSplit", \.regionSplitMid, range: 0.1...0.9),
             rule("ParametricHighlightSplit", \.regionSplitHigh, range: 0.1...0.9),
             rule("Blacks2012", \.blackPoint),
+            // Calibration: NOMINAL. Here Calibration is a RELATIVE shift of the working-space primaries (`CalibrationMath`, by-eye constants);
+            // Camera Raw's is relative to the camera profile. Same names, +-100 range and direction by definition; the scale is a convention.
+            rule("ShadowTint", \.calibrationShadowTint),
+            rule("RedHue", \.calibrationRedHue),
+            rule("RedSaturation", \.calibrationRedSaturation),
+            rule("GreenHue", \.calibrationGreenHue),
+            rule("GreenSaturation", \.calibrationGreenSaturation),
+            rule("BlueHue", \.calibrationBlueHue),
+            rule("BlueSaturation", \.calibrationBlueSaturation),
             rule("Texture", \.texture),
             rule("Clarity2012", \.clarity),
             rule("Dehaze", \.dehaze),

@@ -245,6 +245,34 @@ final class LightroomMappingTests: XCTestCase {
         XCTAssertTrue(r.mapped.contains("ParametricShadows"))
     }
 
+    func testCalibrationSettingsAreMappedAsNominalAndClamped() {
+        let r = map(["ShadowTint": "-50", "RedHue": "+20", "RedSaturation": "-30", "GreenHue": "10", "GreenSaturation": "40",
+                     "BlueHue": "-100", "BlueSaturation": "250"])
+        XCTAssertEqual(r.state.calibrationShadowTint, -0.5, accuracy: 1e-12)
+        XCTAssertEqual(r.state.calibrationRedHue, 0.2, accuracy: 1e-12)
+        XCTAssertEqual(r.state.calibrationRedSaturation, -0.3, accuracy: 1e-12)
+        XCTAssertEqual(r.state.calibrationGreenHue, 0.1, accuracy: 1e-12)
+        XCTAssertEqual(r.state.calibrationGreenSaturation, 0.4, accuracy: 1e-12)
+        XCTAssertEqual(r.state.calibrationBlueHue, -1, accuracy: 1e-12)
+        XCTAssertEqual(r.state.calibrationBlueSaturation, 1, accuracy: 1e-12, "clamped")
+        XCTAssertTrue(r.ignored.isEmpty, "\(r.ignored)")
+        let p = plan(["ShadowTint": "-50", "RedHue": "+20"])
+        XCTAssertEqual(p.appliedNominal, ["RedHue", "ShadowTint"])
+        for k in ["ShadowTint", "RedHue", "RedSaturation", "GreenHue", "GreenSaturation", "BlueHue", "BlueSaturation"] {
+            XCTAssertTrue(LightroomMapping.nominalNames.contains(k), k)
+        }
+    }
+
+    func testCalibrationAtFactoryZeroIsNeitherMappedNorIgnoredButResetsAUserValue() {
+        let r = map(["ShadowTint": "0", "RedHue": "0"])
+        XCTAssertTrue(r.mapped.isEmpty)
+        XCTAssertTrue(r.ignored.isEmpty)
+        var target = EditState.identity
+        target.calibrationRedHue = 0.4
+        let merged = LightroomMapping.merge(plan(["RedHue": "0"]), onto: target)
+        XCTAssertEqual(merged.calibrationRedHue, 0)
+    }
+
     func testFactoryParametricSplitsAreNeitherMappedNorIgnored() {
         let r = map(["ParametricShadowSplit": "25", "ParametricMidtoneSplit": "50", "ParametricHighlightSplit": "75"])
         XCTAssertTrue(r.mapped.isEmpty)

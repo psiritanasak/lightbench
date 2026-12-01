@@ -5,16 +5,10 @@ import Foundation
 /// When the info panel's Title and Caption fields may be used, and what a draft in one of them does. Pure, so the rules that keep a
 /// typed draft on the photo it was typed for are tested without a view. Writes go through `CatalogModel.setInfo`, the same call the Info
 /// sheet uses (one field at a time; a virtual copy edits its master's info).
-enum LibraryInfoPanelEditing {
+/// The gate is the enum's own `isEnabled(context:isShown:)` (the rating / flag / label gate): the text fields use it too.
+extension LibraryInfoPanelEditing {
     /// The fields the panel edits.
     static let fields: [InfoText.Field] = [.title, .caption]
-
-    /// The rating controls' gate (`PhotoActionMenu.isEnabled(.ratingMenu…)`: Library mode, no Library sheet, no running tool, no Trash)
-    /// plus the Editor popover rule, and the photo must be one the grid shows.
-    static func isEnabled(context: PhotoActionContext, isShown: Bool) -> Bool {
-        isShown && context.mode == .library && !context.editorPopoverOpen && !context.sheetUp
-            && !context.otherSheetIsPresented && !context.trashBusy
-    }
 
     static func infoFields(_ field: InfoText.Field) -> InfoFields {
         switch field {
@@ -77,6 +71,12 @@ enum LibraryInfoPanelEditing {
         guard let draft, let key else { return false }
         return draft.photoKey == key
     }
+}
+
+extension CatalogModel {
+    /// The selected photos the grid shows: what the panel's multi-selection summary (read-only) and its sheet buttons use.
+    @MainActor
+    var visibleSelectionForInfoPanel: [Photo] { selectedPhotosInDisplayedGrid }
 }
 
 // MARK: - Multi-selection summary

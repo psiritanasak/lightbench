@@ -173,6 +173,7 @@ private final class ResizingMTKView: MTKView {
         installMagnifyMonitorIfNeeded()
     }
 
+    /// `nonisolated(unsafe)` for the same reason as `scrollMonitor` above: it is read in `deinit`, which is not main-actor isolated.
     nonisolated(unsafe) private var magnifyMonitor: Any?
 
     private func installMagnifyMonitorIfNeeded() {

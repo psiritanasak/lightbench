@@ -34,8 +34,9 @@ enum ZoomPanGeometry {
     /// from `NSEvent.magnification` (0 = no change, positive = fingers apart).
     /// `exp` maps it to a positive multiplicative factor: identity at 0,
     /// monotone, and successive small pinch events compose. Result is clamped
-    /// to `[minZoom, maxZoom]`; a non-finite input leaves `current` unchanged
-    /// (clamped), so a bad event can never poison the zoom state.
+    /// to `[minZoom, maxZoom]`; a non-finite `magnification` is treated as 0
+    /// (zoom unchanged) and a non-finite `current` returns `minZoom`, so a bad
+    /// event can never poison the zoom state.
     static func magnifiedZoom(
         current: CGFloat, magnification: CGFloat,
         minZoom: CGFloat = minZoom, maxZoom: CGFloat = maxZoom

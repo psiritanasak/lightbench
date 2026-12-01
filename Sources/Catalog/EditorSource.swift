@@ -2,6 +2,10 @@ import Foundation
 
 /// Where the Editor should get a photo's pixels from. Pure; the caller supplies the facts (the availability snapshot comes
 /// from an off-main `OriginalAvailabilityProbe`, `previewFileIntact` from `SmartPreviewStore`).
+///
+/// Caller contract: obtain the availability with `OriginalAvailabilityGuard.resolve(path:probe:)`, not a single bare probe call.
+/// A first `.timedOut` (a spun-down external drive) is retried once with a longer timeout there; passing the raw first answer
+/// would put a photo on its Smart Preview just because its drive was slow to wake.
 enum EditorSource: Equatable, Sendable {
     /// Open the real file (the original is reachable).
     case original

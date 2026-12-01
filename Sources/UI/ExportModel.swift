@@ -153,7 +153,7 @@ final class ExportModel: ObservableObject {
                 }
                 do {
                     if isOriginal {
-                        let result = try PhotoExporter.exportOriginal(photo, to: destination, settings: settingsSnapshot, sequenceIndex: index)
+                        let result = try await PhotoExporter.exportOriginalGuarded(photo, to: destination, settings: settingsSnapshot, sequenceIndex: index)
                         if result.sourceWasTruncated { truncated += 1 }
                         written.append(result.url)
                     } else {

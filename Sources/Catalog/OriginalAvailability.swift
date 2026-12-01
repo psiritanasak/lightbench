@@ -42,6 +42,14 @@ enum OriginalAvailability: Equatable, Sendable {
 /// The off-main probe. Injected everywhere so tests (and a UI that already knows a volume is gone) never touch a real mount.
 protocol OriginalAvailabilityProbe: Sendable {
     func availability(ofFileAtPath path: String) async -> OriginalAvailability
+    /// The same question with a caller-chosen patience (the retry after a first `.timedOut`). Defaults to the plain call.
+    func availability(ofFileAtPath path: String, timeout: TimeInterval) async -> OriginalAvailability
+}
+
+extension OriginalAvailabilityProbe {
+    func availability(ofFileAtPath path: String, timeout: TimeInterval) async -> OriginalAvailability {
+        await availability(ofFileAtPath: path)
+    }
 }
 
 /// Tracks the blocking probes currently running per volume, so a dead mount can only ever pin a few threads.
@@ -103,9 +111,12 @@ struct FileSystemOriginalAvailabilityProbe: OriginalAvailabilityProbe {
     }
 
     func availability(ofFileAtPath path: String) async -> OriginalAvailability {
+        await availability(ofFileAtPath: path, timeout: timeout)
+    }
+
+    func availability(ofFileAtPath path: String, timeout: TimeInterval) async -> OriginalAvailability {
         let volume = Self.volumeKey(forPath: path)
         guard tracker.tryBegin(volume: volume, limit: perVolumeLimit) else { return .unreachable(.timedOut) }
-        let timeout = self.timeout
         let tracker = self.tracker
         let probe = self.blockingProbe
         return await withCheckedContinuation { continuation in

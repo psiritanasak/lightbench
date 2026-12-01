@@ -51,19 +51,81 @@ final class OriginalAvailabilityGateTests: XCTestCase {
         XCTAssertTrue(outputIsEmpty())
     }
 
-    func testDirectOriginalExportRefusesAnOfflineOriginal() {
+    func testGuardedOriginalExportRefusesAnOfflineOriginal() async {
         var settings = ExportSettings()
         settings.kind = .original
-        XCTAssertThrowsError(try PhotoExporter.exportOriginal(
-            photo, to: out, settings: settings, sequenceIndex: 0, availability: { _ in .unreachable(.volumeOffline) })) { assertOffline($0) }
+        do {
+            _ = try await PhotoExporter.exportOriginalGuarded(photo, to: out, settings: settings, sequenceIndex: 0, availabilityProbe: offline)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
         XCTAssertTrue(outputIsEmpty())
     }
 
-    func testOriginalExportStillWorksWhenReachable() throws {
+    func testGuardedOriginalExportStillWorksWhenReachable() async throws {
         var settings = ExportSettings()
         settings.kind = .original
-        let result = try PhotoExporter.exportOriginal(photo, to: out, settings: settings, sequenceIndex: 0, availability: { _ in .reachable })
+        let reachable = FixedOriginalAvailabilityProbe(answer: .reachable)
+        let result = try await PhotoExporter.exportOriginalGuarded(photo, to: out, settings: settings, sequenceIndex: 0, availabilityProbe: reachable)
         XCTAssertEqual(try Data(contentsOf: result.url), try Data(contentsOf: source))
+    }
+
+    // MARK: Retry after a first timeout
+
+    private struct SlowDrive: OriginalAvailabilityProbe {
+        let patient: OriginalAvailability
+        let plainCalls = LockedCounter()
+        let patientCalls = LockedCounter()
+        func availability(ofFileAtPath path: String) async -> OriginalAvailability {
+            plainCalls.increment()
+            return .unreachable(.timedOut)
+        }
+        func availability(ofFileAtPath path: String, timeout: TimeInterval) async -> OriginalAvailability {
+            patientCalls.increment()
+            return patient
+        }
+    }
+
+    func testASlowDriveThatAnswersOnTheRetryIsNotRefused() async throws {
+        let drive = SlowDrive(patient: .reachable)
+        try await OriginalAvailabilityGuard.require(path: source.path, probe: drive, retryTimeout: 0.1)
+        XCTAssertEqual(drive.plainCalls.value, 1)
+        XCTAssertEqual(drive.patientCalls.value, 1, "retried exactly once")
+    }
+
+    func testADriveThatNeverAnswersIsRefusedAfterOneRetry() async {
+        let drive = SlowDrive(patient: .unreachable(.timedOut))
+        do {
+            try await OriginalAvailabilityGuard.require(path: source.path, probe: drive, retryTimeout: 0.1)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
+        XCTAssertEqual(drive.patientCalls.value, 1)
+    }
+
+    func testAFirstAnswerOtherThanTimedOutIsNeverRetried() async {
+        let probe = FixedOriginalAvailabilityProbe(answer: .unreachable(.volumeOffline))
+        let answer = await OriginalAvailabilityGuard.resolve(path: source.path, probe: probe)
+        XCTAssertEqual(answer, .unreachable(.volumeOffline))
+    }
+
+    func testRealProbeHonoursThePerCallTimeout() async {
+        let probe = FileSystemOriginalAvailabilityProbe(timeout: 0.05, perVolumeLimit: 4, tracker: AvailabilityProbeTracker(), blockingProbe: { _ in
+            Thread.sleep(forTimeInterval: 0.4)
+            return .reachable
+        })
+        let impatient = await probe.availability(ofFileAtPath: "/Volumes/Slow/a.nef")
+        XCTAssertEqual(impatient, .unreachable(.timedOut))
+        let patient = await probe.availability(ofFileAtPath: "/Volumes/Slow/a.nef", timeout: 5)
+        XCTAssertEqual(patient, .reachable)
+    }
+
+    func testExportModelRoutesOriginalExportThroughTheGuardedCall() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let model = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportModel.swift"), encoding: .utf8)
+        XCTAssertTrue(model.contains("exportOriginalGuarded("))
+        XCTAssertFalse(model.contains("PhotoExporter.exportOriginal("), "the unguarded synchronous copy must not be called from the model")
+        let exporter = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/PhotoExporter.swift"), encoding: .utf8)
+        let sync = try body(of: "static func exportOriginal(", in: exporter)
+        XCTAssertFalse(sync.contains("probeNow"), "the synchronous copy must not probe the file system without a timeout")
     }
 
     func testEnhanceRefusesAnOfflineOriginal() async {
@@ -129,7 +191,7 @@ final class OriginalAvailabilityGateTests: XCTestCase {
         }
         let cases: [(file: String, declaration: String, call: String)] = [
             ("PhotoExporter", "static func exportReporting(", "OriginalAvailabilityGuard.require("),
-            ("PhotoExporter", "static func exportOriginal(", "OriginalAvailabilityGuard.requireNow("),
+            ("PhotoExporter", "static func exportOriginalGuarded(", "OriginalAvailabilityGuard.require("),
             ("PhotoEnhancer", "static func enhance(", "OriginalAvailabilityGuard.require("),
             ("PhotoMerger", "static func mergeHDR(", "OriginalAvailabilityGuard.require("),
             ("PanoramaMerger", "static func mergePanorama(", "OriginalAvailabilityGuard.require(")

@@ -40,6 +40,20 @@ final class AsyncMutex: @unchecked Sendable {
         }
     }
 
+    private static let registryLock = NSLock()
+    nonisolated(unsafe) private static var registry: [String: AsyncMutex] = [:]
+
+    /// ONE mutex per spool directory (by standardized path), so two store instances over the same folder exclude each other.
+    static func shared(forDirectory directory: URL) -> AsyncMutex {
+        let key = directory.standardizedFileURL.resolvingSymlinksInPath().path
+        registryLock.lock()
+        defer { registryLock.unlock() }
+        if let existing = registry[key] { return existing }
+        let created = AsyncMutex()
+        registry[key] = created
+        return created
+    }
+
     func acquire() async {
         if !enter() { await withCheckedContinuation { enqueue($0) } }
     }
@@ -67,11 +81,12 @@ final class AsyncMutex: @unchecked Sendable {
 struct PendingEditStore: Sendable {
     let directory: URL
     let database: CatalogDatabase
-    private let mutex = AsyncMutex()
+    private let mutex: AsyncMutex
 
     init(directory: URL, database: CatalogDatabase) {
         self.directory = directory
         self.database = database
+        self.mutex = AsyncMutex.shared(forDirectory: directory)
     }
 
     /// The real folder; a throwaway temp folder under XCTest.
@@ -122,16 +137,20 @@ struct PendingEditStore: Sendable {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let fileName = Self.payloadFileName(forEditKey: editKey, payload: payload)
             try payload.write(to: directory.appendingPathComponent(fileName), options: .atomic)
-            var row = PendingEdit(
-                editKey: editKey, photoId: photoId, payloadFile: fileName, baseSidecarFingerprint: baseSidecarFingerprint, updatedAt: now)
-            let existing = try await database.pendingEdit(forKey: editKey)
-            if let existing {
-                row.baseSidecarFingerprint = existing.baseSidecarFingerprint
-                row.status = existing.status
-                row.statusDetail = existing.statusDetail
-                row.photoId = photoId ?? existing.photoId
+            // Read the existing row and save the new one in ONE transaction.
+            let (existing, row): (PendingEdit?, PendingEdit) = try await database.dbQueue.write { db in
+                var row = PendingEdit(
+                    editKey: editKey, photoId: photoId, payloadFile: fileName, baseSidecarFingerprint: baseSidecarFingerprint, updatedAt: now)
+                let existing = try PendingEdit.fetchOne(db, key: editKey)
+                if let existing {
+                    row.baseSidecarFingerprint = existing.baseSidecarFingerprint
+                    row.status = existing.status
+                    row.statusDetail = existing.statusDetail
+                    row.photoId = photoId ?? existing.photoId
+                }
+                try row.save(db)
+                return (existing, row)
             }
-            try await database.savePendingEdit(row)
             if let existing, existing.payloadFile != fileName, let old = payloadURL(for: existing) {
                 try? FileManager.default.removeItem(at: old)
             }
@@ -190,6 +209,28 @@ struct PendingEditStore: Sendable {
                 return .removed
             }
             if removed == .removed, let url = payloadURL(for: row) { try? FileManager.default.removeItem(at: url) }
+            return removed
+        }
+    }
+
+    /// Removes payload files in the spool folder that no row refers to (left by a crash between writing a file and saving its row,
+    /// or by a failed delete) and are older than `grace` (so a file an in-flight enqueue just wrote is never touched). Only
+    /// valid payload names at the top level are considered: `Conflicts/` and anything else is left alone. Returns the count.
+    @discardableResult
+    func cleanOrphans(grace: TimeInterval = 600, now: Date = Date()) async throws -> Int {
+        try await mutex.withLock {
+            let referenced = Set(try await database.allPendingEdits().map(\.payloadFile))
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? []
+            var removed = 0
+            for url in urls {
+                let name = url.lastPathComponent
+                guard Self.isValidPayloadFileName(name), !referenced.contains(name) else { continue }
+                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+                guard values?.isRegularFile == true, let modified = values?.contentModificationDate,
+                      now.timeIntervalSince(modified) >= grace else { continue }
+                if (try? FileManager.default.removeItem(at: url)) != nil { removed += 1 }
+            }
             return removed
         }
     }

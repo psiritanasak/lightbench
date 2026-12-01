@@ -126,3 +126,25 @@ master, 8-bit HEIC.
   (`PendingEditStore.completeFlush`); a newer edit arriving mid-flush stays queued with its base moved to what was just written.
   `resolve(... shownPayloadFile:)` takes the `PendingEdit.payloadFile` the user was shown; a newer payload gives `.superseded`.
 - `EditorSource` offers a preview only for `.volumeOffline` / `.timedOut`.
+
+## Second review round: changes and known gaps
+
+Changed
+- `PendingEditStore.cleanOrphans()` removes unreferenced, validly named payload files older than 10 minutes (by eye) at the top of
+  the spool folder; `Conflicts/` and foreign names are never touched. Nothing calls it yet (call it at launch, batch 3).
+- One `AsyncMutex` per spool directory (static registry by resolved path), and `enqueue` reads the existing row and saves in one
+  database transaction.
+- A first `.timedOut` is retried once with a longer timeout (`OriginalAvailabilityGuard.retryTimeout`, 10 s by eye) before an
+  engine refuses or `EditorSource`'s caller treats the drive as offline (`OriginalAvailabilityGuard.resolve`). Saturation
+  (`perVolumeLimit` stuck probes) answers `.timedOut` at once, and only occurs after earlier probes were already stuck.
+- Export > Original goes through `PhotoExporter.exportOriginalGuarded` (async, bounded probe and retry). The synchronous
+  `exportOriginal` no longer probes at all; a test pins that `ExportModel` does not call it directly.
+
+Known gaps, not fixed
+- A leftover mount-point folder after an unclean unmount reads as `.fileMissing`, not offline (so no preview is offered and the
+  engines' old `unreadableSource` refusal applies). Checking for a real mount point (device id differs from `/Volumes`) was not
+  implemented.
+- An edit arriving in the middle of a pass can briefly show a wrong "missing or damaged" status on its row; the next pass recovers.
+- `keepOffline` does not re-check that the disk sidecar still matches the version the user was shown; the verified backup in
+  `PendingEdits/Conflicts/` makes it recoverable.
+- `AsyncMutex` waiters are not cancellable: a cancelled task still waits its turn.

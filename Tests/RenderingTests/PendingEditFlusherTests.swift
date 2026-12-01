@@ -474,6 +474,84 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertEqual(kept, newer)
     }
 
+    // MARK: Orphans and shared mutex
+
+    func testCleanOrphansRemovesOnlyOldUnreferencedPayloadsAndNeverConflicts() async throws {
+        try await store.enqueue(editKey: photo.path, photoId: 1, payload: try payload(0.5), baseSidecarFingerprint: PendingEditFingerprint.none)
+        let referencedRow = try await row()
+        let referenced = try XCTUnwrap(referencedRow).payloadFile
+        let hex = String(repeating: "b", count: 64)
+        let oldOrphan = store.directory.appendingPathComponent("\(hex)-\(hex).json")
+        let freshHex = String(repeating: "c", count: 64)
+        let freshOrphan = store.directory.appendingPathComponent("\(freshHex)-\(freshHex).json")
+        try Data([1]).write(to: oldOrphan)
+        try Data([2]).write(to: freshOrphan)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: oldOrphan.path)
+        // Conflicts/ with a file named like a payload, and a foreign file.
+        try FileManager.default.createDirectory(at: store.conflictsDirectory, withIntermediateDirectories: true)
+        let inConflicts = store.conflictsDirectory.appendingPathComponent("\(hex)-\(hex).json")
+        try Data([3]).write(to: inConflicts)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: inConflicts.path)
+        let foreign = store.directory.appendingPathComponent("notes.json")
+        try Data([4]).write(to: foreign)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: foreign.path)
+
+        let removed = try await store.cleanOrphans()
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldOrphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshOrphan.path), "inside the grace period")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.directory.appendingPathComponent(referenced).path), "referenced")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: inConflicts.path), "Conflicts/ is never touched")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path), "foreign names are never touched")
+    }
+
+    func testStoresOverTheSameDirectoryShareOneMutex() throws {
+        let other = PendingEditStore(directory: store.directory, database: db)
+        XCTAssertTrue(AsyncMutex.shared(forDirectory: store.directory) === AsyncMutex.shared(forDirectory: other.directory))
+        let elsewhere = dir.appendingPathComponent("other-spool")
+        XCTAssertFalse(AsyncMutex.shared(forDirectory: store.directory) === AsyncMutex.shared(forDirectory: elsewhere))
+    }
+
+    func testAnIdenticalPayloadEnqueuedThroughAnotherInstanceDuringAFlushLeavesNoStuckRow() async throws {
+        let key = photo.path
+        let first = try XCTUnwrap(self.store)
+        let second = PendingEditStore(directory: first.directory, database: db)
+        let bytes = try payload(0.5)
+        let racing = PendingEditFlusher(store: first, probe: probe, access: access, beforeCompletion: {
+            _ = try? await second.enqueue(editKey: key, photoId: 1, payload: bytes, baseSidecarFingerprint: "ignored")
+        })
+        try await first.enqueue(editKey: key, photoId: 1, payload: bytes, baseSidecarFingerprint: PendingEditFingerprint.none)
+        probe.isOnline = true
+        let outcome = await racing.reconcile(editKey: key)
+        XCTAssertEqual(outcome, .flushed, "the byte-identical edit is exactly what was flushed")
+        let left = try await row()
+        XCTAssertNil(left)
+        XCTAssertEqual(try Data(contentsOf: sidecar), bytes)
+        let again = await racing.reconcile(editKey: key)
+        XCTAssertEqual(again, .noPending)
+    }
+
+    func testConcurrentEnqueuesFromTwoInstancesAlwaysLeaveAReadablePayload() async throws {
+        let first = try XCTUnwrap(self.store)
+        let second = PendingEditStore(directory: first.directory, database: db)
+        let key = photo.path
+        let payloads = try (0..<20).map { try payload(Double($0) / 100) }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (index, bytes) in payloads.enumerated() {
+                let target = index.isMultiple(of: 2) ? first : second
+                group.addTask { _ = try await target.enqueue(editKey: key, photoId: 1, payload: bytes, baseSidecarFingerprint: PendingEditFingerprint.none) }
+            }
+            try await group.waitForAll()
+        }
+        let finalPayload = try await currentPayload()
+        let data = try XCTUnwrap(finalPayload)
+        XCTAssertTrue(payloads.contains(data))
+        XCTAssertEqual(spoolPayloadFiles().count, 1, "only the current payload file remains")
+        probe.isOnline = true
+        let outcome = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(outcome, .flushed)
+    }
+
     func testPayloadFileNamesAreValidatedBeforeBecomingPaths() {
         XCTAssertFalse(PendingEditStore.isValidPayloadFileName("../../x.json"))
         XCTAssertFalse(PendingEditStore.isValidPayloadFileName("abc.json"))

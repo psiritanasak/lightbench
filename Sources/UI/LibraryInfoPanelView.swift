@@ -1,10 +1,13 @@
 import SwiftUI
 
 /// The Library's right-hand info panel (slice A6): a read-only summary of the focused photo, built by the pure
-/// `LibraryInfoPanelContent`. Editing reuses the existing sheets (the Title and Keywords buttons here); rating, flag and label are changed
-/// with the keys and the cell menu as before.
+/// `LibraryInfoPanelContent`. Editing reuses the existing sheets (the Title and Keywords buttons here); rating, flag and label are
+/// controls that write the focused photo's own row through the grid's single-photo `CatalogModel` setters, gated by
+/// `LibraryInfoPanelEditing` (the cell menu's gates).
 struct LibraryInfoPanelView: View {
     @ObservedObject var catalog: CatalogModel
+    /// The busy state the photo action menu gates on, read by `ContentView` (rating, flag and label are off while a sheet or tool runs).
+    let actionContext: PhotoActionContext
     /// Confirmed-missing state of the focused photo, checked off the main actor (`isPhotoConfirmedMissing`).
     @State private var missingKey: String?
 
@@ -25,7 +28,8 @@ struct LibraryInfoPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             if let content {
-                panel(content)
+                // The grid's cells are built ONCE per body (it filters and sorts); the photo keys act only on a photo the grid shows.
+                panel(content, isShown: LibraryInfoPanelEditing.isShown(editKey: catalog.focusedPhotoPath, in: catalog.gridPhotos))
             } else {
                 Text("Select a photo to see its details.")
                     .font(.caption)
@@ -44,7 +48,7 @@ struct LibraryInfoPanelView: View {
     }
 
     @ViewBuilder
-    private func panel(_ content: LibraryInfoPanelContent) -> some View {
+    private func panel(_ content: LibraryInfoPanelContent, isShown: Bool) -> some View {
         Text(content.fileName)
             .font(.headline)
             .foregroundStyle(Theme.textPrimary)
@@ -69,13 +73,23 @@ struct LibraryInfoPanelView: View {
             }
         }
         Divider()
-        HStack(spacing: Theme.Space.s) {
-            Text(String(repeating: "★", count: content.rating) + String(repeating: "☆", count: 5 - content.rating))
-                .foregroundStyle(Theme.markOn)
-            if content.flag != .none { Text(content.flag.menuTitle).foregroundStyle(Theme.textSecondary) }
-            if content.label != .none { Text(content.label.menuTitle).foregroundStyle(Theme.textSecondary) }
+        if let photo = focusedPhoto {
+            let enabled = LibraryInfoPanelEditing.isEnabled(context: actionContext, isShown: isShown)
+            HStack(spacing: Theme.Space.m) {
+                StarRatingRow(rating: content.rating) { catalog.setRating($0, for: photo) }
+                ForEach([FlagStatus.picked, .rejected], id: \.self) { target in
+                    FlagToggleButton(target: target, current: content.flag, isEnabled: enabled,
+                                     help: target == .picked ? "Pick (P)" : "Reject (X)") {
+                        catalog.setFlagStatus(LibraryInfoPanelEditing.flag(pressing: $0, current: content.flag), for: photo)
+                    }
+                }
+                ColorLabelDots(current: content.label, isEnabled: enabled) {
+                    catalog.setColorLabel(LibraryInfoPanelEditing.label(pressing: $0, current: content.label), for: photo)
+                }
+            }
+            .disabled(!enabled)
+            .font(.caption)
         }
-        .font(.caption)
         if !content.title.isEmpty {
             Text(content.title).font(.callout).foregroundStyle(Theme.textPrimary)
         }

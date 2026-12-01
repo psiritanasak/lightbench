@@ -1872,7 +1872,7 @@ struct ContentView: View {
             }
             .appKeys { handleAppKey($0) }
             if isInfoPanelVisible {
-                LibraryInfoPanelView(catalog: catalog)
+                LibraryInfoPanelView(catalog: catalog, actionContext: photoActionContext)
                     .frame(minWidth: Theme.Metrics.adjustPanelMinWidth, idealWidth: Theme.Metrics.adjustPanelMinWidth, maxWidth: Theme.Metrics.adjustPanelMaxWidth)
             }
         }

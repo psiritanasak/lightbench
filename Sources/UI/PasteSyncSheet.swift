@@ -17,7 +17,7 @@ struct PasteSyncSheet: View {
         SheetScaffold(
             title: summary,
             size: .medium,
-            status: SheetStatus(text: openPhotoIsTarget ? "Undo Paste in the Photo menu can reverse this until you edit those photos (photos with no edit file before go back to the untouched look); the open photo has its own undo in History." : "Undo Paste in the Photo menu can reverse this until you edit those photos.", tone: .info),
+            status: SheetStatus(text: openPhotoIsTarget ? "Undo Paste in the Photo menu can reverse this until you edit those photos (photos with no edit file before go back to the untouched look); the open photo has its own undo in History." : "Undo Paste in the Photo menu can reverse this until you edit those photos (photos with no edit file before go back to the untouched look).", tone: .info),
             actions: .commit(verb: "Paste", enabled: !model.syncGroups.isEmpty),
             onDismiss: { model.pendingTargets = nil },
             onPrimary: onPaste,

@@ -31,6 +31,45 @@ final class FolderWatcherTests: XCTestCase {
         XCTAssertEqual(WatchedFileStability.decide(previous: empty, current: empty), .wait)
     }
 
+    func testEmptyFileIsGivenUpAfterTheCapAndAChangeStartsItAfresh() {
+        let t = Date(timeIntervalSince1970: 1000)
+        let empty = WatchedFileStability.Snapshot(size: 0, modified: t)
+        let grown = WatchedFileStability.Snapshot(size: 5, modified: t)
+        let cap = WatchedFileStability.maxEmptyLooks
+        XCTAssertEqual(WatchedFileStability.decide(previous: empty, current: empty, emptyLooks: cap - 1), .wait)
+        XCTAssertEqual(WatchedFileStability.decide(previous: empty, current: empty, emptyLooks: cap), .giveUp)
+        XCTAssertEqual(WatchedFileStability.decide(previous: empty, current: grown, emptyLooks: cap), .wait)
+        XCTAssertEqual(WatchedFileStability.decide(previous: grown, current: grown, emptyLooks: cap), .ready)
+    }
+
+    func testEmptyJpegStopsBeingPolledAndStartIsIdempotentAndFailureReoffers() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("watch-empty-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let collector = Collector()
+        let watcher = FolderWatcher(folder: dir, debounce: 0.05, onReady: { collector.add($0) })
+        XCTAssertTrue(watcher.start())
+        XCTAssertTrue(watcher.start())   // idempotent
+        defer { watcher.stop() }
+        try Data().write(to: dir.appendingPathComponent("empty.jpg"))
+        Thread.sleep(forTimeInterval: 1.0)   // well past 5 looks at 0.05 s
+        XCTAssertEqual(collector.snapshot.calls, 0)
+        // It grows: reported once; a failed import offers it again on the next event, a success never does.
+        let file = dir.appendingPathComponent("empty.jpg")
+        try Data([1, 2, 3]).write(to: file)
+        try Data([1]).write(to: dir.appendingPathComponent("trigger.jpg"))
+        let deadline = Date().addingTimeInterval(5)
+        while collector.snapshot.urls.isEmpty && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        let first = collector.snapshot.urls
+        XCTAssertTrue(first.contains { $0.lastPathComponent == "empty.jpg" })
+        watcher.finish(first, success: false)
+        try Data([2]).write(to: dir.appendingPathComponent("trigger2.jpg"))
+        let before = collector.snapshot.calls
+        while collector.snapshot.calls == before && Date() < deadline.addingTimeInterval(5) { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertGreaterThan(collector.snapshot.calls, before)
+        XCTAssertTrue(collector.snapshot.urls.suffix(from: first.count).contains { $0.lastPathComponent == "empty.jpg" })
+    }
+
     func testToastText() {
         XCTAssertNil(WatchedFolderToastText.message([]))
         XCTAssertNil(WatchedFolderToastText.message([("A", 0)]))

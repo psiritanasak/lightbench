@@ -399,7 +399,7 @@ struct CollectionSidebarView: View {
         case .folder(let folder):
             Toggle("Show Photos in Subfolders", isOn: $catalog.showPhotosInSubfolders)
             if let path = folder.folderPath {
-                Toggle("Watch for New Photos", isOn: Binding(
+                Toggle(catalog.isWatchInactive(path) ? "Watch for New Photos (not active)" : "Watch for New Photos", isOn: Binding(
                     get: { catalog.isWatchingFolder(path) },
                     set: { catalog.setWatchingFolder(path, $0) }))
                     .disabled(!catalog.isWatchingFolder(path) && !catalog.canWatchFolder(path))

@@ -79,9 +79,6 @@ final class CatalogModel: ObservableObject {
     }
     /// Library: a selected FOLDER (folder-mirrored collection) also shows the photos of all its subfolders. Persisted in `AppPreferences`
     /// (off by default). Changing it re-reads the grid when a folder is selected; it never affects albums, All Photos or smart collections.
-    /// Folder paths marked "Watch for New Photos" (see `CatalogModel+WatchedFolders.swift`); persisted in `AppPreferences.watchedFolderPaths`.
-    @Published var watchedFolderPaths: Set<String> = []
-    let watchedFolders = WatchedFolderCenter()
     @Published var showPhotosInSubfolders = false {
         didSet {
             guard oldValue != showPhotosInSubfolders else { return }
@@ -250,6 +247,12 @@ final class CatalogModel: ObservableObject {
     @Published var dropImportBusy = false
     /// The Copy Photos setup sheet is up (set by `ImportCopyModel`, exactly while its `setup` is non-nil): the toast clock pauses under it.
     @Published var importCopySheetPresented = false
+
+    /// Folder paths marked "Watch for New Photos" (see `CatalogModel+WatchedFolders.swift`); persisted in `AppPreferences.watchedFolderPaths`.
+    @Published var watchedFolderPaths: Set<String> = []
+    /// The saved watched folders that are really being watched right now (a saved folder can be inactive: offline volume, access lost).
+    @Published var activeWatchedFolderPaths: Set<String> = []
+    let watchedFolders = WatchedFolderCenter()
 
     /// Finished results other models post for the window's one `feedbackAlert` to take (toast or alert by kind). Several can arrive in one
     /// turn and none is merged away; the window empties the list as it takes them.
@@ -673,6 +676,40 @@ final class CatalogModel: ObservableObject {
         await refresh()
         await autoReadXMP(newerThan: before)
         return (result, warning)
+    }
+
+    /// The watched-folder import: like `registerDroppedPhotos` (only these files, joined to their own folder's collection) but the insert goes
+    /// through the D94 write chain and the refresh waits for the chain (`scheduleRefreshAfterWrites`), so a rating / flag / label whose screen
+    /// value is already updated but whose write is still queued is never overwritten by a stale refresh. The XMP fill-in follows the same rule.
+    func registerWatchedPhotos(_ urls: [URL], under folder: URL) async throws -> ImportResult {
+        guard let database else { throw CatalogDatabaseError(message: "The photo catalog isn't ready yet.") }
+        importsInFlight += 1
+        defer { importsInFlight -= 1 }
+        let before = Set(try await database.allPhotos().compactMap(\.id))
+        let outcome = await enqueueWrite { () -> Result<ImportResult, Error> in
+            do { return .success(try await database.importCopiedFiles(urls, under: folder)) } catch { return .failure(error) }
+        }.value
+        let result = try outcome.get()
+        scheduleRefreshAfterWrites()
+        await settleWrites()
+        await watchedAutoReadXMP(newerThan: before, database: database)
+        return result
+    }
+
+    private func watchedAutoReadXMP(newerThan before: Set<Int64>, database: CatalogDatabase) async {
+        guard preferences.autoReadXMPOnImport, let all = try? await database.allPhotos() else { return }
+        let fresh = all.filter { photo in photo.id.map { !before.contains($0) } ?? false }
+        guard !fresh.isEmpty else { return }
+        let allPaths = all.map(\.path)
+        let reads = await Task.detached { XMPModel.readAll(photos: fresh, allPaths: allPaths) }.value
+        let items = reads.items
+        await enqueueWrite {
+            for start in stride(from: 0, to: items.count, by: 500) {
+                _ = try? await database.applyLibraryFields(Array(items[start..<min(start + 500, items.count)]), mode: .fillDefaults, info: CatalogDatabase.xmpInfoAccess)
+            }
+        }.value
+        scheduleRefreshAfterWrites()
+        await settleWrites()
     }
 
     /// Imports each folder in turn (one catalog write at a time) and reports one combined message. The caller must hold access to every

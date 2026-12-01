@@ -21,13 +21,20 @@ enum WatchedFileStability {
         var size: Int64
         var modified: Date
     }
-    enum Decision: Equatable { case ready, wait, gone }
+    enum Decision: Equatable { case ready, wait, gone, giveUp }
 
-    static func decide(previous: Snapshot?, current: Snapshot?) -> Decision {
+    /// An empty file that stays unchanged for this many looks stops being polled (a 2 s poll forever would be a leak); a later change to it
+    /// (different size / mtime) starts it afresh. A by-eye convention (10 s at the 2 s debounce).
+    static let maxEmptyLooks = 5
+
+    /// `emptyLooks`: how many consecutive looks already saw this same EMPTY snapshot.
+    static func decide(previous: Snapshot?, current: Snapshot?, emptyLooks: Int = 0) -> Decision {
         guard let current else { return .gone }
         guard let previous else { return .wait }
+        guard previous == current else { return .wait }
         // An empty file is a placeholder (a copy that just started), never ready.
-        return previous == current && current.size > 0 ? .ready : .wait
+        if current.size > 0 { return .ready }
+        return emptyLooks >= maxEmptyLooks ? .giveUp : .wait
     }
 }
 
@@ -70,8 +77,14 @@ final class FolderWatcher: @unchecked Sendable {
     // All below touched only on `queue`.
     private var source: DispatchSourceFileSystemObject?
     private var scanScheduled = false
+    /// Paths never to report: the baseline plus files whose import succeeded (`finish`). A reported file whose import FAILED is removed from
+    /// `inFlight` so a later folder event offers it again. Files that arrived while the app was closed are part of the v1 baseline: they are
+    /// not caught up.
     private var known: Set<String> = []
+    private var inFlight: Set<String> = []
     private var pending: [String: WatchedFileStability.Snapshot] = [:]
+    private var emptyLooks: [String: Int] = [:]
+    private var gaveUp: [String: WatchedFileStability.Snapshot] = [:]
     private var stopped = false
 
     init(folder: URL, debounce: TimeInterval = 2, onReady: @escaping @Sendable ([URL]) -> Void, onGone: @escaping @Sendable () -> Void = {}) {
@@ -83,20 +96,33 @@ final class FolderWatcher: @unchecked Sendable {
 
     deinit { source?.cancel() }
 
-    /// Starts watching. Returns false (nothing started) when the folder cannot be opened.
+    /// Starts watching. Returns false (nothing started) when the folder cannot be opened. BLOCKING (opens the folder and lists it once): call it
+    /// off the main thread. Idempotent: a second call while running does nothing and returns true; after `stop()` it returns false.
     @discardableResult
     func start() -> Bool {
-        let fd = open(folder.path, O_EVTONLY)
-        guard fd >= 0 else { return false }
-        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke, .extend], queue: queue)
         queue.sync {
+            if stopped { return false }
+            if source != nil { return true }
+            let fd = open(folder.path, O_EVTONLY)
+            guard fd >= 0 else { return false }
+            let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke, .extend], queue: queue)
             known = Set(Self.listing(of: folder).map(\.path))
             source = src
+            src.setEventHandler { [weak self] in self?.folderChanged() }
+            src.setCancelHandler { close(fd) }
+            src.resume()
+            return true
         }
-        src.setEventHandler { [weak self] in self?.folderChanged() }
-        src.setCancelHandler { close(fd) }
-        src.resume()
-        return true
+    }
+
+    /// The caller's verdict on files `onReady` reported: success marks them handled for good; failure lets a later folder event offer them again.
+    func finish(_ urls: [URL], success: Bool) {
+        queue.async { [self] in
+            for url in urls {
+                inFlight.remove(url.path)
+                if success { known.insert(url.path) }
+            }
+        }
     }
 
     func stop() {
@@ -136,26 +162,39 @@ final class FolderWatcher: @unchecked Sendable {
         var ready: [URL] = []
         var stillWaiting = false
         let present = Self.listing(of: folder)
-        for url in present where WatchedFileFilter.isCandidate(url) && !known.contains(url.path) {
+        for url in present where WatchedFileFilter.isCandidate(url) && !known.contains(url.path) && !inFlight.contains(url.path) {
             let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
             let current = (attrs?[.size] as? NSNumber).flatMap { size in
                 (attrs?[.modificationDate] as? Date).map { WatchedFileStability.Snapshot(size: size.int64Value, modified: $0) }
             }
-            switch WatchedFileStability.decide(previous: pending[url.path], current: current) {
+            if let current, gaveUp[url.path] == current { continue }   // still the same empty file we stopped polling
+            gaveUp[url.path] = nil
+            switch WatchedFileStability.decide(previous: pending[url.path], current: current, emptyLooks: emptyLooks[url.path] ?? 0) {
             case .ready:
                 pending[url.path] = nil
-                known.insert(url.path)
+                emptyLooks[url.path] = nil
+                inFlight.insert(url.path)
                 ready.append(url)
             case .wait:
-                if let current { pending[url.path] = current }
+                if let current {
+                    if pending[url.path] == current, current.size == 0 { emptyLooks[url.path, default: 0] += 1 } else { emptyLooks[url.path] = 0 }
+                    pending[url.path] = current
+                }
                 stillWaiting = true
             case .gone:
                 pending[url.path] = nil
+                emptyLooks[url.path] = nil
+            case .giveUp:
+                if let current { gaveUp[url.path] = current }
+                pending[url.path] = nil
+                emptyLooks[url.path] = nil
             }
         }
         // Forget pending files that vanished (a temp name renamed away).
         let presentPaths = Set(present.map(\.path))
         pending = pending.filter { presentPaths.contains($0.key) }
+        emptyLooks = emptyLooks.filter { presentPaths.contains($0.key) }
+        gaveUp = gaveUp.filter { presentPaths.contains($0.key) }
         if !ready.isEmpty { onReady(ready.sorted { $0.path < $1.path }) }
         if stillWaiting { scheduleScan() }
     }

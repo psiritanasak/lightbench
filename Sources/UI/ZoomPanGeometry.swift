@@ -30,6 +30,22 @@ enum ZoomPanGeometry {
         return min(max(current * factor, minZoom), maxZoom)
     }
 
+    /// Zoom after a trackpad pinch. `magnification` is the incremental value
+    /// from `NSEvent.magnification` (0 = no change, positive = fingers apart).
+    /// `exp` maps it to a positive multiplicative factor: identity at 0,
+    /// monotone, and successive small pinch events compose. Result is clamped
+    /// to `[minZoom, maxZoom]`; a non-finite input leaves `current` unchanged
+    /// (clamped), so a bad event can never poison the zoom state.
+    static func magnifiedZoom(
+        current: CGFloat, magnification: CGFloat,
+        minZoom: CGFloat = minZoom, maxZoom: CGFloat = maxZoom
+    ) -> CGFloat {
+        guard current.isFinite else { return minZoom }
+        let m = magnification.isFinite ? magnification : 0
+        let factor = exp(min(max(m, -10), 10))
+        return min(max(current * factor, minZoom), maxZoom)
+    }
+
     /// The new normalized pan that keeps the point under `cursorFraction`
     /// fixed on screen as zoom changes from `oldZoom` to `newZoom`.
     /// Derived (not eyeballed) from requiring the content-space point the

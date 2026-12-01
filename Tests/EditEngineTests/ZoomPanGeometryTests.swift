@@ -262,5 +262,44 @@ final class ZoomPanToCenterTests: XCTestCase {
         XCTAssertEqual(ZoomPanGeometry.panToCenter(spotX: 0.2, spotYUp: 0.5, zoom: 0.5), .zero)
         XCTAssertEqual(ZoomPanGeometry.panToCenter(spotX: 0.2, spotYUp: 0.5, zoom: .infinity), .zero)
     }
-}
 
+    // MARK: - Pinch (magnifiedZoom) and its gating
+
+    func testMagnifiedZoomIdentityAtZero() {
+        for z: CGFloat in [1, 2.5, 8] {
+            XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: z, magnification: 0), z, accuracy: 1e-12)
+        }
+    }
+
+    func testMagnifiedZoomIsMonotoneAndClamped() {
+        var last: CGFloat = 0
+        for m in stride(from: -0.5 as CGFloat, through: 0.5, by: 0.05) {
+            let z = ZoomPanGeometry.magnifiedZoom(current: 2, magnification: m)
+            XCTAssertGreaterThanOrEqual(z, last); last = z
+            XCTAssertTrue(z >= ZoomPanGeometry.minZoom && z <= ZoomPanGeometry.maxZoom)
+        }
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 7, magnification: 5), ZoomPanGeometry.maxZoom)
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 1.5, magnification: -5), ZoomPanGeometry.minZoom)
+        XCTAssertGreaterThan(ZoomPanGeometry.magnifiedZoom(current: 2, magnification: 0.1), 2)
+        XCTAssertLessThan(ZoomPanGeometry.magnifiedZoom(current: 2, magnification: -0.1), 2)
+    }
+
+    func testMagnifiedZoomNonFiniteInputsAreSafe() {
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 3, magnification: .nan), 3)
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 3, magnification: .infinity), ZoomPanGeometry.maxZoom)
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: .nan, magnification: 0.2), ZoomPanGeometry.minZoom)
+    }
+
+    /// Source pin: pinch must go through the same `canZoom` guard as scroll-zoom (both via `applyZoom`), and the
+    /// view's pinch monitor must honour `zoomEnabled`.
+    func testPinchSharesScrollZoomGating() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cv = try String(contentsOf: root.appendingPathComponent("Sources/UI/ContentView.swift"), encoding: .utf8)
+        let mv = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/MetalImageView.swift"), encoding: .utf8)
+        XCTAssertTrue(cv.contains("private func applyZoom(paneFraction: CGPoint, newZoomFor: (CGFloat) -> CGFloat) {\n        guard canZoom else { return }"))
+        XCTAssertTrue(cv.contains("handleScrollZoom(paneFraction: CGPoint, delta: CGFloat) {\n        applyZoom"))
+        XCTAssertTrue(cv.contains("handleMagnifyZoom(paneFraction: CGPoint, magnification: CGFloat) {\n        applyZoom"))
+        let magnify = try XCTUnwrap(mv.range(of: "matching: .magnify"))
+        XCTAssertTrue(mv[magnify.upperBound...].prefix(400).contains("self.zoomEnabled"))
+    }
+}

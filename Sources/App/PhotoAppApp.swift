@@ -117,12 +117,19 @@ struct PhotoAppApp: App {
             // enable/disable in sync with the rail.
             CommandGroup(replacing: .undoRedo) {
                 // While culling, ⌘Z undoes the last CULL action (flag / rating / label) and never reaches the Editor's edit history.
-                Button("Undo") { if cull.isActive { cull.undo() } else { document.undo() } }
+                // While a Library panel text field has focus, ⌘Z / ⇧⌘Z belong to the FIELD: they are forwarded down the responder chain
+                // (`undo:` / `redo:`, the field editor's own text undo) and never reach the Editor's edit history or Cull.
+                Button("Undo") {
+                    if catalog.libraryTextFieldFocused { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
+                    else if cull.isActive { cull.undo() } else { document.undo() }
+                }
                     .keyboardShortcut("z", modifiers: .command)
-                    .disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || (cull.isActive ? !cull.canUndo : !document.canUndo))
-                Button("Redo") { document.redo() }
+                    .disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive ? !cull.canUndo : !document.canUndo)))
+                Button("Redo") {
+                    if catalog.libraryTextFieldFocused { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) } else { document.redo() }
+                }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || cull.isActive || !document.canRedo)
+                    .disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive || !document.canRedo)))
             }
             // Move between photos without a round-trip through the Library
             // grid. Same pattern as the Edit menu above: the Scene-level

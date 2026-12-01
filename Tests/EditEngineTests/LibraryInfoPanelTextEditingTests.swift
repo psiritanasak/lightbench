@@ -121,8 +121,10 @@ final class LibraryInfoPanelTextEditingTests: XCTestCase {
             XCTAssertTrue(model[range.upperBound...].prefix(80).contains("flushInfoPanelDrafts()"), name)
         }
         let app = try source("Sources/App/PhotoAppApp.swift")
-        XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || (cull.isActive ? !cull.canUndo : !document.canUndo))"))
-        XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || cull.isActive || !document.canRedo)"))
+        XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive ? !cull.canUndo : !document.canUndo)))"))
+        XCTAssertTrue(app.contains("if catalog.libraryTextFieldFocused { NSApp.sendAction(Selector((\"undo:\")), to: nil, from: nil) }"), "a focused panel field gets the undo")
+        XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive || !document.canRedo)))"))
+        XCTAssertTrue(app.contains("if catalog.libraryTextFieldFocused { NSApp.sendAction(Selector((\"redo:\")), to: nil, from: nil) } else { document.redo() }"))
         XCTAssertTrue(view.contains("catalog.infoPanelFields.setFocused(now != nil, token: token)"))
     }
 

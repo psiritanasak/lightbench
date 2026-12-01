@@ -27,6 +27,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let editPanelOpenSections = "prefs.v1.editPanelOpenSections"
         static let toolPanelOpenSections = "prefs.v1.toolPanelOpenSections"
         static let pasteSyncGroups = "prefs.v1.pasteSyncGroups"
+        static let watchedFolderPaths = "prefs.v1.watchedFolderPaths"
     }
 
     let defaults: UserDefaults
@@ -66,6 +67,12 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var showPhotosInSubfolders: Bool {
         get { bool(Key.showPhotosInSubfolders, default: false) }
         nonmutating set { defaults.set(newValue, forKey: Key.showPhotosInSubfolders) }
+    }
+
+    /// Library: folders (by path) marked "Watch for New Photos". Default none; a value of the wrong type reads as none; stored sorted and de-duplicated.
+    var watchedFolderPaths: [String] {
+        get { WatchedFolderSet.normalized(defaults.stringArray(forKey: Key.watchedFolderPaths) ?? []) }
+        nonmutating set { defaults.set(WatchedFolderSet.normalized(newValue), forKey: Key.watchedFolderPaths) }
     }
 
     /// Editor: the names (`AdjustSection` raw values) of the open Edit-tab sections. nil = never stored (the panel then opens Light and Color);

@@ -396,8 +396,14 @@ struct CollectionSidebarView: View {
                     Image(systemName: "trash").foregroundStyle(.red)
                 }
             }
-        case .folder:
+        case .folder(let folder):
             Toggle("Show Photos in Subfolders", isOn: $catalog.showPhotosInSubfolders)
+            if let path = folder.folderPath {
+                Toggle("Watch for New Photos", isOn: Binding(
+                    get: { catalog.isWatchingFolder(path) },
+                    set: { catalog.setWatchingFolder(path, $0) }))
+                    .disabled(!catalog.isWatchingFolder(path) && !catalog.canWatchFolder(path))
+            }
         case .allPhotos, nil:
             EmptyView()
         }

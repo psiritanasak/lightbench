@@ -79,6 +79,9 @@ final class CatalogModel: ObservableObject {
     }
     /// Library: a selected FOLDER (folder-mirrored collection) also shows the photos of all its subfolders. Persisted in `AppPreferences`
     /// (off by default). Changing it re-reads the grid when a folder is selected; it never affects albums, All Photos or smart collections.
+    /// Folder paths marked "Watch for New Photos" (see `CatalogModel+WatchedFolders.swift`); persisted in `AppPreferences.watchedFolderPaths`.
+    @Published var watchedFolderPaths: Set<String> = []
+    let watchedFolders = WatchedFolderCenter()
     @Published var showPhotosInSubfolders = false {
         didSet {
             guard oldValue != showPhotosInSubfolders else { return }
@@ -530,6 +533,7 @@ final class CatalogModel: ObservableObject {
         self.defaults = defaults
         self.preferences = AppPreferences(defaults: defaults)
         self.showPhotosInSubfolders = preferences.showPhotosInSubfolders
+        self.watchedFolderPaths = Set(preferences.watchedFolderPaths)
         Task.detached { [weak self] in
             do {
                 let database = try CatalogDatabase()
@@ -549,6 +553,7 @@ final class CatalogModel: ObservableObject {
                     self?.openSettled = true
                 }
                 await self?.refresh()
+                if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startWatchedFolders() } }
                 if let report = CatalogRestoreReportStore.shared.take() {
                     await MainActor.run { self?.catalogFeedback = report.feedback }
                 }
@@ -581,6 +586,7 @@ final class CatalogModel: ObservableObject {
         self.defaults = defaults
         self.preferences = AppPreferences(defaults: defaults)
         self.showPhotosInSubfolders = preferences.showPhotosInSubfolders
+        self.watchedFolderPaths = Set(preferences.watchedFolderPaths)
         openSettled = true
         connectFaces()
     }

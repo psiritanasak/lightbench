@@ -119,6 +119,15 @@ final class PendingEditFlusherTests: XCTestCase {
 
     private func row() async throws -> PendingEdit? { try await store.pendingEdit(forEditKey: photo.path) }
 
+    private func currentPayload() async throws -> Data? {
+        guard let current = try await row() else { return nil }
+        return store.payloadData(for: current)
+    }
+
+    private func spoolPayloadFiles() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) ?? []).filter { $0.hasSuffix(".json") }
+    }
+
     // MARK: Store
 
     func testSpoolPayloadIsByteIdenticalToANormalSave() throws {
@@ -139,7 +148,8 @@ final class PendingEditFlusherTests: XCTestCase {
         let second = try await store.enqueue(editKey: photo.path, photoId: 1, payload: try payload(0.2), baseSidecarFingerprint: "base2")
         XCTAssertEqual(second.baseSidecarFingerprint, "base1")
         XCTAssertEqual(second.status, .conflict)
-        XCTAssertEqual(store.payloadData(forEditKey: photo.path), try payload(0.2))
+        let current = try await currentPayload()
+        XCTAssertEqual(current, try payload(0.2))
     }
 
     // MARK: Flush
@@ -162,7 +172,7 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sidecar), bytes, "byte for byte")
         let gone = try await row()
         XCTAssertNil(gone)
-        XCTAssertNil(store.payloadData(forEditKey: photo.path))
+        XCTAssertTrue(spoolPayloadFiles().isEmpty, "no payload file is left behind")
         XCTAssertEqual(access.counts.begun, access.counts.ended)
         // Decodes as a normal sidecar.
         guard case .decoded(let state) = SidecarStore.read(forPhotoAt: photo) else { return XCTFail("sidecar must decode") }
@@ -221,7 +231,8 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
         let kept = try await row()
         XCTAssertEqual(kept?.status, .needsReconnect)
-        XCTAssertEqual(store.payloadData(forEditKey: photo.path), bytes)
+        let kept2 = try await currentPayload()
+        XCTAssertEqual(kept2, bytes)
 
         access.isGranted = true
         let later = await flusher.reconcile(editKey: photo.path)
@@ -251,7 +262,8 @@ final class PendingEditFlusherTests: XCTestCase {
         let outcome = await flusher.reconcile(editKey: photo.path)
         XCTAssertEqual(outcome, .conflict(.diskChanged))
         XCTAssertEqual(try Data(contentsOf: sidecar), disk, "the disk file is untouched")
-        XCTAssertEqual(store.payloadData(forEditKey: photo.path), offline)
+        let kept3 = try await currentPayload()
+        XCTAssertEqual(kept3, offline)
         let kept = try await row()
         XCTAssertEqual(kept?.status, .conflict)
         // Repeating the pass changes nothing.
@@ -269,7 +281,7 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sidecar), disk)
         let gone = try await row()
         XCTAssertNil(gone)
-        XCTAssertNil(store.payloadData(forEditKey: photo.path))
+        XCTAssertTrue(spoolPayloadFiles().isEmpty, "no payload file is left behind")
     }
 
     func testKeepOfflineBacksUpTheDiskFileThenWrites() async throws {
@@ -358,7 +370,9 @@ final class PendingEditFlusherTests: XCTestCase {
 
     func testDamagedPayloadIsKeptAndFlagged() async throws {
         try await store.enqueue(editKey: photo.path, photoId: 1, payload: try payload(0.5), baseSidecarFingerprint: PendingEditFingerprint.none)
-        try Data("{ broken".utf8).write(to: store.payloadURL(forEditKey: photo.path))
+        let damagedRowOpt = try await row()
+        let damagedRow = try XCTUnwrap(damagedRowOpt)
+        try Data("{ broken".utf8).write(to: try XCTUnwrap(store.payloadURL(for: damagedRow)))
         probe.isOnline = true
         let outcome = await flusher.reconcile(editKey: photo.path)
         guard case .failed = outcome else { return XCTFail("expected failure, got \(outcome)") }
@@ -369,7 +383,9 @@ final class PendingEditFlusherTests: XCTestCase {
 
     func testMissingPayloadFileIsKeptAndFlagged() async throws {
         try await store.enqueue(editKey: photo.path, photoId: 1, payload: try payload(0.5), baseSidecarFingerprint: PendingEditFingerprint.none)
-        try FileManager.default.removeItem(at: store.payloadURL(forEditKey: photo.path))
+        let missingRowOpt = try await row()
+        let missingRow = try XCTUnwrap(missingRowOpt)
+        try FileManager.default.removeItem(at: try XCTUnwrap(store.payloadURL(for: missingRow)))
         probe.isOnline = true
         let outcome = await flusher.reconcile(editKey: photo.path)
         guard case .failed = outcome else { return XCTFail("expected failure, got \(outcome)") }
@@ -402,4 +418,74 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertEqual(outcome, .flushed)
         XCTAssertNotNil(SidecarStore.readHistory(forPhotoAt: photo))
     }
+
+    // MARK: Review fixes
+
+    func testAnOfflineOriginalNeverReadsTheDisk() async throws {
+        let reads = LockedCounter()
+        let guarded = PendingEditFlusher(store: store, probe: probe, access: access, diskReader: { _ in reads.increment(); return .missing })
+        try await store.enqueue(editKey: photo.path, photoId: 1, payload: try payload(0.5), baseSidecarFingerprint: PendingEditFingerprint.none)
+        probe.isOnline = false
+        let outcome = await guarded.reconcile(editKey: photo.path)
+        XCTAssertEqual(outcome, .waitingForOriginal)
+        XCTAssertEqual(reads.value, 0, "a dead drive must not be read while the gate is held")
+        probe.isOnline = true
+        _ = await guarded.reconcile(editKey: photo.path)
+        XCTAssertEqual(reads.value, 1)
+    }
+
+    func testANewerEditArrivingDuringAFlushIsKept() async throws {
+        let key = photo.path
+        let store = try XCTUnwrap(self.store)
+        let newer = try payload(0.9)
+        let oldBytes = try payload(0.5)
+        let racing = PendingEditFlusher(store: store, probe: probe, access: access, beforeCompletion: {
+            _ = try? await store.enqueue(editKey: key, photoId: 1, payload: newer, baseSidecarFingerprint: "ignored")
+        })
+        try await store.enqueue(editKey: key, photoId: 1, payload: oldBytes, baseSidecarFingerprint: PendingEditFingerprint.none)
+        probe.isOnline = true
+        let first = await racing.reconcile(editKey: key)
+        XCTAssertEqual(first, .flushedNewerEditQueued)
+        XCTAssertEqual(try Data(contentsOf: sidecar), oldBytes)
+        let kept = try await row()
+        XCTAssertEqual(kept?.status, .queued)
+        let keptPayload = try await currentPayload()
+        XCTAssertEqual(keptPayload, newer, "the newer edit survives")
+        XCTAssertEqual(spoolPayloadFiles().count, 1, "the flushed payload's file was removed, the newer one kept")
+        // The next pass flushes it without a false conflict.
+        let second = await racing.reconcile(editKey: key)
+        XCTAssertEqual(second, .flushed)
+        XCTAssertEqual(try Data(contentsOf: sidecar), newer)
+        let gone = try await row()
+        XCTAssertNil(gone)
+    }
+
+    func testKeepDiskDoesNotDiscardAnEditTheUserNeverSaw() async throws {
+        _ = try await enqueueWithDiskSidecar()
+        probe.isOnline = true
+        _ = await flusher.reconcile(editKey: photo.path)
+        let shownRow = try await row()
+        let shown = try XCTUnwrap(shownRow).payloadFile
+        let newer = try payload(0.99)
+        try await store.enqueue(editKey: photo.path, photoId: 1, payload: newer, baseSidecarFingerprint: nil)
+        let outcome = await flusher.resolve(editKey: photo.path, .keepDisk, shownPayloadFile: shown)
+        XCTAssertEqual(outcome, .superseded)
+        let kept = try await currentPayload()
+        XCTAssertEqual(kept, newer)
+    }
+
+    func testPayloadFileNamesAreValidatedBeforeBecomingPaths() {
+        XCTAssertFalse(PendingEditStore.isValidPayloadFileName("../../x.json"))
+        XCTAssertFalse(PendingEditStore.isValidPayloadFileName("abc.json"))
+        let hex = String(repeating: "a", count: 64)
+        XCTAssertTrue(PendingEditStore.isValidPayloadFileName("\(hex)-\(hex).json"))
+        XCTAssertFalse(PendingEditStore.isValidPayloadFileName("\(hex)-\(hex).txt"))
+    }
+}
+
+final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
 }

@@ -10,10 +10,7 @@ import Foundation
 /// so the user still sees a refusal and nothing is written.
 enum OriginalAvailabilityGuard {
     static func isOffline(_ availability: OriginalAvailability) -> Bool {
-        switch availability {
-        case .unreachable(.volumeOffline), .unreachable(.timedOut): return true
-        case .reachable, .unreachable(.fileMissing), .unreachable(.notReadable): return false
-        }
+        availability.isDriveOffline
     }
 
     /// Async form for the async engines (the probe runs off the calling thread and gives up after its own timeout).

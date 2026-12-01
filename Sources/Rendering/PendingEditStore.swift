@@ -1,14 +1,73 @@
 import Foundation
+import GRDB
+
+/// A minimal FIFO async mutex: each holder runs to completion before the next starts, across `await`s.
+final class AsyncMutex: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    private func enter() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if held { return false }
+        held = true
+        return true
+    }
+
+    private func enqueue(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        // The holder may have left between `enter()` and now: then nobody would resume us, so take the lock directly.
+        if !held {
+            held = true
+            lock.unlock()
+            continuation.resume()
+            return
+        }
+        waiters.append(continuation)
+        lock.unlock()
+    }
+
+    private func leave() {
+        lock.lock()
+        if waiters.isEmpty {
+            held = false
+            lock.unlock()
+        } else {
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.resume()
+        }
+    }
+
+    func acquire() async {
+        if !enter() { await withCheckedContinuation { enqueue($0) } }
+    }
+
+    func release() { leave() }
+
+    func withLock<T>(_ body: () async throws -> T) async rethrows -> T {
+        if !enter() { await withCheckedContinuation { enqueue($0) } }
+        defer { leave() }
+        return try await body()
+    }
+}
 
 /// The spool of edits made while a photo's original was offline: payload files (the exact JSON `SidecarStore` would have
-/// written, `_history` included) under `<directory>/<sha256(editKey)>.json`, plus their `pending_edit` rows. Keyed by
-/// `Photo.editKey`, so a master and each virtual copy spool separately.
+/// written, `_history` included) plus their `pending_edit` rows. Keyed by `Photo.editKey`, so a master and each virtual copy
+/// spool separately.
+///
+/// A payload file is named after its OWN content (`<sha256(editKey)>-<sha256(payload)>.json`) and the row's `payloadFile` names
+/// the current one. So a reader holds exactly the version it read, and "remove what I flushed" (`completeFlush`) is a
+/// conditional write: if a newer edit replaced the row meanwhile, that newer edit is left alone. `enqueue` and the completions
+/// run under one mutex shared by every copy of the store.
 ///
 /// This type never touches a photo's real sidecar; `PendingEditFlusher` does that, under the reconcile rules. The folder is in
 /// Application Support, never beside an original.
 struct PendingEditStore: Sendable {
     let directory: URL
     let database: CatalogDatabase
+    private let mutex = AsyncMutex()
 
     init(directory: URL, database: CatalogDatabase) {
         self.directory = directory
@@ -28,14 +87,22 @@ struct PendingEditStore: Sendable {
     }
 
     /// Hashed so an edit key (a path, possibly with a unit separator) never becomes a path component.
-    static func payloadFileName(forEditKey editKey: String) -> String {
-        PendingEditFingerprint.of(Data(editKey.utf8)) + ".json"
+    static func payloadFileName(forEditKey editKey: String, payload: Data) -> String {
+        PendingEditFingerprint.of(Data(editKey.utf8)) + "-" + PendingEditFingerprint.of(payload) + ".json"
+    }
+
+    /// A stored file name is trusted as a path component only if it has exactly this shape (64 hex, "-", 64 hex, ".json").
+    static func isValidPayloadFileName(_ name: String) -> Bool {
+        let parts = name.dropLast(5).split(separator: "-", omittingEmptySubsequences: false)
+        guard name.hasSuffix(".json"), parts.count == 2 else { return false }
+        return parts.allSatisfy { $0.utf8.count == 64 && $0.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) } }
     }
 
     var conflictsDirectory: URL { directory.appendingPathComponent("Conflicts", isDirectory: true) }
 
-    func payloadURL(forEditKey editKey: String) -> URL {
-        directory.appendingPathComponent(Self.payloadFileName(forEditKey: editKey))
+    func payloadURL(for row: PendingEdit) -> URL? {
+        guard Self.isValidPayloadFileName(row.payloadFile) else { return nil }
+        return directory.appendingPathComponent(row.payloadFile)
     }
 
     /// The bytes a normal save would write for `state` + `historyObject` (see `SidecarStore.encodedData`).
@@ -45,28 +112,35 @@ struct PendingEditStore: Sendable {
 
     /// Spools `payload` for `editKey`. The FIRST enqueue records `baseSidecarFingerprint` (what the sidecar on disk was when the
     /// offline editing began; `nil` = unknown); a later enqueue replaces the payload and keeps the original base and status, so
-    /// continued editing never re-bases onto a sidecar it did not load. The payload file is written (atomically) before the row.
+    /// continued editing never re-bases onto a sidecar it did not load. The new payload file is written (atomically) before the
+    /// row points at it, and the file it replaces is deleted last.
     @discardableResult
     func enqueue(
         editKey: String, photoId: Int64?, payload: Data, baseSidecarFingerprint: String?, now: Date = Date()
     ) async throws -> PendingEdit {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let fileName = Self.payloadFileName(forEditKey: editKey)
-        try payload.write(to: directory.appendingPathComponent(fileName), options: .atomic)
-        var row = PendingEdit(
-            editKey: editKey, photoId: photoId, payloadFile: fileName, baseSidecarFingerprint: baseSidecarFingerprint, updatedAt: now)
-        if let existing = try await database.pendingEdit(forKey: editKey) {
-            row.baseSidecarFingerprint = existing.baseSidecarFingerprint
-            row.status = existing.status
-            row.statusDetail = existing.statusDetail
-            row.photoId = photoId ?? existing.photoId
+        try await mutex.withLock {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let fileName = Self.payloadFileName(forEditKey: editKey, payload: payload)
+            try payload.write(to: directory.appendingPathComponent(fileName), options: .atomic)
+            var row = PendingEdit(
+                editKey: editKey, photoId: photoId, payloadFile: fileName, baseSidecarFingerprint: baseSidecarFingerprint, updatedAt: now)
+            let existing = try await database.pendingEdit(forKey: editKey)
+            if let existing {
+                row.baseSidecarFingerprint = existing.baseSidecarFingerprint
+                row.status = existing.status
+                row.statusDetail = existing.statusDetail
+                row.photoId = photoId ?? existing.photoId
+            }
+            try await database.savePendingEdit(row)
+            if let existing, existing.payloadFile != fileName, let old = payloadURL(for: existing) {
+                try? FileManager.default.removeItem(at: old)
+            }
+            return row
         }
-        try await database.savePendingEdit(row)
-        return row
     }
 
-    func payloadData(forEditKey editKey: String) -> Data? {
-        try? Data(contentsOf: payloadURL(forEditKey: editKey))
+    func payloadData(for row: PendingEdit) -> Data? {
+        payloadURL(for: row).flatMap { try? Data(contentsOf: $0) }
     }
 
     func pendingEdit(forEditKey editKey: String) async throws -> PendingEdit? {
@@ -77,9 +151,56 @@ struct PendingEditStore: Sendable {
         try await database.allPendingEdits()
     }
 
-    /// Removes the row and its payload file.
+    enum Completion: Equatable, Sendable {
+        /// The row (and its file) was the one this pass handled and is gone.
+        case removed
+        /// A newer edit replaced the row while this pass ran; it was left in place.
+        case superseded
+    }
+
+    /// Called after `row`'s payload (`flushedBytes`) was written to the sidecar. If the row still names that same payload it is
+    /// removed with its file. If a newer edit replaced it meanwhile, the newer row stays, its base becomes what is now on disk
+    /// (what this pass wrote) and its status goes back to `queued`, so the next pass flushes it without a false conflict.
+    func completeFlush(of row: PendingEdit, flushedBytes: Data) async throws -> Completion {
+        try await mutex.withLock {
+            let newBase = PendingEditFingerprint.of(flushedBytes)
+            let removed: Completion = try await database.dbQueue.write { db in
+                guard let current = try PendingEdit.fetchOne(db, key: row.editKey) else { return .removed }
+                if current.payloadFile == row.payloadFile {
+                    _ = try PendingEdit.deleteOne(db, key: row.editKey)
+                    return .removed
+                }
+                try db.execute(
+                    sql: "UPDATE pending_edit SET baseSidecarFingerprint = ?, status = ?, statusDetail = NULL WHERE editKey = ?",
+                    arguments: [newBase, PendingEditStatus.queued, row.editKey])
+                return .superseded
+            }
+            if removed == .removed, let url = payloadURL(for: row) { try? FileManager.default.removeItem(at: url) }
+            return removed
+        }
+    }
+
+    /// Discards `row` (the user chose to keep the disk file) only if it is still the payload the caller saw; a newer edit stays.
+    func discard(_ row: PendingEdit) async throws -> Completion {
+        try await mutex.withLock {
+            let removed: Completion = try await database.dbQueue.write { db in
+                guard let current = try PendingEdit.fetchOne(db, key: row.editKey) else { return .removed }
+                guard current.payloadFile == row.payloadFile else { return .superseded }
+                _ = try PendingEdit.deleteOne(db, key: row.editKey)
+                return .removed
+            }
+            if removed == .removed, let url = payloadURL(for: row) { try? FileManager.default.removeItem(at: url) }
+            return removed
+        }
+    }
+
+    /// Removes the row and its payload file unconditionally (for a caller that owns the decision, e.g. "discard everything").
     func remove(editKey: String) async throws {
-        _ = try await database.deletePendingEdit(forKey: editKey)
-        try? FileManager.default.removeItem(at: payloadURL(forEditKey: editKey))
+        try await mutex.withLock {
+            if let row = try await database.pendingEdit(forKey: editKey) {
+                _ = try await database.deletePendingEdit(forKey: editKey)
+                if let url = payloadURL(for: row) { try? FileManager.default.removeItem(at: url) }
+            }
+        }
     }
 }

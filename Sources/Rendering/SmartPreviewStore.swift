@@ -7,7 +7,13 @@ import Foundation
 struct SmartPreviewStore: Sendable {
     static let fileExtension = "heic"
 
+    /// Where a build writes before the finished file is stored; garbage collection never treats it as a shard.
+    static let temporaryFolderName = "tmp"
+    /// A by-eye age after which a leftover temp file is considered dead.
+    static let staleTemporaryAge: TimeInterval = 3600
+
     let directory: URL
+    var temporaryDirectory: URL { directory.appendingPathComponent(Self.temporaryFolderName, isDirectory: true) }
 
     init(directory: URL) { self.directory = directory }
 
@@ -64,7 +70,7 @@ struct SmartPreviewStore: Sendable {
         let fm = FileManager.default
         guard let shards = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return [] }
         var result: [(String, Int64)] = []
-        for shard in shards {
+        for shard in shards where shard.lastPathComponent != Self.temporaryFolderName {
             let files = (try? fm.contentsOfDirectory(at: shard, includingPropertiesForKeys: [.fileSizeKey])) ?? []
             for file in files where file.pathExtension == Self.fileExtension {
                 let key = file.deletingPathExtension().lastPathComponent
@@ -89,8 +95,15 @@ struct SmartPreviewStore: Sendable {
             remove(key: entry.key)
             removed += 1
         }
+        // Temp files of builds in progress live in `tmp/`, which is never treated as a shard: only ones older than an hour
+        // (a build that died) are removed.
+        let stale = Date(timeIntervalSinceNow: -Self.staleTemporaryAge)
+        for file in (try? fm.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
+            if let modified, modified < stale { try? fm.removeItem(at: file) }
+        }
         if let shards = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for shard in shards {
+            for shard in shards where shard.lastPathComponent != Self.temporaryFolderName {
                 let files = (try? fm.contentsOfDirectory(at: shard, includingPropertiesForKeys: nil)) ?? []
                 for file in files {
                     let key = file.deletingPathExtension().lastPathComponent

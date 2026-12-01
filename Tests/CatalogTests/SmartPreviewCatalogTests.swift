@@ -62,8 +62,11 @@ final class SmartPreviewCatalogTests: XCTestCase {
         XCTAssertEqual(EditorSource.resolve(photo: p, preview: nil, previewFileIntact: false, availability: .reachable), .original)
         // Unreachable + valid preview.
         XCTAssertEqual(EditorSource.resolve(photo: p, preview: r, previewFileIntact: true, availability: offline), .smartPreview(r))
-        for reason in [OriginalAvailability.Reason.fileMissing, .timedOut, .notReadable] {
-            XCTAssertEqual(EditorSource.resolve(photo: p, preview: r, previewFileIntact: true, availability: .unreachable(reason)), .smartPreview(r))
+        XCTAssertEqual(EditorSource.resolve(photo: p, preview: r, previewFileIntact: true, availability: .unreachable(.timedOut)), .smartPreview(r))
+        // A missing or unreadable file on a PRESENT drive is not "offline": the preview is not offered.
+        for reason in [OriginalAvailability.Reason.fileMissing, .notReadable] {
+            guard case .unavailable = EditorSource.resolve(photo: p, preview: r, previewFileIntact: true, availability: .unreachable(reason))
+            else { return XCTFail("a preview must not stand in for \(reason)") }
         }
         // Unreachable and no usable preview: unavailable, with a message that names the file.
         for (preview, intact) in [(nil, false), (record(format: 0), true), (r, false)] as [(SmartPreviewRecord?, Bool)] {
@@ -99,6 +102,57 @@ final class SmartPreviewCatalogTests: XCTestCase {
         let probe = FileSystemOriginalAvailabilityProbe(timeout: 5)
         let answer = await probe.availability(ofFileAtPath: "/Volumes/NoSuchVolume-\(UUID().uuidString)/a.jpg")
         XCTAssertEqual(answer, .unreachable(.volumeOffline))
+    }
+
+    func testHungProbesAreBoundedAndEveryCallerStillGetsAnAnswer() async {
+        let started = LockedCounter()
+        let release = DispatchSemaphore(value: 0)
+        let tracker = AvailabilityProbeTracker()
+        let probe = FileSystemOriginalAvailabilityProbe(timeout: 0.2, perVolumeLimit: 3, tracker: tracker, blockingProbe: { _ in
+            started.increment()
+            release.wait()
+            return .reachable
+        })
+        let answers = await withTaskGroup(of: OriginalAvailability.self) { group in
+            for index in 0..<60 { group.addTask { await probe.availability(ofFileAtPath: "/Volumes/DeadDrive/photo-\(index).nef") } }
+            var all: [OriginalAvailability] = []
+            for await answer in group { all.append(answer) }
+            return all
+        }
+        XCTAssertEqual(answers.count, 60)
+        XCTAssertTrue(answers.allSatisfy { $0 == .unreachable(.timedOut) })
+        XCTAssertLessThanOrEqual(started.value, 3, "at most perVolumeLimit blocking probes were ever started for the dead volume")
+        // A different volume is not affected.
+        let other = FileSystemOriginalAvailabilityProbe(timeout: 1, perVolumeLimit: 3, tracker: tracker, blockingProbe: { _ in .reachable })
+        let healthy = await other.availability(ofFileAtPath: "/Volumes/GoodDrive/a.nef")
+        XCTAssertEqual(healthy, .reachable)
+        // Once the stuck calls return their slots free up again.
+        for _ in 0..<3 { release.signal() }
+        var recovered = OriginalAvailability.unreachable(.timedOut)
+        for _ in 0..<40 where recovered != .reachable {
+            recovered = await other.availability(ofFileAtPath: "/Volumes/DeadDrive/again.nef")
+            if recovered != .reachable { try? await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        XCTAssertEqual(recovered, .reachable)
+    }
+
+    func testVolumeKey() {
+        XCTAssertEqual(FileSystemOriginalAvailabilityProbe.volumeKey(forPath: "/Volumes/Card/DCIM/a.nef"), "/Volumes/Card")
+        XCTAssertEqual(FileSystemOriginalAvailabilityProbe.volumeKey(forPath: "/Users/x/a.jpg"), "/")
+    }
+
+    func testStoreTemporaryFolderIsNotAShardAndSurvivesGarbageCollection() throws {
+        let store = tempStore()
+        defer { store.deleteAll() }
+        try FileManager.default.createDirectory(at: store.temporaryDirectory, withIntermediateDirectories: true)
+        let building = store.temporaryDirectory.appendingPathComponent(".building-x.heic")
+        try Data([1]).write(to: building)
+        XCTAssertEqual(store.garbageCollect(referencedKeys: []), 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: building.path), "a build in progress is not collected")
+        XCTAssertTrue(store.storedFiles().isEmpty)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: building.path)
+        store.garbageCollect(referencedKeys: [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: building.path), "a dead build's temp file is removed after an hour")
     }
 
     // MARK: Store

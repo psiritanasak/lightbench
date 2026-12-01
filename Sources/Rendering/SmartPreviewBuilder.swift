@@ -88,8 +88,8 @@ enum SmartPreviewBuilder {
         let extent = image.extent.integral
         guard extent.width >= 1, extent.height >= 1, extent.width < CGFloat(Int32.max) else { throw SmartPreviewBuildError.encodeFailed }
         let fm = FileManager.default
-        try? fm.createDirectory(at: store.directory, withIntermediateDirectories: true)
-        let temp = store.directory.appendingPathComponent(".building-\(UUID().uuidString).heic")
+        try? fm.createDirectory(at: store.temporaryDirectory, withIntermediateDirectories: true)
+        let temp = store.temporaryDirectory.appendingPathComponent(".building-\(UUID().uuidString).heic")
         let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         do {
             try PhotoExporter.context.writeHEIFRepresentation(

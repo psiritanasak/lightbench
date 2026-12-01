@@ -114,22 +114,41 @@ final class OriginalAvailabilityGateTests: XCTestCase {
 
     // MARK: Source pins
 
-    func testEveryEngineChecksAvailabilityBeforeTheIntegrityCheck() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        for name in ["PhotoExporter", "PhotoEnhancer", "PhotoMerger", "PanoramaMerger"] {
-            let text = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/\(name).swift"), encoding: .utf8)
-            let guardIndex = try XCTUnwrap(text.range(of: "OriginalAvailabilityGuard.require")?.lowerBound, name)
-            if let integrity = text.range(of: "SourceIntegrity.verdict")?.lowerBound {
-                XCTAssertLessThan(guardIndex, integrity, "\(name): the availability guard must come first")
-            }
-        }
-        let exporter = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/PhotoExporter.swift"), encoding: .utf8)
-        XCTAssertTrue(exporter.contains("OriginalAvailabilityGuard.requireNow"), "exportOriginal needs its own synchronous gate")
+    /// The text of one function: from its declaration to the next declaration at the same nesting level.
+    private func body(of declaration: String, in text: String, file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        let start = try XCTUnwrap(text.range(of: declaration), "missing \(declaration)", file: file, line: line).lowerBound
+        let rest = text[start...].dropFirst(declaration.count)
+        let ends = ["\n    static func ", "\n    private static func ", "\n    func ", "\n    // MARK", "\n    /// "].compactMap { rest.range(of: $0)?.lowerBound }
+        return String(text[start..<(ends.min() ?? text.endIndex)])
     }
 
-    func testPreviewBuilderNeverWritesOutsideItsStore() throws {
+    func testEachEngineFunctionChecksAvailabilityBeforeItsIntegrityCheck() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        for name in ["SmartPreviewBuilder", "SmartPreviewStore", "PendingEditStore"] {
+        func source(_ name: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent("Sources/Rendering/\(name).swift"), encoding: .utf8)
+        }
+        let cases: [(file: String, declaration: String, call: String)] = [
+            ("PhotoExporter", "static func exportReporting(", "OriginalAvailabilityGuard.require("),
+            ("PhotoExporter", "static func exportOriginal(", "OriginalAvailabilityGuard.requireNow("),
+            ("PhotoEnhancer", "static func enhance(", "OriginalAvailabilityGuard.require("),
+            ("PhotoMerger", "static func mergeHDR(", "OriginalAvailabilityGuard.require("),
+            ("PanoramaMerger", "static func mergePanorama(", "OriginalAvailabilityGuard.require(")
+        ]
+        for item in cases {
+            let function = try body(of: item.declaration, in: try source(item.file))
+            let guardIndex = try XCTUnwrap(function.range(of: item.call)?.lowerBound, "\(item.declaration) lacks \(item.call)")
+            if let integrity = function.range(of: "SourceIntegrity.verdict")?.lowerBound {
+                XCTAssertLessThan(guardIndex, integrity, "\(item.declaration): guard must come before SourceIntegrity")
+            }
+            if let decode = function.range(of: "RawDecoder.decode")?.lowerBound {
+                XCTAssertLessThan(guardIndex, decode, "\(item.declaration): guard must come before any decode")
+            }
+        }
+    }
+
+    func testPreviewAndSpoolEnginesContainNoMoveOrTrashCalls() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for name in ["SmartPreviewBuilder", "SmartPreviewStore", "PendingEditStore", "PendingEditFlusher"] {
             let text = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/\(name).swift"), encoding: .utf8)
             XCTAssertFalse(text.contains(".moveItem("), name)
             XCTAssertFalse(text.contains(".trashItem("), name)

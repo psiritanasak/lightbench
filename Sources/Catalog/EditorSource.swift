@@ -12,13 +12,19 @@ enum EditorSource: Equatable, Sendable {
 
     /// Rules, in order:
     /// 1. original reachable -> `.original` (a preview is never preferred over a reachable original);
-    /// 2. unreachable and a preview row of the CURRENT format whose file is intact -> `.smartPreview`;
-    /// 3. otherwise `.unavailable`, with the reason (no preview / old format / damaged file).
+    /// 2. the drive is offline (`.volumeOffline` / `.timedOut` only) and a preview row of the CURRENT format whose file is intact -> `.smartPreview`;
+    /// 3. otherwise `.unavailable`, with the reason (file missing or unreadable on a present drive / no preview / old format /
+    ///    damaged file).
     static func resolve(
         photo: Photo, preview: SmartPreviewRecord?, previewFileIntact: Bool, availability: OriginalAvailability
     ) -> EditorSource {
         if availability.isReachable { return .original }
         let base = availability.message(forFileNamed: photo.filename)
+        // A Smart Preview stands in only for an absent DRIVE. A file that is missing on a mounted drive, or unreadable, is a
+        // different problem (locate / permissions) and editing a preview would hide it.
+        guard availability.isDriveOffline else {
+            return .unavailable(message: base + " Locate the file or fix its access to edit it.")
+        }
         guard let preview else {
             return .unavailable(message: base + " It has no Smart Preview, so it cannot be edited until it is reconnected.")
         }

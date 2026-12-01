@@ -5,8 +5,8 @@ import Foundation
 /// shows a panel. A folder the catalog already holds open this session (D81: a folder imported by drop or Finder-open has only
 /// the catalog's bookmark) counts as granted through `isCatalogFolderActive`.
 ///
-/// Note: `SidecarFolderAccess.resolvedURL` drops a stale or mismatched bookmark as it resolves (self-healing); that is the one
-/// side effect, and it only forgets a grant that no longer works.
+/// It resolves with `forgetOnFailure: false`: a stale or non-covering bookmark is reported as denied but never deleted, because a
+/// headless pass after a volume mounts must not remove the user's folder permissions.
 @MainActor
 final class SidecarPendingEditAccess: PendingEditFolderAccess {
     private let access: SidecarFolderAccess
@@ -18,7 +18,7 @@ final class SidecarPendingEditAccess: PendingEditFolderAccess {
     }
 
     func beginAccess(toFolder folder: URL) async -> PendingEditFolderGrant {
-        if let resolved = access.resolvedURL(for: folder), resolved.startAccessingSecurityScopedResource() {
+        if let resolved = access.resolvedURL(for: folder, forgetOnFailure: false), resolved.startAccessingSecurityScopedResource() {
             return PendingEditFolderGrant(isGranted: true, end: { resolved.stopAccessingSecurityScopedResource() })
         }
         if isCatalogFolderActive(folder) { return PendingEditFolderGrant(isGranted: true, end: {}) }

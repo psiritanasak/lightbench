@@ -80,12 +80,19 @@ final class SidecarFolderAccess: SidecarFolderAccessing {
     /// `resolveOrRequest` funnel through, heals it for old data too —
     /// automatically, the next time anything asks for that folder.
     func resolvedURL(for folder: URL) -> URL? {
+        resolvedURL(for: folder, forgetOnFailure: true)
+    }
+
+    /// `resolvedURL(for:)` with the self-healing made optional. A headless caller (the offline-edit reconcile after a volume
+    /// mounts) passes `false`: a stale or non-covering bookmark is reported as `nil` but LEFT in place, so a background pass never
+    /// deletes the user's folder permissions.
+    func resolvedURL(for folder: URL, forgetOnFailure: Bool) -> URL? {
         guard let data = folderBookmarks[folder.path] else { return nil }
         var isStale = false
         guard let resolved = try? URL(
             resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale
         ), !isStale, resolved.coversAccess(to: folder) else {
-            folderBookmarks.removeValue(forKey: folder.path)
+            if forgetOnFailure { folderBookmarks.removeValue(forKey: folder.path) }
             return nil
         }
         return resolved

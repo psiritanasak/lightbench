@@ -22,7 +22,9 @@ Catalog (`Sources/Catalog`)
 - `SmartPreviewRecord`: the row, `cacheKey` (SHA-256 of path | size | mtime ms | formatVersion | decoderVersion; never of file
   bytes), `ownerID(of:)` (a virtual copy resolves to its master), `SmartPreviewQuality`. `CatalogDatabase+SmartPreviews`: CRUD.
 - `OriginalAvailability` + `OriginalAvailabilityProbe` (injected) + `FileSystemOriginalAvailabilityProbe` (background queue,
-  2 s timeout by eye, so a dead mount costs one stuck background thread, never the caller) + `OriginalOfflineError`.
+  dedicated threads, a `Task.sleep` timeout of 2 s by eye, at most 4 blocking probes per volume root: a hung mount pins up to 4
+  threads until the OS call returns, and further calls for that volume answer `.timedOut` at once, so the caller never waits) +
+  `OriginalOfflineError`.
 - `EditorSource.resolve(photo:preview:previewFileIntact:availability:)` -> `.original` / `.smartPreview` / `.unavailable(message)`.
 - `PendingEdit`, `PendingEditStatus` (queued, needsReconnect, conflict, failed), `PendingEditFingerprint`
   (whole-sidecar SHA-256; "none" = no sidecar), `CatalogDatabase+PendingEdits`.
@@ -118,5 +120,9 @@ master, 8-bit HEIC.
   Whites / Exposure-down edits look different offline than on the original. 10-bit was not tried.
 - A photo whose catalog path is renamed or relocated gets a new cache key and edit key: its preview must be rebuilt and a spool
   row for the old key would be orphaned.
-- Dead-mount probing leaks one blocked background thread per probe that never returns.
-- `SidecarFolderAccess.resolvedURL` forgets a stale bookmark as a side effect of the non-prompting resolve.
+- Dead-mount probing: up to 4 dedicated threads per dead volume stay blocked while the OS call hangs (bounded, not zero).
+- `SidecarPendingEditAccess` resolves with `forgetOnFailure: false`; the interactive `resolvedURL(for:)` still self-heals.
+- Spool payload files are named by content (`<sha(editKey)>-<sha(payload)>.json`) and a pass removes only the payload it read
+  (`PendingEditStore.completeFlush`); a newer edit arriving mid-flush stays queued with its base moved to what was just written.
+  `resolve(... shownPayloadFile:)` takes the `PendingEdit.payloadFile` the user was shown; a newer payload gives `.superseded`.
+- `EditorSource` offers a preview only for `.volumeOffline` / `.timedOut`.

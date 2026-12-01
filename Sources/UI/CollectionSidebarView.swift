@@ -351,16 +351,17 @@ struct CollectionSidebarView: View {
         .contextMenu { contextMenu(for: row) }
     }
 
-    /// A click takes keyboard focus (a bare `.focusable()` view does not on macOS), so Up / Down reach the sidebar, not the grid.
     /// A smart collection's hover text; a person criterion is resolved against the live people list ("Person (removed)" once
-    /// the person is gone), but only after the catalog has loaded (before that the list is empty, not "everyone removed").
+    /// the person is gone), but only after the catalog has loaded and its face read succeeded (an empty list from a failed read
+    /// is not "everyone removed").
     private func tooltip(for row: SidebarRow) -> String {
         if case .smart(let smart)? = row.source, smart.criteria.personID != nil {
-            return smart.criteria.summary(people: catalog.isLoaded ? catalog.people : nil)
+            return smart.criteria.summary(people: catalog.isLoaded && !catalog.peopleLoadFailed ? catalog.people : nil)
         }
         return row.tooltip ?? ""
     }
 
+    /// A click takes keyboard focus (a bare `.focusable()` view does not on macOS), so Up / Down reach the sidebar, not the grid.
     private func select(_ row: SidebarRow) {
         isFocused = true
         if let filter = row.filter { catalog.selectedFilter = filter }

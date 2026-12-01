@@ -109,4 +109,36 @@ final class SmartCollectionPersonCriterionTests: XCTestCase {
         let people = try await db.peopleSummaries()
         XCTAssertEqual(dangling?.summary(people: people), "Person (removed)")
     }
+
+    /// The merge rewrites only personID/personName in the raw JSON: unknown keys survive, unreadable rows are byte-identical and never
+    /// fail the merge.
+    func testMergeKeepsUnknownKeysAndLeavesUnreadableRowsAlone() async throws {
+        let db = try CatalogDatabase(inMemory: true)
+        let ann = try await db.createPerson(name: "Ann"), bob = try await db.createPerson()
+        let annID = try XCTUnwrap(ann.id), bobID = try XCTUnwrap(bob.id)
+        let rows: [(String, String)] = [
+            ("known", #"{"extra":{"a":1},"minimumRating":2,"personID":\#(annID),"personName":"Ann"}"#),
+            ("unrecognised", #"{"flag":"someFutureFlag","personID":\#(annID)}"#),
+            ("corrupt", "not json at all"),
+            ("other", #"{"personID":999,"personName":"Zed"}"#)
+        ]
+        try await db.dbQueue.write { conn in
+            for (name, json) in rows {
+                try conn.execute(sql: "INSERT INTO smart_collection (name, criteria, createdAt) VALUES (?, ?, ?)", arguments: [name, json, Date()])
+            }
+        }
+        let moved = try await db.mergePeople(source: annID, into: bobID)
+        XCTAssertEqual(moved, 0)
+        let stored = try await db.dbQueue.read { conn in
+            Dictionary(uniqueKeysWithValues: try Row.fetchAll(conn, sql: "SELECT name, criteria FROM smart_collection").map { ($0["name"] as String, $0["criteria"] as String) })
+        }
+        let known = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(stored["known"]).utf8)) as? [String: Any])
+        XCTAssertEqual(known["personID"] as? Int64, bobID)
+        XCTAssertEqual(known["personName"] as? String, "Ann", "the unnamed survivor took Ann's name in the merge")
+        XCTAssertEqual((known["extra"] as? [String: Int])?["a"], 1, "an unknown key survives")
+        XCTAssertEqual(known["minimumRating"] as? Int, 2)
+        XCTAssertEqual(stored["unrecognised"], rows[1].1, "byte-identical")
+        XCTAssertEqual(stored["corrupt"], rows[2].1, "byte-identical, and the merge did not fail")
+        XCTAssertEqual(stored["other"], rows[3].1)
+    }
 }

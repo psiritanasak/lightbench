@@ -106,11 +106,17 @@ enum SidecarStore {
     /// collapse into the same `.missing` result (see `ReadResult`'s own
     /// doc comment for the data-loss hazard this specifically closes).
     static func read(forPhotoAt url: URL, versionKey: String? = nil) -> ReadResult {
-        guard let sidecar = versionedSidecarURL(for: url, versionKey: versionKey) else { return .undecodable } // never read, never overwritten
-        guard FileManager.default.fileExists(atPath: sidecar.path) else { return .missing }
-        guard let data = try? Data(contentsOf: sidecar) else { return .undecodable }
-        guard let state = try? JSONDecoder().decode(EditState.self, from: data) else { return .undecodable }
-        return .decoded(state)
+        readWithData(forPhotoAt: url, versionKey: versionKey).result
+    }
+
+    /// `read`, plus the raw bytes the result was decoded from (nil unless `.decoded`), so a caller can keep the file EXACTLY as it was
+    /// (Undo Paste writes those bytes back: no `_history`, unknown key or legacy key is lost to a re-encode).
+    static func readWithData(forPhotoAt url: URL, versionKey: String? = nil) -> (result: ReadResult, data: Data?) {
+        guard let sidecar = versionedSidecarURL(for: url, versionKey: versionKey) else { return (.undecodable, nil) } // never read, never overwritten
+        guard FileManager.default.fileExists(atPath: sidecar.path) else { return (.missing, nil) }
+        guard let data = try? Data(contentsOf: sidecar) else { return (.undecodable, nil) }
+        guard let state = try? JSONDecoder().decode(EditState.self, from: data) else { return (.undecodable, nil) }
+        return (.decoded(state), data)
     }
 
     /// The persisted edit history inside `url`'s sidecar (under `HistoryArchive.sidecarKey`), or nil when there is none, it is

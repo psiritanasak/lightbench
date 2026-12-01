@@ -262,7 +262,6 @@ final class PasteSettingsModel: ObservableObject {
     ) {
         pendingTargets = nil
         guard let copied else { return }
-        undoSnapshot = nil // a new paste always replaces the old one (one level)
         var undoEntries: [PasteUndoSnapshot.Entry] = []
         let plan = PasteSettingsPlan.make(targets: photos, openPhotoPath: openPhotoPath)
 
@@ -328,7 +327,7 @@ final class PasteSettingsModel: ObservableObject {
                     continue
                 }
                 let photoURL = URL(fileURLWithPath: photo.path)
-                let existing = SidecarStore.read(forPhotoAt: photoURL, versionKey: photo.versionKey)
+                let (existing, existingData) = SidecarStore.readWithData(forPhotoAt: photoURL, versionKey: photo.versionKey) // ONE read: snapshot and decision see the same bytes
                 switch PasteSettingsPlan.decide(source: copied.state, existing: existing, groups: syncGroups) {
                 case .unchanged:
                     unchanged += 1
@@ -340,7 +339,7 @@ final class PasteSettingsModel: ObservableObject {
                         onSidecarWritten(photoURL)
                         written += 1
                         undoEntries.append(PasteUndoSnapshot.Entry(
-                            editKey: photo.editKey, path: photo.path, versionKey: photo.versionKey, prior: existing, written: merged))
+                            editKey: photo.editKey, path: photo.path, versionKey: photo.versionKey, prior: existing, priorData: existingData, written: merged))
                     } catch {
                         failed += 1
                     }
@@ -363,6 +362,7 @@ final class PasteSettingsModel: ObservableObject {
             }
         }
 
+        // A paste that wrote at least one batch target replaces the old snapshot (one level); one that wrote none leaves a valid undo alone.
         if !undoEntries.isEmpty { undoSnapshot = PasteUndoSnapshot(entries: undoEntries, date: Date()) }
         feedback = Self.feedback(written: written, unchanged: unchanged, skipped: skipped, failed: failed)
     }
@@ -384,11 +384,11 @@ final class PasteSettingsModel: ObservableObject {
             guard let url = access.resolvedURL(for: URL(fileURLWithPath: folder)), url.startAccessingSecurityScopedResource() else { return nil }
             return { url.stopAccessingSecurityScopedResource() }
         }, onSidecarWritten: onSidecarWritten)
-        feedback = Self.undoFeedback(restored: outcome.restored, keptPasted: outcome.keptPasted, changedSince: outcome.changedSince, notDone: outcome.notDone)
+        feedback = Self.undoFeedback(restored: outcome.restored, changedSince: outcome.changedSince, notDone: outcome.notDone)
     }
 
     struct UndoOutcome: Equatable {
-        var restored = 0, keptPasted = 0, changedSince = 0, notDone = 0
+        var restored = 0, changedSince = 0, notDone = 0
     }
 
     /// The disk half of Undo Paste. `openFolder` returns a release closure when the folder is accessible (nil = no access: every photo in it is
@@ -415,11 +415,14 @@ final class PasteSettingsModel: ObservableObject {
                 switch PasteUndoPlan.decide(entry, currentRead: current) {
                 case .restore(let prior):
                     do {
-                        try SidecarStore.write(prior, forPhotoAt: url, versionKey: entry.versionKey)
+                        if case .decoded = entry.prior, let data = entry.priorData, let file = SidecarStore.versionedSidecarURL(for: url, versionKey: entry.versionKey) {
+                            try data.write(to: file, options: .atomic) // the file exactly as it was
+                        } else {
+                            try SidecarStore.write(prior, forPhotoAt: url, versionKey: entry.versionKey)
+                        }
                         onSidecarWritten(url)
                         out.restored += 1
                     } catch { out.notDone += 1 }
-                case .removeNothing: out.keptPasted += 1
                 case .skipChangedSince: out.changedSince += 1
                 case .skipUnreadable: out.notDone += 1
                 }
@@ -431,12 +434,11 @@ final class PasteSettingsModel: ObservableObject {
     nonisolated static let undoFeedbackTitle = "Undo Paste"
 
     /// Anything the user asked to undo that was not undone is an alert (`.incomplete`), never a toast.
-    nonisolated static func undoFeedback(restored: Int, keptPasted: Int, changedSince: Int, notDone: Int) -> Feedback {
-        let notRestored = keptPasted + changedSince + notDone
+    nonisolated static func undoFeedback(restored: Int, changedSince: Int, notDone: Int) -> Feedback {
+        let notRestored = changedSince + notDone
         var parts: [String] = []
         if restored > 0 { parts.append("Restored \(restored) photo\(restored == 1 ? "" : "s")") }
         if changedSince > 0 { parts.append("\(changedSince) left alone because edited since (or open in the Editor)") }
-        if keptPasted > 0 { parts.append("\(keptPasted) had no edit file before and keep the pasted look") }
         if notDone > 0 { parts.append("\(notDone) could not be restored (folder access or unreadable file)") }
         return Feedback(
             kind: FeedbackClassifier.batch(written: restored, notWritten: notRestored),

@@ -264,6 +264,8 @@ struct PhotoAppApp: App {
                 .disabled(
                     cull.isActive || !pasteModel.canUndoPaste || document.isLoadInFlight || renameModel.isWorking || renameModel.isPresentingSheet
                         || catalog.mergeBusy || catalog.fileToolBusy || pasteModel.pendingTargets != nil
+                        || actionContext.sheetUp || catalog.peopleSheetPresented || catalog.autoStackSheetPresented
+                        || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented
                 )
                 // Editor-only: acts on the OPEN photo (reads its Lightroom / Camera Raw .xmp). No shortcut. Only REQUESTS; the modifier confirms.
                 Button("Import Lightroom Settings…") { lightroomImport.request(for: document) }

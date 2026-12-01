@@ -324,8 +324,11 @@ enum PhotoExporter {
         keywords: [String] = [],
         info: PhotoInfo = PhotoInfo(),
         logoStore: WatermarkLogoStore = .shared,
-        firstCandidate: URL? = nil
+        firstCandidate: URL? = nil,
+        availabilityProbe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
     ) async throws -> ExportOutcome {
+        // Smart Previews: an offline original is refused before anything else (never exported from its preview).
+        try await OriginalAvailabilityGuard.require(path: photo.path, probe: availabilityProbe)
         if settings.kind == .original {
             let result = try exportOriginal(photo, to: destinationFolder, settings: settings, sequenceIndex: sequenceIndex, firstCandidate: firstCandidate)
             return ExportOutcome(url: result.url, overLimit: false)
@@ -446,6 +449,16 @@ enum PhotoExporter {
         return photos.filter { seen.insert(URL(fileURLWithPath: $0.path).standardizedFileURL.path).inserted }
     }
 
+    /// `exportOriginal` behind the same bounded, retrying availability gate as the rendered export: an offline original is
+    /// refused (`OriginalOfflineError`) before anything is copied.
+    static func exportOriginalGuarded(
+        _ photo: Photo, to destinationFolder: URL, settings: ExportSettings, sequenceIndex: Int, firstCandidate: URL? = nil,
+        availabilityProbe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
+    ) async throws -> OriginalExportResult {
+        try await OriginalAvailabilityGuard.require(path: photo.path, probe: availabilityProbe)
+        return try exportOriginal(photo, to: destinationFolder, settings: settings, sequenceIndex: sequenceIndex, firstCandidate: firstCandidate)
+    }
+
     /// Copies `photo`'s ORIGINAL file into `destinationFolder`, byte for byte, named by `settings.namingTemplate` with the
     /// SOURCE's own extension. Nothing is rendered, converted, stripped or embedded, so the file keeps its GPS and every
     /// other tag (the sheet says so). Only the photo file is copied, never its edit file or XMP sidecar. A truncated
@@ -453,6 +466,10 @@ enum PhotoExporter {
     /// destination, verify size and SHA-256, then commit exclusively under a free name. The source is only ever read.
     /// On APFS `copyItem` clones the file, so the hash check verifies little there (it matters on other file systems and
     /// for an injected `copy`); `copy` is injectable so a corrupt copy is tested.
+    ///
+    /// SYNCHRONOUS and does no availability check of its own (a synchronous probe has no timeout and can hang on a dead mount):
+    /// callers go through `exportOriginalGuarded`, or have already passed `OriginalAvailabilityGuard.require` (as
+    /// `exportReporting` does).
     static func exportOriginal(
         _ photo: Photo, to destinationFolder: URL, settings: ExportSettings, sequenceIndex: Int, firstCandidate: URL? = nil,
         copy: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }

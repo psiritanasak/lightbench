@@ -17,9 +17,14 @@ enum PanoramaMerger {
     static let filenameSuffix = "-Pano"
     static let proxyLongEdge: CGFloat = 1600
 
-    static func mergePanorama(sourceURLs: [URL], cropToFill: Bool = true, orientations: [PhotoOrientation]? = nil, into folder: URL) async throws -> MergeOutcome {
+    static func mergePanorama(
+        sourceURLs: [URL], cropToFill: Bool = true, orientations: [PhotoOrientation]? = nil, into folder: URL,
+        availabilityProbe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
+    ) async throws -> MergeOutcome {
         guard sourceURLs.count >= 2 else { throw PhotoMergeError.panorama(.tooFewFrames) }
         guard sourceURLs.count <= PanoramaPlan.maxFrames else { throw PhotoMergeError.panorama(.tooManyFrames(limit: PanoramaPlan.maxFrames)) }
+        // Smart Previews: every source must be reachable; a merge never uses a preview.
+        for url in sourceURLs { try await OriginalAvailabilityGuard.require(path: url.path, probe: availabilityProbe) }
         for url in sourceURLs where SourceIntegrity.verdict(forFileAt: url) == .truncated {
             throw PhotoMergeError.incompleteSource(url.lastPathComponent)
         }

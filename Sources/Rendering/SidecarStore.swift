@@ -135,14 +135,22 @@ enum SidecarStore {
     /// `"_history"` key of the same JSON object. `EditState`'s tolerant decode ignores unknown keys, so every other reader
     /// (thumbnails, Export, Paste, Enhance, older builds) still reads the state unchanged.
     static func write(_ state: EditState, historyObject: [String: Any], forPhotoAt url: URL, versionKey: String? = nil) throws {
+        let data = try encodedData(state, historyObject: historyObject)
+        guard let file = versionedSidecarURL(for: url, versionKey: versionKey) else { throw CocoaError(.fileWriteInvalidFileName) }
+        try data.write(to: file, options: .atomic)
+    }
+
+    /// The exact bytes `write(_:historyObject:forPhotoAt:)` puts in the file: the state object plus the history under the reserved
+    /// key, sorted keys. A pure lift of that function's encoding so the Smart Preview spool (`PendingEditStore`) stores
+    /// byte-identical JSON to what a normal save would have written.
+    static func encodedData(_ state: EditState, historyObject: [String: Any]?) throws -> Data {
         let stateData = try JSONEncoder().encode(state)
+        guard let historyObject else { return stateData }
         guard var object = try JSONSerialization.jsonObject(with: stateData) as? [String: Any] else {
             throw CocoaError(.coderInvalidValue)
         }
         object[HistoryArchive.sidecarKey] = historyObject
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        guard let file = versionedSidecarURL(for: url, versionKey: versionKey) else { throw CocoaError(.fileWriteInvalidFileName) }
-        try data.write(to: file, options: .atomic)
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
     /// Encodes and atomically writes `state` as `url`'s sidecar. Byte-

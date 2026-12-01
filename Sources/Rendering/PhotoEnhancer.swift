@@ -100,7 +100,12 @@ enum PhotoEnhancer {
     /// the lazy `CIRAWFilter` graph, exactly the situation `RenderGate`
     /// exists to serialize app-wide against a real deadlock risk (see
     /// `SuperResolutionUpscaler`'s own doc comment on this precondition).
-    static func enhance(sourceURL: URL, editState: EditState, into folder: URL) async throws -> EnhanceOutcome {
+    static func enhance(
+        sourceURL: URL, editState: EditState, into folder: URL,
+        availabilityProbe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
+    ) async throws -> EnhanceOutcome {
+        // Smart Previews: an offline original is refused (Enhance never works from a preview).
+        try await OriginalAvailabilityGuard.require(path: sourceURL.path, probe: availabilityProbe)
         // D37: refuse a truncated source rather than baking a partial image into a new file.
         if SourceIntegrity.verdict(forFileAt: sourceURL) == .truncated {
             throw PhotoEnhanceError.incompleteSource(sourceURL.path)

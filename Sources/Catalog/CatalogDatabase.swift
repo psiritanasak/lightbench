@@ -130,6 +130,7 @@ final class CatalogDatabase: Sendable {
         Migration018DeletedPhoto.register(in: &migrator)
         Migration019FaceSmall.register(in: &migrator)
         Migration020PhotoMetadataOrientation.register(in: &migrator)
+        Migration021SmartPreviews.register(in: &migrator)
         return migrator
     }
 

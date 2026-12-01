@@ -192,6 +192,16 @@ final class DustDetectorTests: XCTestCase {
         XCTAssertTrue(DustDetector.select(found, sensitivity: 1, limit: 0).isEmpty)
     }
 
+    func testNeighbourSuppressionUsesTheSameUnitsHorizontallyAndVertically() {
+        // 3:2 frame: pairs 28 px apart, one horizontal and one vertical, must both survive.
+        let ww = 768, hh = 512
+        let sky3: (Int, Int) -> Float = { x, y in 0.55 + 0.15 * Float(y) / Float(hh) + 0.05 * Float(x) / Float(ww) }
+        var f: (Int, Int) -> Float = sky3
+        for p in [(200.0, 150.0), (228.0, 150.0), (500.0, 250.0), (500.0, 278.0)] { f = disc(f, cx: p.0, cy: p.1, r: 4, depth: 0.15) }
+        let found = DustDetector.detect(in: make(width: ww, height: hh, f), params: .init())
+        XCTAssertEqual(found.count, 4, "a horizontal and a vertical pair 28 px apart are all kept")
+    }
+
     func testSelectDropsCandidatesNearExistingSpotsAndEdges() {
         let c = DustDetector.Candidate(x: 0.5, y: 0.5, radius: 0.01, contrast: 0.1, roundness: 1, score: 10, requiredSensitivity: 0)
         XCTAssertEqual(DustDetector.select([c], sensitivity: 0.5).count, 1)

@@ -1777,7 +1777,7 @@ final class ImageDocumentModel: ObservableObject {
     @discardableResult
     func acceptDetectedDust() -> Int {
         guard !isLoadInFlight else { return 0 }
-        finalizePendingCommit()   // a flushed burst can itself make the detection stale (and clear it)
+        finalizePendingCommit()   // only commits a pending burst to history; it never writes `editState`, so the detection survives it
         guard dustDetectionActive, let bitmap = dustBitmap, !detectedDust.isEmpty else { return 0 }
         guard editState.isGeometryAtIdentity else {
             retouchMessage = "Reset crop, straighten, rotation, perspective, scale and flip to add spots."
@@ -1789,7 +1789,8 @@ final class ImageDocumentModel: ObservableObject {
             retouchMessage = "A photo can have at most \(EditState.maxRetouchSpots) spots."
             return 0
         }
-        let batch = RetouchSourceSearch.bestSources(in: bitmap, for: detectedDust, existing: editState.retouchSpots, cap: room)
+        let batch = RetouchSourceSearch.bestSources(in: bitmap, for: detectedDust, existing: editState.retouchSpots, cap: room,
+                                                    allCandidates: dustCandidates)
         guard !batch.spots.isEmpty else {
             retouchMessage = "No source could be found for the detected marks, so no spots were added."
             clearDetectedDust()

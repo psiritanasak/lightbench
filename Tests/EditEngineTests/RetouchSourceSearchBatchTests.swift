@@ -67,6 +67,20 @@ final class RetouchSourceSearchBatchTests: XCTestCase {
         XCTAssertEqual(bad.droppedNoSource, 1)
     }
 
+    func testHiddenWeakerCandidatesAreNeverPickedAsSources() throws {
+        let bitmap = flat()
+        let a = candidate(0.5, 0.5)
+        let plain = try XCTUnwrap(RetouchSourceSearch.bestSources(in: bitmap, for: [a], existing: [], cap: 5).spots.first)
+        let side = Double(min(bitmap.width, bitmap.height))
+        let hiddenAtSource = candidate(a.x + plain.sourceDX * side / Double(bitmap.width), a.y + plain.sourceDY * side / Double(bitmap.height))
+        let r = RetouchSourceSearch.bestSources(in: bitmap, for: [a], existing: [], cap: 5, allCandidates: [a, hiddenAtSource])
+        let spot = try XCTUnwrap(r.spots.first)
+        XCTAssertNotEqual([spot.sourceDX, spot.sourceDY], [plain.sourceDX, plain.sourceDY], "the hidden dust blocked that source")
+        let sx = spot.x + spot.sourceDX * side / Double(bitmap.width), sy = spot.y + spot.sourceDY * side / Double(bitmap.height)
+        let dx = (sx - hiddenAtSource.x) * Double(bitmap.width) / side, dy = (sy - hiddenAtSource.y) * Double(bitmap.height) / side
+        XCTAssertGreaterThan((dx * dx + dy * dy).squareRoot(), hiddenAtSource.radius)
+    }
+
     func testDeterministic() {
         let list = (0..<4).map { candidate(0.25 + 0.15 * Double($0), 0.4) }
         XCTAssertEqual(RetouchSourceSearch.bestSources(in: flat(), for: list, existing: [], cap: 9).spots.map { [$0.sourceDX, $0.sourceDY] },

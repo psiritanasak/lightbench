@@ -68,9 +68,14 @@ enum DustDetector {
     static let edgeClearance = 2.0
 
     /// Peak z needed at sensitivity `s`: 7.5 at 0 down to `looseZ` at 1.
-    private static func requiredPeakZ(_ s: Double) -> Double { 7.5 - 4.0 * s }
+    private static let peakZAtZero = 7.5, peakZSlope = 4.0
+    private static let contrastAtZero = 0.045, contrastSlope = 0.03
+    private static func requiredPeakZ(_ s: Double) -> Double { peakZAtZero - peakZSlope * s }
     /// Mean darkening needed at sensitivity `s`: 0.045 at 0 down to 0.015 at 1.
-    private static func requiredContrast(_ s: Double) -> Double { 0.045 - 0.03 * s }
+    private static func requiredContrast(_ s: Double) -> Double { contrastAtZero - contrastSlope * s }
+    /// The inverses: the lowest sensitivity at which a measured peak z / mean darkening passes (may be < 0 or > 1).
+    private static func sensitivity(forPeakZ z: Double) -> Double { (peakZAtZero - z) / peakZSlope }
+    private static func sensitivity(forContrast c: Double) -> Double { (contrastAtZero - c) / contrastSlope }
 
     // MARK: Detection
 
@@ -128,7 +133,7 @@ enum DustDetector {
                 found.append(c)
             }
         }
-        return suppressed(found)
+        return suppressed(found, aspect: Double(w) / Double(h))
     }
 
     /// Convenience: detect, then filter at `params.sensitivity`.
@@ -184,11 +189,12 @@ enum DustDetector {
         return (dx * dx + dy * dy).squareRoot() < existingClearance * (c.radius + o.radius)
     }
 
-    private static func suppressed(_ list: [Candidate]) -> [Candidate] {
+    private static func suppressed(_ list: [Candidate], aspect: Double) -> [Candidate] {
+        let k = scales(aspect)
         var kept = [Candidate]()
         for c in list.sorted(by: better) {
             if kept.contains(where: {
-                let dx = c.x - $0.x, dy = c.y - $0.y
+                let dx = (c.x - $0.x) * k.x, dy = (c.y - $0.y) * k.y
                 return (dx * dx + dy * dy).squareRoot() < 1.5 * (c.radius + $0.radius)
             }) { continue }
             kept.append(c)
@@ -279,8 +285,8 @@ enum DustDetector {
         guard shift <= maxChromaShift else { return nil }
 
         // The lowest sensitivity at which both strength tests pass.
-        let sZ = (7.5 - Double(peakZ)) / 4.0
-        let sC = (0.045 - contrast) / 0.03
+        let sZ = sensitivity(forPeakZ: Double(peakZ))
+        let sC = sensitivity(forContrast: contrast)
         let required = max(0, sZ, sC)
         guard required <= 1 else { return nil }
 

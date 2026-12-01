@@ -26,7 +26,7 @@ Every number is a convention picked on drawn synthetic fixtures (smooth gradient
 - It misses dust on texture, close to an edge (the ring is not smooth), close to the frame border (no source ring fits), light spots (dark only), large or out-of-focus blobs, and anything under 3 px at the 1024 px detection size.
 - Detection runs on the 1024 px bitmap of the UNEDITED image: RAW decode settings beyond what `currentImage` holds are not considered.
 - Accept runs the batch source search on the main actor (up to 50 candidates, each a 64-position ring search); it was not timed.
-- Up to 50 heal spots slow export (the parent's spike measured about 2.4 to 3.4 s per full-resolution export; not re-measured here).
+- Up to 50 heal spots are costly at full resolution: docs/ROADMAP_HISTORY.md (about line 3008, Spot removal entry) records a render of an 8192x5464 source down to a 1600 px preview with the decode cached, where 50 spots took about 2.4-3.4 s. That is that run, not an export, and it was not re-measured for Detect Dust.
 - "will fit" is the remaining spot room; candidates with no usable source are only discovered on Accept and reported then.
 - Sources are chosen once at Accept; unlike a hand-placed spot, nothing re-searches later.
 - Detection state is per session and per photo; it is not restored after undo/redo (undo of an Accept simply removes the spots).

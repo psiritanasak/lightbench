@@ -17,9 +17,13 @@ extension RetouchSourceSearch {
     /// counted. At most `cap` spots (callers pass `EditState.maxRetouchSpots - existing.count`; a non-positive cap gives none).
     /// Non-finite candidates are dropped as "no source".
     static func bestSources(
-        in bitmap: Bitmap, for candidates: [DustDetector.Candidate], existing: [RetouchSpot], cap: Int
+        in bitmap: Bitmap, for candidates: [DustDetector.Candidate], existing: [RetouchSpot], cap: Int,
+        allCandidates: [DustDetector.Candidate]? = nil
     ) -> BatchResult {
         var obstacles = existing.map { Obstacle(x: $0.x, y: $0.y, radius: $0.radius) }
+        // Weaker dust the sensitivity filter hid is still dust: callers pass the FULL list so it is never picked as a source.
+        let hidden = (allCandidates ?? []).filter { all in !candidates.contains(all) }
+            .map { Obstacle(x: $0.x, y: $0.y, radius: $0.radius) }
         let candidateObstacles = candidates.map { Obstacle(x: $0.x, y: $0.y, radius: $0.radius) }
         let room = max(cap, 0)
         var spots = [RetouchSpot]()
@@ -30,7 +34,7 @@ extension RetouchSourceSearch {
                 overCap = candidates.count - index
                 break
             }
-            var others = obstacles
+            var others = obstacles + hidden
             for (i, o) in candidateObstacles.enumerated() where i != index { others.append(o) }
             guard let found = bestSource(in: bitmap, x: candidate.x, y: candidate.y, radius: candidate.radius, avoiding: others)
             else {

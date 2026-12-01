@@ -9,7 +9,7 @@ Retouch tab > "Detect Dust": proposes small dark round marks (sensor dust on sky
 - `RetouchSourceBitmap.make(from:longSide:)` (default stays 512); detection uses `DustDetector.detectionLongSide` = 1024.
 - `ImageDocumentModel` (Detect Dust section): `detectDust()` (single-flight with Auto Straighten / Upright / Auto Crop, which now also refuse while dust is detecting; refuses while a load is in flight, off-identity geometry, or at the cap; `analysisGeneration` + `isLoadInFlight` staleness like `autoStraighten`; runs on `currentImage` with NO edits), `setDustSensitivity`, `acceptDetectedDust`, `clearDetectedDust`; seams `dustBitmapProvider`, `dustDetector`. The detection is cleared on photo change and, from `editState.didSet`, when `retouchSpots` change (add, delete, undo, redo) or geometry leaves identity.
 - `RetouchOverlayGeometry.candidateRing` + rings in `RetouchSpotsOverlay` (`candidates:`, `Theme.warning`, `allowsHitTesting(false)`, follows zoom/pan through `displayedRect`, clipped to the pane).
-- `AdjustTabView.dustSection`: Detect Dust button ("Detecting\u{2026}" while running), then Sensitivity slider (identity = `DustDetector.defaultSensitivity`), "N candidates (M will fit)", Accept All, Clear Detected, and the caption "Finds small dark round marks on smooth areas such as sky. It will miss dust on texture, near edges, or near the frame border."
+- `AdjustTabView.dustSection`: Detect Dust button ("Detecting…" while running), then Sensitivity slider (identity = `DustDetector.defaultSensitivity`), "N candidates (M will fit)", Accept All, Clear Detected, and the caption "Finds small dark round marks on smooth areas such as sky. It will miss dust on texture, near edges, or near the frame border."
 
 ## By-eye thresholds (NOT measured on photographs)
 
@@ -34,7 +34,7 @@ Every number is a convention picked on drawn synthetic fixtures (smooth gradient
 ## Not checked on screen (manual checklist)
 
 1. Retouch tab at the 300 pt panel minimum and at 380 pt: Detect Dust button, Sensitivity row, count line, the Accept All / Clear Detected pair and the wrapped caption fit without clipping or shifting the panel.
-2. Photo of sky with a few real dust spots: Detect Dust shows amber rings at the right places; the button reads "Detecting\u{2026}" and is disabled meanwhile.
+2. Photo of sky with a few real dust spots: Detect Dust shows amber rings at the right places; the button reads "Detecting…" and is disabled meanwhile.
 3. Sensitivity slider: rings appear/disappear live, never re-run the detector, higher shows more; double-click on the label resets to 40%.
 4. Zoom in/pan with candidates shown: rings follow the picture and clip at the pane edge; Place Spots clicks still add/select spots (rings do not intercept).
 5. Accept All: spots appear as "Spot n - Heal", the History panel shows ONE "Detect Dust" step, one Undo removes all; export looks repaired.

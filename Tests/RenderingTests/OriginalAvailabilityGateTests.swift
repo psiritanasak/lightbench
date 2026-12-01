@@ -1,0 +1,138 @@
+import XCTest
+@testable import PhotoApp
+
+final class OriginalAvailabilityGateTests: XCTestCase {
+    private var dir: URL!
+    private var out: URL!
+    private var source: URL!
+    private let offline = FixedOriginalAvailabilityProbe(answer: .unreachable(.volumeOffline))
+    private let timedOut = FixedOriginalAvailabilityProbe(answer: .unreachable(.timedOut))
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("gate-\(UUID().uuidString)", isDirectory: true)
+        out = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        source = dir.appendingPathComponent("IMG_9.jpg")
+        FileManager.default.createFile(atPath: source.path, contents: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private var photo: Photo { Photo(id: 1, path: source.path, filename: "IMG_9.jpg", fileSize: 4, importedAt: Date()) }
+
+    private func outputIsEmpty() -> Bool {
+        ((try? FileManager.default.contentsOfDirectory(atPath: out.path)) ?? ["?"]).isEmpty
+    }
+
+    private func assertOffline(_ error: Error, file: StaticString = #filePath, line: UInt = #line) {
+        guard let offline = error as? OriginalOfflineError else { return XCTFail("expected OriginalOfflineError, got \(error)", file: file, line: line) }
+        XCTAssertEqual(offline.name, "IMG_9.jpg", file: file, line: line)
+        XCTAssertTrue(offline.localizedDescription.contains("Nothing was written"), file: file, line: line)
+    }
+
+    func testRenderedExportRefusesAnOfflineOriginal() async {
+        do {
+            _ = try await PhotoExporter.exportReporting(
+                photo, editState: EditState(), to: out, settings: ExportSettings(), availabilityProbe: offline)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
+    func testOriginalKindExportRefusesThroughTheSameEntryPoint() async {
+        var settings = ExportSettings()
+        settings.kind = .original
+        do {
+            _ = try await PhotoExporter.exportReporting(photo, editState: EditState(), to: out, settings: settings, availabilityProbe: timedOut)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
+    func testDirectOriginalExportRefusesAnOfflineOriginal() {
+        var settings = ExportSettings()
+        settings.kind = .original
+        XCTAssertThrowsError(try PhotoExporter.exportOriginal(
+            photo, to: out, settings: settings, sequenceIndex: 0, availability: { _ in .unreachable(.volumeOffline) })) { assertOffline($0) }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
+    func testOriginalExportStillWorksWhenReachable() throws {
+        var settings = ExportSettings()
+        settings.kind = .original
+        let result = try PhotoExporter.exportOriginal(photo, to: out, settings: settings, sequenceIndex: 0, availability: { _ in .reachable })
+        XCTAssertEqual(try Data(contentsOf: result.url), try Data(contentsOf: source))
+    }
+
+    func testEnhanceRefusesAnOfflineOriginal() async {
+        do {
+            _ = try await PhotoEnhancer.enhance(sourceURL: source, editState: EditState(), into: out, availabilityProbe: offline)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
+    func testHDRMergeRefusesWhenAnySourceIsOffline() async {
+        let second = dir.appendingPathComponent("IMG_10.jpg")
+        FileManager.default.createFile(atPath: second.path, contents: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+        let probe = FixedOriginalAvailabilityProbe(answer: .reachable, perPath: [second.path: .unreachable(.volumeOffline)])
+        do {
+            _ = try await PhotoMerger.mergeHDR(sourceURLs: [source, second], into: out, availabilityProbe: probe)
+            XCTFail("expected a refusal")
+        } catch let error as OriginalOfflineError {
+            XCTAssertEqual(error.name, "IMG_10.jpg")
+        } catch { XCTFail("unexpected \(error)") }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
+    func testPanoramaRefusesAnOfflineOriginal() async {
+        do {
+            _ = try await PanoramaMerger.mergePanorama(sourceURLs: [source, source], into: out, availabilityProbe: offline)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
+    func testAMissingFileOnAMountedVolumeKeepsItsExistingRefusal() async {
+        let gone = FixedOriginalAvailabilityProbe(answer: .unreachable(.fileMissing))
+        do {
+            _ = try await PhotoEnhancer.enhance(sourceURL: source, editState: EditState(), into: out, availabilityProbe: gone)
+        } catch {
+            XCTAssertFalse(error is OriginalOfflineError, "only an offline drive is the new refusal")
+        }
+    }
+
+    func testOnlyOfflineAnswersAreRefused() {
+        XCTAssertTrue(OriginalAvailabilityGuard.isOffline(.unreachable(.volumeOffline)))
+        XCTAssertTrue(OriginalAvailabilityGuard.isOffline(.unreachable(.timedOut)))
+        XCTAssertFalse(OriginalAvailabilityGuard.isOffline(.reachable))
+        XCTAssertFalse(OriginalAvailabilityGuard.isOffline(.unreachable(.fileMissing)))
+        XCTAssertFalse(OriginalAvailabilityGuard.isOffline(.unreachable(.notReadable)))
+    }
+
+    // MARK: Source pins
+
+    func testEveryEngineChecksAvailabilityBeforeTheIntegrityCheck() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for name in ["PhotoExporter", "PhotoEnhancer", "PhotoMerger", "PanoramaMerger"] {
+            let text = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/\(name).swift"), encoding: .utf8)
+            let guardIndex = try XCTUnwrap(text.range(of: "OriginalAvailabilityGuard.require")?.lowerBound, name)
+            if let integrity = text.range(of: "SourceIntegrity.verdict")?.lowerBound {
+                XCTAssertLessThan(guardIndex, integrity, "\(name): the availability guard must come first")
+            }
+        }
+        let exporter = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/PhotoExporter.swift"), encoding: .utf8)
+        XCTAssertTrue(exporter.contains("OriginalAvailabilityGuard.requireNow"), "exportOriginal needs its own synchronous gate")
+    }
+
+    func testPreviewBuilderNeverWritesOutsideItsStore() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for name in ["SmartPreviewBuilder", "SmartPreviewStore", "PendingEditStore"] {
+            let text = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/\(name).swift"), encoding: .utf8)
+            XCTAssertFalse(text.contains(".moveItem("), name)
+            XCTAssertFalse(text.contains(".trashItem("), name)
+        }
+    }
+}

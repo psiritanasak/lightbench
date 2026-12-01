@@ -324,8 +324,11 @@ enum PhotoExporter {
         keywords: [String] = [],
         info: PhotoInfo = PhotoInfo(),
         logoStore: WatermarkLogoStore = .shared,
-        firstCandidate: URL? = nil
+        firstCandidate: URL? = nil,
+        availabilityProbe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
     ) async throws -> ExportOutcome {
+        // Smart Previews: an offline original is refused before anything else (never exported from its preview).
+        try await OriginalAvailabilityGuard.require(path: photo.path, probe: availabilityProbe)
         if settings.kind == .original {
             let result = try exportOriginal(photo, to: destinationFolder, settings: settings, sequenceIndex: sequenceIndex, firstCandidate: firstCandidate)
             return ExportOutcome(url: result.url, overLimit: false)
@@ -455,8 +458,10 @@ enum PhotoExporter {
     /// for an injected `copy`); `copy` is injectable so a corrupt copy is tested.
     static func exportOriginal(
         _ photo: Photo, to destinationFolder: URL, settings: ExportSettings, sequenceIndex: Int, firstCandidate: URL? = nil,
-        copy: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
+        copy: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) },
+        availability: (String) -> OriginalAvailability = { FileSystemOriginalAvailabilityProbe.probeNow($0) }
     ) throws -> OriginalExportResult {
+        try OriginalAvailabilityGuard.requireNow(path: photo.path, check: availability)
         let sourceURL = URL(fileURLWithPath: photo.path)
         let fileExtension = sourceURL.pathExtension
         let compiled: CompiledNamingTemplate

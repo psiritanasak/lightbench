@@ -98,7 +98,12 @@ enum PhotoMerger {
 
     /// `sourceURLs`: 2...`HDRMergeFilter.maxFrames` photos of identical pixel size AFTER `orientations` (one per source, in the same order: each
     /// photo's turn/flip edit, applied exactly after decoding; nil = as stored). `align: false` skips registration (tripod brackets).
-    static func mergeHDR(sourceURLs: [URL], align: Bool = true, orientations: [PhotoOrientation]? = nil, into folder: URL) async throws -> MergeOutcome {
+    static func mergeHDR(
+        sourceURLs: [URL], align: Bool = true, orientations: [PhotoOrientation]? = nil, into folder: URL,
+        availabilityProbe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
+    ) async throws -> MergeOutcome {
+        // Smart Previews: every source must be reachable; a merge never uses a preview.
+        for url in sourceURLs { try await OriginalAvailabilityGuard.require(path: url.path, probe: availabilityProbe) }
         for url in sourceURLs where SourceIntegrity.verdict(forFileAt: url) == .truncated {
             throw PhotoMergeError.incompleteSource(url.lastPathComponent)
         }

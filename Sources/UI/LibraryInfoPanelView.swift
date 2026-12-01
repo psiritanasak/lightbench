@@ -27,7 +27,7 @@ struct LibraryInfoPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            let selection = content == nil ? catalog.visibleSelectionForInfoPanel : []
+            let selection = catalog.visibleSelectionForInfoPanel
             switch LibraryInfoSelectionSummary.mode(hasFocusedPhoto: content != nil, visibleSelectedCount: selection.count) {
             case .photo:
                 // The grid's cells are built ONCE per body (it filters and sorts); the photo keys act only on a photo the grid shows.
@@ -109,13 +109,22 @@ struct LibraryInfoPanelView: View {
         }
         if let id = focusedPhoto?.id {
             // Title and Caption are edited inline above; the Info sheet (Creator, Copyright) stays on the Info… button.
-            HStack(spacing: Theme.Space.s) {
-                Button("Info…") { catalog.infoSheetPhotoIDs = [id] }
-                Button("Keywords…") { catalog.keywordSheetPhotoIDs = [id] }
-            }
-            .buttonStyle(FlatButtonStyle(fullWidth: true))
-            .lineLimit(1)
+            let target = PhotoActionTarget(count: 1, visibleCount: isShown ? 1 : 0)
+            sheetButtons(ids: [id], target: target)
         }
+    }
+
+    /// Info… and Keywords…, off in exactly the states the menu items are (`PhotoActionMenu.isEnabled`). Unsaved Title / Caption drafts are
+    /// written first (`flushInfoPanelDrafts`), so opening a sheet never drops typed text.
+    private func sheetButtons(ids: [Int64], target: PhotoActionTarget) -> some View {
+        HStack(spacing: Theme.Space.s) {
+            Button("Info…") { catalog.flushInfoPanelDrafts(); catalog.infoSheetPhotoIDs = ids }
+                .disabled(!PhotoActionMenu.isEnabled(.editInfo, target: target, context: actionContext))
+            Button("Keywords…") { catalog.flushInfoPanelDrafts(); catalog.keywordSheetPhotoIDs = ids }
+                .disabled(!PhotoActionMenu.isEnabled(.editKeywords, target: target, context: actionContext))
+        }
+        .buttonStyle(FlatButtonStyle(fullWidth: true))
+        .lineLimit(1)
     }
 
     @ViewBuilder
@@ -127,15 +136,15 @@ struct LibraryInfoPanelView: View {
             summaryRow("Rating:", summary.rating) { String(repeating: "★", count: $0) + String(repeating: "☆", count: 5 - $0) }
             summaryRow("Flag:", summary.flag) { $0.menuTitle }
             summaryRow("Label:", summary.label) { $0.menuTitle }
-            summaryRow("Keywords:", summary.keywords) { $0.isEmpty ? "None" : $0.joined(separator: ", ") }
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                Text("Keywords:").foregroundStyle(Theme.textTertiary)
+                Text(LibraryInfoSelectionSummary.keywordsText(summary.keywords)).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
         }
         // Both sheets edit exactly the visible selected photos listed in the summary.
-        HStack(spacing: Theme.Space.s) {
-            Button("Info…") { catalog.infoSheetPhotoIDs = ids }
-            Button("Keywords…") { catalog.keywordSheetPhotoIDs = ids }
-        }
-        .buttonStyle(FlatButtonStyle(fullWidth: true))
-        .lineLimit(1)
+        sheetButtons(ids: ids, target: PhotoActionTarget(count: ids.count, visibleCount: ids.count))
     }
 
     private func summaryRow<V>(_ title: String, _ value: LibraryInfoSelectionSummary.Agreement<V>, text: (V) -> String) -> some View {
@@ -164,6 +173,9 @@ private struct LibraryInfoTextFields: View {
     @State private var drafts: [InfoText.Field: LibraryInfoPanelEditing.Draft] = [:]
     @FocusState private var focused: InfoText.Field?
 
+    /// The write is possible while the photo's row is still loaded (`CatalogModel.setInfo` resolves its master).
+    private var photoExists: Bool { catalog.photos.contains { $0.editKey == photo.editKey } }
+
     private func stored(_ field: InfoText.Field) -> String { field == .title ? title : caption }
 
     private func binding(_ field: InfoText.Field) -> Binding<String> {
@@ -180,10 +192,16 @@ private struct LibraryInfoTextFields: View {
     private func commit(_ field: InfoText.Field) {
         guard let draft = drafts[field] else { return }
         drafts[field] = nil
-        guard LibraryInfoPanelEditing.draftApplies(draft, toPhotoKey: photo.editKey), enabled,
+        guard LibraryInfoPanelEditing.draftApplies(draft, toPhotoKey: photo.editKey), photoExists,
               let value = draft.valueToWrite(stored: InfoSheetDraft.value(catalog.info(for: photo), field)) else { return }
         let change = LibraryInfoPanelEditing.change(field: field, value: value)
         catalog.setInfo(change.info, fields: change.fields, forPhotos: [photo])
+    }
+
+    /// Commits every edited draft to this view's own photo (`leaveOutcome`).
+    private func flush() {
+        for field in LibraryInfoPanelEditing.fields
+        where LibraryInfoPanelEditing.leaveOutcome(draft: drafts[field], photoExists: photoExists) == .commit { commit(field) }
     }
 
     private func revert(_ field: InfoText.Field) {
@@ -208,7 +226,7 @@ private struct LibraryInfoTextFields: View {
                 .accessibilityLabel("Title")
             TextEditor(text: binding(.caption))
                 .font(.body)
-                .frame(height: 72)
+                .frame(height: Theme.Metrics.infoCaptionHeight)
                 .focused($focused, equals: .caption)
                 .onKeyPress(.escape) { revert(.caption); return .handled }
                 .onKeyPress(keys: [.tab], action: captionTab)
@@ -222,12 +240,15 @@ private struct LibraryInfoTextFields: View {
         .onChange(of: focused) { old, new in
             if let old, old != new { commit(old) }
         }
+        .onChange(of: focused) { _, now in catalog.libraryTextFieldFocused = now != nil }
         .onChange(of: enabled) { _, now in
-            if !now { drafts.removeAll() }   // a sheet or tool took over: discard, never write behind it
+            if !now { flush() }   // a sheet or tool took over: write the typed text to its own photo first, then the fields go off
         }
+        .onAppear { catalog.infoPanelFlushes[photo.editKey] = flush }
         .onDisappear {
-            for field in LibraryInfoPanelEditing.fields
-            where LibraryInfoPanelEditing.leaveOutcome(draft: drafts[field], enabled: enabled) == .commit { commit(field) }
+            flush()
+            catalog.infoPanelFlushes[photo.editKey] = nil
+            if focused != nil { catalog.libraryTextFieldFocused = false }
         }
     }
 }

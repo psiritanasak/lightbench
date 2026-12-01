@@ -57,12 +57,14 @@ extension LibraryInfoPanelEditing {
         }
     }
 
-    /// What happens to a draft when its photo stops being the panel's focused photo (or the panel goes away): committed to ITS OWN photo
-    /// when the fields are still usable, discarded when they are not (a sheet or tool took over). Never retargeted.
+    /// What happens to a draft when its photo stops being the panel's focused photo, the panel goes away, or the fields are turned off
+    /// (a sheet or tool took over): an edited draft is COMMITTED to ITS OWN photo (typed text is never dropped just because a sheet
+    /// opened); it is discarded only when it was not edited or its photo is no longer in the catalog (the write is not possible).
+    /// Never retargeted.
     enum LeaveOutcome: Equatable { case commit, discard }
 
-    static func leaveOutcome(draft: Draft?, enabled: Bool) -> LeaveOutcome {
-        guard let draft, draft.isEdited, enabled else { return .discard }
+    static func leaveOutcome(draft: Draft?, photoExists: Bool) -> LeaveOutcome {
+        guard let draft, draft.isEdited, photoExists else { return .discard }
         return .commit
     }
 
@@ -92,8 +94,12 @@ struct LibraryInfoSelectionSummary: Equatable {
     var rating: Agreement<Int>
     var flag: Agreement<FlagStatus>
     var label: Agreement<ColorLabel>
-    /// The shared keyword names, sorted, when every photo carries exactly the same set.
-    var keywords: Agreement<[String]>
+    /// The keywords EVERY selected photo carries (sorted), and whether any photo carries others ("and others").
+    struct Keywords: Equatable {
+        var shared: [String]
+        var hasOthers: Bool
+    }
+    var keywords: Keywords
 
     /// Nil under 2 photos. `keywordNames` returns one photo's keyword names (a virtual copy's own).
     static func make(photos: [Photo], keywordNames: (Photo) -> [String]) -> LibraryInfoSelectionSummary? {
@@ -103,12 +109,8 @@ struct LibraryInfoSelectionSummary: Equatable {
             return values.allSatisfy { $0 == first } ? .same(first) : .mixed
         }
         let keywordSets = photos.map { Set(keywordNames($0)) }
-        let keywords: Agreement<[String]>
-        if let first = keywordSets.first, keywordSets.allSatisfy({ $0 == first }) {
-            keywords = .same(first.sorted())
-        } else {
-            keywords = .mixed
-        }
+        let common = keywordSets.dropFirst().reduce(keywordSets.first ?? []) { $0.intersection($1) }
+        let keywords = Keywords(shared: common.sorted(), hasOthers: keywordSets.contains { $0 != common })
         return LibraryInfoSelectionSummary(
             count: photos.count,
             rating: agree(photos.map { min(max($0.rating, 0), 5) }),
@@ -117,11 +119,22 @@ struct LibraryInfoSelectionSummary: Equatable {
             keywords: keywords)
     }
 
-    /// Which body the panel draws: the focused photo wins; otherwise a summary for 2+ visible selected photos; otherwise the hint.
+    /// "a, b" / "a, b and others" / "None" / "Mixed" (nothing in common but some photo has keywords).
+    static func keywordsText(_ k: Keywords) -> String {
+        switch (k.shared.isEmpty, k.hasOthers) {
+        case (true, false): return "None"
+        case (true, true): return "Mixed"
+        case (false, false): return k.shared.joined(separator: ", ")
+        case (false, true): return k.shared.joined(separator: ", ") + " and others"
+        }
+    }
+
+    /// Which body the panel draws: a summary whenever 2+ visible photos are selected (whatever has focus); otherwise the focused photo;
+    /// otherwise the hint.
     enum Mode: Equatable { case photo, summary, empty }
 
     static func mode(hasFocusedPhoto: Bool, visibleSelectedCount: Int) -> Mode {
-        if hasFocusedPhoto { return .photo }
-        return visibleSelectedCount >= 2 ? .summary : .empty
+        if visibleSelectedCount >= 2 { return .summary }
+        return hasFocusedPhoto ? .photo : .empty
     }
 }

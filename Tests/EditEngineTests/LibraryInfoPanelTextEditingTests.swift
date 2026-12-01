@@ -71,13 +71,31 @@ final class LibraryInfoPanelTextEditingTests: XCTestCase {
         XCTAssertFalse(LibraryInfoPanelEditing.draftApplies(nil, toPhotoKey: "/a.jpg"))
     }
 
-    func testLeavingCommitsAnEditedDraftWhenEnabledAndDiscardsOtherwise() {
+    func testLeavingCommitsAnEditedDraftWhateverTheGateAndDiscardsOnlyWhenNothingCanBeWritten() {
         var d = LibraryInfoPanelEditing.Draft(photoKey: "k", field: .title, baseline: "")
-        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, enabled: true), .discard, "not edited")
+        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, photoExists: true), .discard, "not edited")
         d.edit("x")
-        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, enabled: true), .commit)
-        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, enabled: false), .discard)
-        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: nil, enabled: true), .discard)
+        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, photoExists: true), .commit, "also when a sheet turned the fields off")
+        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, photoExists: false), .discard, "the photo left the catalog")
+        XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: nil, photoExists: true), .discard)
+    }
+
+    func testDraftsAreCommittedBeforeAnySheetOpensAndUndoIsOffWhileTyping() throws {
+        let view = try source("Sources/UI/LibraryInfoPanelView.swift")
+        XCTAssertTrue(view.contains("catalog.flushInfoPanelDrafts(); catalog.infoSheetPhotoIDs = ids"))
+        XCTAssertTrue(view.contains("catalog.flushInfoPanelDrafts(); catalog.keywordSheetPhotoIDs = ids"))
+        XCTAssertFalse(view.contains("drafts.removeAll()"), "a gate-off never drops typed text")
+        XCTAssertTrue(view.contains("PhotoActionMenu.isEnabled(.editInfo, target: target, context: actionContext)"))
+        XCTAssertTrue(view.contains("PhotoActionMenu.isEnabled(.editKeywords, target: target, context: actionContext)"))
+        let model = try source("Sources/UI/CatalogModel.swift")
+        for name in ["func beginEditingInfo() {", "func beginEditingKeywords() {"] {
+            let range = try XCTUnwrap(model.range(of: name))
+            XCTAssertTrue(model[range.upperBound...].prefix(80).contains("flushInfoPanelDrafts()"), name)
+        }
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || (cull.isActive ? !cull.canUndo : !document.canUndo))"))
+        XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || cull.isActive || !document.canRedo)"))
+        XCTAssertTrue(view.contains("catalog.libraryTextFieldFocused = now != nil"))
     }
 
     func testTheViewIsRebuiltPerPhotoAndWritesOnlyToItsOwnPhoto() throws {
@@ -118,16 +136,22 @@ final class LibraryInfoSelectionSummaryTests: XCTestCase {
         XCTAssertEqual(s.rating, .same(3))
         XCTAssertEqual(s.flag, .same(.picked))
         XCTAssertEqual(s.label, .mixed)
-        XCTAssertEqual(s.keywords, .same(["a", "b"]), "same set in any order")
+        XCTAssertEqual(s.keywords, .init(shared: ["a", "b"], hasOthers: false), "same set in any order")
         let three = try XCTUnwrap(LibraryInfoSelectionSummary.make(photos: pair + [photo(3, rating: 1, flag: .rejected)],
                                                                   keywordNames: { names[$0.id ?? 0] ?? [] }))
         XCTAssertEqual(three.rating, .mixed)
         XCTAssertEqual(three.flag, .mixed)
-        XCTAssertEqual(three.keywords, .mixed)
+        XCTAssertEqual(three.keywords, .init(shared: ["a"], hasOthers: true), "the intersection, plus 'and others'")
+        XCTAssertEqual(LibraryInfoSelectionSummary.keywordsText(three.keywords), "a and others")
+        XCTAssertEqual(LibraryInfoSelectionSummary.keywordsText(s.keywords), "a, b")
+        XCTAssertEqual(LibraryInfoSelectionSummary.keywordsText(.init(shared: [], hasOthers: false)), "None")
+        XCTAssertEqual(LibraryInfoSelectionSummary.keywordsText(.init(shared: [], hasOthers: true)), "Mixed")
     }
 
-    func testModeFocusedPhotoWinsThenSummaryThenHint() {
-        XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: true, visibleSelectedCount: 5), .photo)
+    func testModeTwoVisibleSelectedWinThenTheFocusedPhotoThenHint() {
+        XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: true, visibleSelectedCount: 5), .summary)
+        XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: true, visibleSelectedCount: 1), .photo)
+        XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: true, visibleSelectedCount: 0), .photo)
         XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: false, visibleSelectedCount: 2), .summary)
         XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: false, visibleSelectedCount: 1), .empty)
         XCTAssertEqual(LibraryInfoSelectionSummary.mode(hasFocusedPhoto: false, visibleSelectedCount: 0), .empty)

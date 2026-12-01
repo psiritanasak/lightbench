@@ -208,7 +208,9 @@ final class CatalogModel: ObservableObject {
     @Published var keywordFilterID: Int64?
     /// Faces and people (see `FacesModel`): the people list, which photos each person is in, and the Library's Person filter.
     @Published private(set) var people: [PersonSummary] = []
-    @Published private(set) var personIDsByPhotoID: [Int64: Set<Int64>] = [:]
+    /// True after the last face read failed (`people` is then empty, not "everyone was removed").
+    @Published private(set) var peopleLoadFailed = false
+    @Published private(set) var personIDsByPhotoID: [Int64: Set<Int64>] = [:] { didSet { scheduleSmartCollectionCounts() } }
     /// The cached camera data (EXIF) the Library search's `iso:`/`camera:`/`date:`… fields read; see `CatalogModel+Metadata.swift`.
     @Published private(set) var metadataByPhotoID: [Int64: PhotoMetadata] = [:] { didSet { scheduleSmartCollectionCounts() } }
     /// Non-nil while the background metadata scan runs ("Reading camera data… 120/1097").
@@ -317,7 +319,8 @@ final class CatalogModel: ObservableObject {
             // Only built when the collection has a saved search (the only reader).
             keywordNamesByPhotoID: smart.criteria.searchQuery.isEmpty ? [:] : keywordNamesByPhoto(),
             metadataByPhotoID: metadataByPhotoID,
-            infoByPhotoID: infoForSearch(smart.criteria.searchQuery)
+            infoByPhotoID: infoForSearch(smart.criteria.searchQuery),
+            personIDsByPhotoID: personIDsByPhotoID
         )
     }
 
@@ -762,11 +765,13 @@ final class CatalogModel: ObservableObject {
             do {
                 people = try await database.peopleSummaries()
                 personIDsByPhotoID = try await database.personIDsByPhotoID()
+                peopleLoadFailed = false
                 // A person deleted or merged away while the filter was on: drop the filter instead of showing nothing forever.
                 if let filter = personFilterID, !people.contains(where: { $0.id == filter }) { personFilterID = nil }
             } catch {
                 people = []
                 personIDsByPhotoID = [:]
+                peopleLoadFailed = true
                 personFilterID = nil
             }
             do {
@@ -1773,7 +1778,9 @@ final class CatalogModel: ObservableObject {
         SmartCollectionCriteria(
             minimumRating: minimumRating, flag: flagFilter, label: labelFilter,
             keywordKey: keywordFilterID.flatMap { id in keywords.first { $0.id == id }?.nameKey },
-            searchQuery: SmartCollectionCriteria.normalizedQuery(searchText)
+            searchQuery: SmartCollectionCriteria.normalizedQuery(searchText),
+            personID: personFilterID,
+            personName: personFilterID.flatMap { id in people.first { $0.id == id }?.name }
         )
     }
 
@@ -1784,13 +1791,21 @@ final class CatalogModel: ObservableObject {
 
     /// Resets the fields a smart collection saves, search text included (a search left in the box would be ANDed on top of
     /// the saved one and the grid would no longer show exactly what was saved). The sort order is left as the user set it. The
-    /// person filter is neither saved nor cleared here (a smart collection has no person criterion yet).
+    /// person filter is saved as the person criterion, so it is cleared too.
     private func clearSavedFilterCriteria() {
+        personFilterID = nil
         minimumRating = 0
         flagFilter = .all
         labelFilter = .all
         keywordFilterID = nil
         searchText = ""
+    }
+
+    /// A saved person criterion on an UNNAMED person can break when people are regrouped; the save still happens (a toast, not an alert).
+    private func postUnnamedPersonWarning(for criteria: SmartCollectionCriteria) {
+        guard criteria.personID != nil, criteria.personName == nil else { return }
+        post(Feedback(kind: .warning, title: "This person has no name",
+                      message: "Regrouping can remove them. Name them in People to keep this collection working."))
     }
 
     /// Whether there is anything in the filter bar worth saving.
@@ -1804,11 +1819,12 @@ final class CatalogModel: ObservableObject {
         if let blocked = saveBlockedBySearch { importStatusMessage = blocked; return false }
         let criteria = currentFilterCriteria
         guard !criteria.isEmpty else {
-            importStatusMessage = "Set a rating, flag, label or keyword filter, or type a search, first, then save it."
+            importStatusMessage = "Set a rating, flag, label, keyword or person filter, or type a search, first, then save it."
             return false
         }
         do {
             let created = try await database.createSmartCollection(name: name, criteria: criteria)
+            postUnnamedPersonWarning(for: criteria)
             await refresh()
             guard let id = created.id else { return true }
             clearSavedFilterCriteria()
@@ -1841,11 +1857,12 @@ final class CatalogModel: ObservableObject {
         if let blocked = saveBlockedBySearch { importStatusMessage = blocked; return }
         let criteria = currentFilterCriteria
         guard !criteria.isEmpty else {
-            importStatusMessage = "Set a rating, flag, label or keyword filter, or type a search, first, then update the smart collection from it."
+            importStatusMessage = "Set a rating, flag, label, keyword or person filter, or type a search, first, then update the smart collection from it."
             return
         }
         do {
             try await database.updateSmartCollectionCriteria(id: id, to: criteria)
+            postUnnamedPersonWarning(for: criteria)
             await refresh()
             if selectedFilter == .smartCollection(id) { clearSavedFilterCriteria() }
         } catch {

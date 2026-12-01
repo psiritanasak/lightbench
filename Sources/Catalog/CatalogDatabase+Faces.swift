@@ -278,8 +278,29 @@ extension CatalogDatabase {
                 targetPerson.nameKey = sourcePerson.nameKey
                 try targetPerson.update(db)
             }
+            try Self.repointSmartCollections(from: source, to: targetPerson, in: db)
             _ = try Person.filter(Person.Columns.id == source).deleteAll(db)
             return moved
+        }
+    }
+
+    /// A smart collection that required the merged-away person now requires the survivor (same transaction as the merge). Works on
+    /// the RAW criteria text, like `renameSmartCollection`: only `personID` and `personName` change in the JSON object, so keys this
+    /// build does not know survive. A row that does not parse, or whose tolerant decode flags an unrecognised criterion, is left
+    /// byte-for-byte alone (never fails the merge); so is any row that does not name `source`. Key order of a rewritten row is
+    /// sorted (JSON object order carries no meaning here).
+    private static func repointSmartCollections(from source: Int64, to target: Person, in db: Database) throws {
+        guard let targetID = target.id else { return }
+        for row in try Row.fetchAll(db, sql: "SELECT id, criteria FROM smart_collection") {
+            guard let id: Int64 = row["id"], let text: String = row["criteria"], let data = text.data(using: .utf8),
+                  var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let decoded = try? JSONDecoder().decode(SmartCollectionCriteria.self, from: data),
+                  !decoded.hasUnrecognizedCriterion, decoded.personID == source else { continue }
+            object["personID"] = targetID
+            if let name = target.name { object["personName"] = name } else { object.removeValue(forKey: "personName") }
+            guard let out = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+                  let outText = String(data: out, encoding: .utf8) else { continue }
+            try db.execute(sql: "UPDATE smart_collection SET criteria = ? WHERE id = ?", arguments: [outText, id])
         }
     }
 

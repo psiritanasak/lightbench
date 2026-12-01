@@ -38,12 +38,12 @@ extension CatalogModel {
             }
             // Value copies taken on the main actor (all of these types are Sendable); the merge happens off it.
             let smart = smartCollections, keywords = keywords
-            let links = keywordIDsByPhotoID, metadata = metadataByPhotoID, info = infoByPhotoID
+            let links = keywordIDsByPhotoID, peopleByPhoto = personIDsByPhotoID, metadata = metadataByPhotoID, info = infoByPhotoID
             let work = Task.detached(priority: .utility) {
                 let merged = CatalogModel.mergedSmartCountPhotos(base: inputs.base, photos: inputs.photos)
                 return SmartCollectionCounts.counts(
                     smartCollections: smart, photos: merged, keywords: keywords, keywordIDsByPhotoID: links,
-                    metadataByPhotoID: metadata, infoByPhotoID: info, isCancelled: { Task.isCancelled })
+                    metadataByPhotoID: metadata, infoByPhotoID: info, personIDsByPhotoID: peopleByPhoto, isCancelled: { Task.isCancelled })
             }
             let counts = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled, counts != smartCollectionCounts else { return }

@@ -332,7 +332,7 @@ struct CollectionSidebarView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .selectionChip(isSelected: isSelected, isHovered: hoveredRowID == row.id)
         .contentShape(Rectangle())
-        .help(row.tooltip ?? "")
+        .help(tooltip(for: row))
         .onHover { inside in
             if inside { hoveredRowID = row.id } else if hoveredRowID == row.id { hoveredRowID = nil }
         }
@@ -349,6 +349,16 @@ struct CollectionSidebarView: View {
         .modifier(ItemAccessibility(row: row, isSelected: isSelected, select: { select(row) }))
         .modifier(DisclosureAccessibility(row: row) { if let id = row.folderID { toggle(id) } })
         .contextMenu { contextMenu(for: row) }
+    }
+
+    /// A smart collection's hover text; a person criterion is resolved against the live people list ("Person (removed)" once
+    /// the person is gone), but only after the catalog has loaded and its face read succeeded (an empty list from a failed read
+    /// is not "everyone removed").
+    private func tooltip(for row: SidebarRow) -> String {
+        if case .smart(let smart)? = row.source, smart.criteria.personID != nil {
+            return smart.criteria.summary(people: catalog.isLoaded && !catalog.peopleLoadFailed ? catalog.people : nil)
+        }
+        return row.tooltip ?? ""
     }
 
     /// A click takes keyboard focus (a bare `.focusable()` view does not on macOS), so Up / Down reach the sidebar, not the grid.

@@ -16,6 +16,13 @@ struct SmartCollectionCriteria: Equatable, Sendable {
     /// through `normalizedQuery(_:)` first: a query that parses to no terms (`iso:`, whitespace) restricts nothing and must
     /// not make the collection look non-empty. An unreadable term (`iso:abc`) makes the collection match nothing.
     var searchQuery: String = ""
+    /// The required person (`Person.id`), or nil. DESIGN: stored by ROW ID, matched by id (the Library's Person filter is id-based
+    /// too), so a RENAME follows the person and a MERGE is handled by `CatalogDatabase.mergePeople` re-pointing the criterion in the
+    /// merge's own transaction. A DELETED person (or a regrouped unnamed one) leaves a criterion no photo satisfies: the collection
+    /// matches NOTHING and its summary says "Person (removed)", never "no restriction". Ids are never reused (AUTOINCREMENT).
+    var personID: Int64?
+    /// The person's name when saved (display fallback only, never matched on); nil for an unnamed person.
+    var personName: String?
     /// True when a stored criterion was PRESENT but not understood by this build (an unknown flag/label raw value, a
     /// wrongly typed field — e.g. written by a newer build). Such a collection matches NOTHING rather than silently
     /// broadening to "no restriction" (a saved "Rejected only" must never show every photo). Never persisted: a
@@ -30,16 +37,29 @@ struct SmartCollectionCriteria: Equatable, Sendable {
         return SearchQuery(parsing: trimmed).isEmpty ? "" : trimmed
     }
 
-    /// One line describing the criteria (the sidebar tooltip).
-    var summary: String {
+    /// One line describing the criteria (the sidebar tooltip), using the saved person name.
+    var summary: String { summary(people: nil) }
+
+    /// `summary`, resolving the person against the live list: the current name, or "Person (removed)" when `people` is given
+    /// and no longer holds the id. With `people == nil` the saved name is used (no judgement about removal).
+    func summary(people: [PersonSummary]?) -> String {
         if hasUnrecognizedCriterion { return "Uses a criterion this version of the app does not understand" }
         var parts: [String] = []
         if minimumRating > 0 { parts.append("\(minimumRating)+ stars") }
         if flag != .all { parts.append(flag.label) }
         if label != .all { parts.append(label.label) }
         if let keywordKey { parts.append("Keyword: \(keywordKey)") }
+        if let personID { parts.append(Self.personText(id: personID, savedName: personName, people: people)) }
         if !searchQuery.isEmpty { parts.append("Search: \(searchQuery)") }
         return parts.isEmpty ? "No restrictions" : parts.joined(separator: " · ")
+    }
+
+    private static func personText(id: Int64, savedName: String?, people: [PersonSummary]?) -> String {
+        if let people {
+            guard let person = people.first(where: { $0.id == id }) else { return "Person (removed)" }
+            return "Person: \(person.displayName)"
+        }
+        return "Person: \(savedName ?? "Person \(id)")"
     }
 
     /// True when the criteria restrict nothing (a saved set like that would just be "All Photos").
@@ -60,14 +80,15 @@ struct SmartCollectionCriteria: Equatable, Sendable {
     func apply(
         to photos: [Photo], keywords: [Keyword], keywordIDsByPhotoID: [Int64: Set<Int64>],
         keywordNamesByPhotoID: [Int64: [String]] = [:], metadataByPhotoID: [Int64: PhotoMetadata] = [:],
-        infoByPhotoID: [Int64: PhotoInfo] = [:]
+        infoByPhotoID: [Int64: PhotoInfo] = [:], personIDsByPhotoID: [Int64: Set<Int64>] = [:]
     ) -> [Photo] {
         if hasUnrecognizedCriterion { return [] }
         guard !isEmpty else { return photos }
         let kept = Set(LibraryFilterSort.apply(
             to: photos, sort: .dateOldest, minimumRating: minimumRating, flagFilter: flag, searchText: searchQuery,
             labelFilter: label, keywordFilter: keywordFilter(resolving: keywords), keywordIDsByPhotoID: keywordIDsByPhotoID,
-            keywordNamesByPhotoID: keywordNamesByPhotoID, metadataByPhotoID: metadataByPhotoID, infoByPhotoID: infoByPhotoID
+            keywordNamesByPhotoID: keywordNamesByPhotoID, personFilter: personID, personIDsByPhotoID: personIDsByPhotoID,
+            metadataByPhotoID: metadataByPhotoID, infoByPhotoID: infoByPhotoID
         ).compactMap(\.id))
         // `apply` re-sorts; filtering the ORIGINAL array keeps the caller's order, so this stays a pure FILTER.
         return photos.filter { $0.id.map(kept.contains) ?? false }
@@ -77,7 +98,7 @@ struct SmartCollectionCriteria: Equatable, Sendable {
 /// Schema-tolerant persistence, per field (the `ExportSettings` pattern): a missing or unknown value decodes to
 /// "no restriction" for that field only.
 extension SmartCollectionCriteria: Codable {
-    private enum CodingKeys: String, CodingKey { case minimumRating, flag, label, keywordKey, searchQuery }
+    private enum CodingKeys: String, CodingKey { case minimumRating, flag, label, keywordKey, searchQuery, personID, personName }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -92,6 +113,10 @@ extension SmartCollectionCriteria: Codable {
         label = decoded(LibraryLabelFilter.self, .label) ?? .all
         keywordKey = decoded(String.self, .keywordKey)
         searchQuery = Self.normalizedQuery(decoded(String.self, .searchQuery) ?? "")
+        personID = decoded(Int64.self, .personID)
+        // The name is only meaningful beside an id; a wrongly typed one is still an unrecognised criterion.
+        let name = decoded(String.self, .personName)
+        personName = personID == nil ? nil : name
     }
 
     /// Same keys as the synthesized encoder would write, EXCEPT an empty `searchQuery` is left out, so every collection saved
@@ -103,6 +128,10 @@ extension SmartCollectionCriteria: Codable {
         try container.encode(label, forKey: .label)
         try container.encodeIfPresent(keywordKey, forKey: .keywordKey)
         if !searchQuery.isEmpty { try container.encode(searchQuery, forKey: .searchQuery) }
+        if let personID {
+            try container.encode(personID, forKey: .personID)
+            try container.encodeIfPresent(personName, forKey: .personName)
+        }
     }
 }
 

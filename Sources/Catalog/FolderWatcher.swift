@@ -134,7 +134,11 @@ final class FolderWatcher: @unchecked Sendable {
     }
 
     private static func listing(of folder: URL) -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        // Rebuilt from the CALLER's folder path plus each entry's name: Foundation returns entries under the RESOLVED path (/private/tmp
+        // for /tmp), and the catalog matches folder collections and photo rows by the path spelling it was imported with, so a resolved
+        // spelling created a second 'ws' folder in the sidebar (seen on screen 2026-12-01).
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { !$0.hasPrefix(".") }.map { folder.appendingPathComponent($0, isDirectory: false) }
     }
 
     private func folderChanged() {

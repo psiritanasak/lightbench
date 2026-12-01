@@ -128,6 +128,26 @@ final class FolderWatcherTests: XCTestCase {
         XCTAssertEqual(seen.urls.map(\.lastPathComponent), ["new.jpg"])
     }
 
+    func testReportedFilesKeepTheCallersPathSpellingThroughASymlink() throws {
+        // The catalog matches folder collections and photo rows by the path spelling they were imported with: a watched folder given
+        // as a SYMLINK path (like /tmp -> /private/tmp) must report its new files under that same spelling, not the resolved one.
+        let real = FileManager.default.temporaryDirectory.appendingPathComponent("watch-real-\(UUID().uuidString)")
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("watch-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        defer { try? FileManager.default.removeItem(at: link); try? FileManager.default.removeItem(at: real) }
+        let collector = Collector()
+        let watcher = FolderWatcher(folder: link, debounce: 0.2, onReady: { collector.add($0) })
+        XCTAssertTrue(watcher.start())
+        defer { watcher.stop() }
+        try Data([9, 9, 9, 9]).write(to: real.appendingPathComponent("fresh.jpg"))
+        let deadline = Date().addingTimeInterval(5)
+        while collector.snapshot.calls == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        let url = try XCTUnwrap(collector.snapshot.urls.first)
+        XCTAssertEqual(url.lastPathComponent, "fresh.jpg")
+        XCTAssertEqual(url.deletingLastPathComponent().path, link.path, "same spelling as the folder the user watches")
+    }
+
     func testFolderDisappearingStopsTheWatcherOnce() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("watch-gone-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -171,6 +171,8 @@ private struct LibraryInfoTextFields: View {
     let enabled: Bool
 
     @State private var drafts: [InfoText.Field: LibraryInfoPanelEditing.Draft] = [:]
+    /// This instance's identity in `InfoPanelFieldRegistry` (views are rebuilt per photo and can overlap).
+    @State private var token = UUID()
     @FocusState private var focused: InfoText.Field?
 
     /// The write is possible while the photo's row is still loaded (`CatalogModel.setInfo` resolves its master).
@@ -240,15 +242,15 @@ private struct LibraryInfoTextFields: View {
         .onChange(of: focused) { old, new in
             if let old, old != new { commit(old) }
         }
-        .onChange(of: focused) { _, now in catalog.libraryTextFieldFocused = now != nil }
+        .onChange(of: focused) { _, now in catalog.infoPanelFields.setFocused(now != nil, token: token) }
         .onChange(of: enabled) { _, now in
             if !now { flush() }   // a sheet or tool took over: write the typed text to its own photo first, then the fields go off
         }
-        .onAppear { catalog.infoPanelFlushes[photo.editKey] = flush }
+        .onAppear { catalog.infoPanelFields.register(editKey: photo.editKey, token: token, flush: flush) }
         .onDisappear {
             flush()
-            catalog.infoPanelFlushes[photo.editKey] = nil
-            if focused != nil { catalog.libraryTextFieldFocused = false }
+            catalog.infoPanelFields.unregister(editKey: photo.editKey, token: token)
+            catalog.infoPanelFields.setFocused(false, token: token)   // only THIS instance's token: a newer focused instance is untouched
         }
     }
 }

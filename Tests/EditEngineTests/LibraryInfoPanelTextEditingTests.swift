@@ -71,6 +71,34 @@ final class LibraryInfoPanelTextEditingTests: XCTestCase {
         XCTAssertFalse(LibraryInfoPanelEditing.draftApplies(nil, toPhotoKey: "/a.jpg"))
     }
 
+    func testFocusBookkeepingSurvivesOverlappingInstances() {
+        var r = InfoPanelFieldRegistry()
+        let old = UUID(), new = UUID()
+        r.setFocused(true, token: old)
+        XCTAssertTrue(r.anyFocused)
+        r.setFocused(true, token: new)          // the new instance took focus ...
+        r.setFocused(false, token: old)         // ... then the old one disappeared
+        XCTAssertTrue(r.anyFocused, "a disappearing old instance cannot clear a newer instance's focus")
+        r.setFocused(false, token: new)
+        XCTAssertFalse(r.anyFocused)
+        r.setFocused(false, token: old)         // an unconditional clear is harmless
+        XCTAssertFalse(r.anyFocused)
+    }
+
+    func testRegistrationIsRemovedOnlyByItsOwnToken() {
+        var r = InfoPanelFieldRegistry()
+        let old = UUID(), new = UUID()
+        var flushed: [String] = []
+        r.register(editKey: "k", token: old) { flushed.append("old") }
+        r.register(editKey: "k", token: new) { flushed.append("new") }
+        r.unregister(editKey: "k", token: old)
+        XCTAssertTrue(r.isRegistered(editKey: "k"), "the older instance cannot remove the newer registration")
+        r.flushAll()
+        XCTAssertEqual(flushed, ["new"])
+        r.unregister(editKey: "k", token: new)
+        XCTAssertFalse(r.isRegistered(editKey: "k"))
+    }
+
     func testLeavingCommitsAnEditedDraftWhateverTheGateAndDiscardsOnlyWhenNothingCanBeWritten() {
         var d = LibraryInfoPanelEditing.Draft(photoKey: "k", field: .title, baseline: "")
         XCTAssertEqual(LibraryInfoPanelEditing.leaveOutcome(draft: d, photoExists: true), .discard, "not edited")
@@ -95,7 +123,7 @@ final class LibraryInfoPanelTextEditingTests: XCTestCase {
         let app = try source("Sources/App/PhotoAppApp.swift")
         XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || (cull.isActive ? !cull.canUndo : !document.canUndo))"))
         XCTAssertTrue(app.contains(".disabled(catalog.editorPopoverOpen || catalog.libraryTextFieldFocused || cull.isActive || !document.canRedo)"))
-        XCTAssertTrue(view.contains("catalog.libraryTextFieldFocused = now != nil"))
+        XCTAssertTrue(view.contains("catalog.infoPanelFields.setFocused(now != nil, token: token)"))
     }
 
     func testTheViewIsRebuiltPerPhotoAndWritesOnlyToItsOwnPhoto() throws {

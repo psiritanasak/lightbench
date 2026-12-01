@@ -138,3 +138,30 @@ struct LibraryInfoSelectionSummary: Equatable {
         return hasFocusedPhoto ? .photo : .empty
     }
 }
+
+/// Bookkeeping for the info panel's text-field views, which are rebuilt per photo (so an old instance can disappear AFTER a new one
+/// appeared and took focus). Every instance has its own token: focus is a set of tokens, and a registration is removed only by the token
+/// that made it, so a disappearing old instance can never clear what a newer one set.
+struct InfoPanelFieldRegistry {
+    private(set) var focusedTokens: Set<UUID> = []
+    private var flushes: [String: (token: UUID, flush: () -> Void)] = [:]
+
+    var anyFocused: Bool { !focusedTokens.isEmpty }
+
+    mutating func setFocused(_ focused: Bool, token: UUID) {
+        if focused { focusedTokens.insert(token) } else { focusedTokens.remove(token) }
+    }
+
+    mutating func register(editKey: String, token: UUID, flush: @escaping () -> Void) {
+        flushes[editKey] = (token, flush)
+    }
+
+    /// Removes the registration only when `token` still owns it.
+    mutating func unregister(editKey: String, token: UUID) {
+        if flushes[editKey]?.token == token { flushes[editKey] = nil }
+    }
+
+    func isRegistered(editKey: String) -> Bool { flushes[editKey] != nil }
+
+    func flushAll() { for entry in flushes.values { entry.flush() } }
+}

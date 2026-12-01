@@ -198,12 +198,12 @@ final class CatalogModel: ObservableObject {
     /// True while the Library info panel's Title or Caption field has keyboard focus (mirrored by `LibraryInfoTextFields`). Edit > Undo /
     /// Redo are off then, so ⌘Z cannot undo the hidden Editor photo's edit history while the user types. Not part of `editorPopoverOpen`:
     /// that also turns the panel's own fields off.
-    @Published var libraryTextFieldFocused = false
-    /// Commits the info panel's unsaved Title / Caption drafts, keyed by the photo's `editKey` (set by the fields view). Called before any
-    /// sheet opens (`flushInfoPanelDrafts`), so a draft typed for a photo is written to that photo, never dropped. A draft is lost only
-    /// when the window closes or the app quits mid-edit (accepted).
-    var infoPanelFlushes: [String: () -> Void] = [:]
-    func flushInfoPanelDrafts() { for flush in infoPanelFlushes.values { flush() } }
+    @Published var infoPanelFields = InfoPanelFieldRegistry()
+    var libraryTextFieldFocused: Bool { infoPanelFields.anyFocused }
+    /// Commits the info panel's unsaved Title / Caption drafts (each fields view registers under its photo's `editKey` with its own token).
+    /// Called before any sheet opens, so a draft typed for a photo is written to that photo, never dropped. A draft is lost only when the
+    /// window closes or the app quits mid-edit (accepted).
+    func flushInfoPanelDrafts() { infoPanelFields.flushAll() }
     /// The keyword the grid is filtered to; `nil` = no keyword filter.
     @Published var keywordFilterID: Int64?
     /// Faces and people (see `FacesModel`): the people list, which photos each person is in, and the Library's Person filter.

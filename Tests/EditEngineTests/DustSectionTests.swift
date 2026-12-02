@@ -34,7 +34,7 @@ final class DustSectionTests: XCTestCase {
     func testTheButtonsAreGatedAndLabelled() throws {
         let text = try source("Sources/UI/AdjustTabView.swift")
         for needle in ["\"Detect Dust\"", "\"Accept All\"", "\"Clear Detected\"", "Detecting\u{2026}",
-                       ".disabled(document.currentImage == nil || !identity || atCap || busy)",
+                       ".disabled(document.currentImage == nil || !identity || atCap || busy || document.featureReason(.detectDust) != nil)",
                        "Accept All Detected Dust", "Clear Detected Dust"] {
             XCTAssertTrue(text.contains(needle), "missing: \(needle)")
         }

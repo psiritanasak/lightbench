@@ -34,6 +34,14 @@ final class SmartPreviewModelTests: XCTestCase {
 
     // MARK: Helpers
 
+    private final class Locked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count: Int
+        init(_ value: Int) { count = value }
+        func increment() { lock.lock(); count += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    }
+
     private func writeJPEG(_ name: String, width: Int = 800, height: Int = 600) throws -> URL {
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try XCTUnwrap(CGContext(
@@ -251,31 +259,85 @@ final class SmartPreviewModelTests: XCTestCase {
         XCTAssertEqual(used, 0)
     }
 
-    func testTheCapEvictsTheOldestAndKeepsPreviewsOfOfflinePhotos() async throws {
-        let photos = try await importPhotos([try writeJPEG("o1.jpg"), try writeJPEG("o2.jpg"), try writeJPEG("o3.jpg")])
+    /// Three previews of 600 kB each: an OFFLINE photo's (the oldest) and two local ones.
+    private func seedCapFixture() async throws -> Int64 {
+        let ghost = try await insertOfflinePhoto("cap-ghost.jpg")
+        let photos = try await importPhotos([try writeJPEG("c1.jpg"), try writeJPEG("c2.jpg")]).filter { $0.filename != "cap-ghost.jpg" }
         catalog.buildSmartPreviews(for: photos, automatic: true)
         try await waitUntilIdle()
-        // Distinct ages (oldest = the lowest owner id) and sizes that make three previews 1.8 MB.
-        for (index, record) in await previews().sorted(by: { $0.photoId < $1.photoId }).enumerated() {
+        let hex = String(repeating: "e", count: 64)
+        let ghostID = try XCTUnwrap(ghost.id)
+        try await db.saveSmartPreview(SmartPreviewRecord(
+            photoId: ghostID, cacheKey: hex, fileSize: 1, mtime: 1, pixelWidth: 1, pixelHeight: 1, longEdge: 1,
+            formatVersion: SmartPreviewRecord.currentFormatVersion, decoderVersion: "imageio", colorSpace: "displayP3", bytes: 600_000,
+            orientationBaked: true, builtAt: Date(timeIntervalSince1970: 10)))
+        let built = await previews()
+        for (index, record) in built.filter({ $0.photoId != ghostID }).sorted(by: { $0.photoId < $1.photoId }).enumerated() {
             var changed = record
-            changed.builtAt = Date(timeIntervalSince1970: Double(1000 + index))
+            changed.builtAt = Date(timeIntervalSince1970: Double(100 + index))
             changed.bytes = 600_000
             try await db.saveSmartPreview(changed)
         }
-        let sorted = await previews().sorted { $0.builtAt < $1.builtAt }
-        let awaited6 = await catalog.enforceSmartPreviewCap()
-        XCTAssertEqual(awaited6, 0, "the default cap holds three tiny previews")
-        let awaited7 = await previews()
-        XCTAssertEqual(awaited7.count, 3)
+        return ghostID
+    }
 
-        // The oldest belongs to an offline photo: it is kept, the newer ones go.
-        catalog.smartPreviewSnapshot.offlinePhotoIDs = [sorted[0].photoId]
-        let awaited8 = await catalog.enforceSmartPreviewCap(capBytesOverride: 1_000_000)
-        XCTAssertEqual(awaited8, 2)
-        let awaited9 = await previews()
-        XCTAssertEqual(awaited9.map(\.photoId), [sorted[0].photoId])
-        let removedFile = try XCTUnwrap(catalog.smartPreviews.store.fileURL(forKey: sorted[1].cacheKey))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: removedFile.path) && sorted[1].cacheKey != sorted[0].cacheKey)
+    func testTheCapEvictsTheOldestButKeepsTheOfflinePhotosPreviewEvenWithAnEmptyPublishedSnapshot() async throws {
+        let ghostID = try await seedCapFixture()
+        catalog.smartPreviewSnapshot = SmartPreviewSnapshot()   // as at launch / right after a cap change: the published picture is empty
+        let all = await previews()
+        XCTAssertEqual(all.count, 3)
+        let none = await catalog.enforceSmartPreviewCap()
+        XCTAssertEqual(none, 0, "the default cap holds three tiny previews")
+        let removed = await catalog.enforceSmartPreviewCap(capBytesOverride: 1_000_000)
+        XCTAssertEqual(removed, 2)
+        let left = await previews()
+        XCTAssertEqual(left.map(\.photoId), [ghostID], "the offline photo's preview survived: the fresh probe protected it")
+    }
+
+    func testTheCapEvictsNothingWhenNoFreshSnapshotCanBeComputed() async throws {
+        _ = try await seedCapFixture()
+        catalog.smartPreviews.freshSnapshotProvider = { nil }
+        let removed = await catalog.enforceSmartPreviewCap(capBytesOverride: 1_000_000)
+        XCTAssertEqual(removed, 0)
+        let left = await previews()
+        XCTAssertEqual(left.count, 3)
+    }
+
+    func testTheCapIgnoresAStalePublishedSnapshotThatSaysEverythingIsOnline() async throws {
+        let ghostID = try await seedCapFixture()
+        catalog.smartPreviewSnapshot = SmartPreviewSnapshot()
+        let removed = await catalog.enforceSmartPreviewCap(capBytesOverride: 1_000_000)
+        XCTAssertEqual(removed, 2)
+        let left = await previews()
+        XCTAssertEqual(left.map(\.photoId), [ghostID])
+    }
+
+    func testAnUnreachableOriginalIsNeverStatted() async throws {
+        let ghost = try await insertOfflinePhoto("nostat.jpg")
+        let calls = Locked(0)
+        catalog.smartPreviews.statOriginal = { _ in calls.increment(); return nil }
+        catalog.buildSmartPreviews(for: [ghost], automatic: false)
+        try await waitUntilIdle()
+        XCTAssertEqual(calls.value, 0, "an offline original is not touched after the probe says so")
+        XCTAssertEqual(catalog.postedFeedback.map(\.kind), [.incomplete])
+    }
+
+    func testAReachableOriginalIsStatted() async throws {
+        let photos = try await importPhotos([try writeJPEG("stat.jpg")])
+        let calls = Locked(0)
+        let real = catalog.smartPreviews.statOriginal
+        catalog.smartPreviews.statOriginal = { path in calls.increment(); return real(path) }
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntilIdle()
+        XCTAssertEqual(calls.value, 1)
+    }
+
+    func testABuildInvalidatesAnInFlightSnapshotRefresh() async throws {
+        let photos = try await importPhotos([try writeJPEG("gen.jpg")])
+        let before = catalog.smartPreviews.snapshotGeneration
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntilIdle()
+        XCTAssertGreaterThan(catalog.smartPreviews.snapshotGeneration, before, "a direct snapshot edit bumps the generation")
     }
 
     // MARK: Snapshot

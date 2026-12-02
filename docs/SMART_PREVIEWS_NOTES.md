@@ -209,7 +209,7 @@ Unverified (nothing below was run on a real drive or on screen)
 - No real unplug / mount: the mount observers, the 1.5 s settle and the volume probe against a real `/Volumes/X` that disappears are untested
   (tests use a `/Volumes` name that cannot exist, which the real probe answers `.volumeOffline`).
 - No RAW build (no RAW fixture; the RAW path is only the shared decoder), no timing of a build, no memory figure for a batch build.
-- The chip's look and position, the filter pop-up's width (160 pt unmeasured), the Preferences section layout, the activity row with
+- The chip's look and position, the Preferences section layout, the activity row with
   Cancel, the Library-menu items and the Photo-menu items have not been seen on screen.
 - Build-on-import after a REAL Finder drop / watched-folder import (the hook is called from each registration path; the tests call the hook).
 - Eviction under real sizes; the cap is applied at launch, after each run and when the Preferences cap changes.
@@ -228,3 +228,11 @@ On-screen checklist
 6. Library > Check for Offline Edits with nothing spooled: "no offline edits" toast. With a spooled edit and a changed sidecar: an alert that
    names the file and says both versions are kept; running it again from the menu shows it again, mounting a drive does not repeat it.
 7. Quit and relaunch after a Restore Catalog from Backup: nothing in `PendingEdits/` is moved or deleted.
+
+### Batch 5 review fixes
+- An offline original is never statted after the probe says so (`statOriginal` seam, test counts calls).
+- The cap uses a FRESH offline set (`computeSmartPreviewSnapshot`, the same bounded per-volume probe), never the published snapshot; with no fresh
+  snapshot it evicts nothing. `refreshSmartPreviewSnapshot` now returns whether it published.
+- The queue goes idle when nothing is left even if paused; an accepted enqueue after Cancel clears the stopped flag.
+- Store file removal and Delete All run in a detached utility task; direct snapshot edits bump `snapshotGeneration`.
+- Render tests: full row with the availability pop-up = 1076 pt (ran), collapsed row with 6 active filters = 494.5 pt (ran).

@@ -27,6 +27,15 @@ final class SmartPreviewsCenter {
     /// Problems already announced this session (`OfflineEditsFeedback`).
     var announced: Set<String> = []
     var snapshotGeneration = 0
+    /// Reads size and modification time of an original (blocking; run off-main). Injected by tests to prove it is not called for an offline one.
+    var statOriginal: @Sendable (String) -> (size: Int64, mtime: Double)? = { path in
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return (size, modified.timeIntervalSince1970)
+    }
+    /// Test hook: replaces the fresh availability computation the cap uses (nil result = no fresh snapshot).
+    var freshSnapshotProvider: (() async -> SmartPreviewSnapshot?)?
     var snapshotTask: Task<Void, Never>?
     var volumeObservers: [NSObjectProtocol] = []
     var volumeDebounce: Task<Void, Never>?
@@ -156,14 +165,24 @@ extension CatalogModel {
 
     /// Rebuilds the availability snapshot off the main thread and publishes it as one value. One bounded probe per mounted volume (never
     /// per photo), run concurrently across DISTINCT volumes only; a newer call supersedes an older one that has not published yet.
-    func refreshSmartPreviewSnapshot() async {
-        guard let database else { return }
+    @discardableResult
+    func refreshSmartPreviewSnapshot() async -> Bool {
         let center = smartPreviews
         center.snapshotGeneration += 1
         let generation = center.snapshotGeneration
+        guard let snapshot = await computeSmartPreviewSnapshot(), generation == center.snapshotGeneration else { return false }
+        if snapshot != smartPreviewSnapshot { smartPreviewSnapshot = snapshot }
+        return true
+    }
+
+    /// Computes a fresh snapshot (database reads + the bounded per-volume probes) off the main thread without publishing it. nil when the
+    /// catalog is not open or a read failed: the caller then has NO fresh picture and must not act as if it had one.
+    func computeSmartPreviewSnapshot() async -> SmartPreviewSnapshot? {
+        guard let database else { return nil }
+        let center = smartPreviews
         let probe = center.probe
         let store = center.store
-        let snapshot = await Task.detached(priority: .utility) { () -> SmartPreviewSnapshot? in
+        return await Task.detached(priority: .utility) { () -> SmartPreviewSnapshot? in
             guard let photos = try? await database.allPhotos(), let records = try? await database.allSmartPreviews(),
                   let pending = try? await database.allPendingEdits() else { return nil }
             let representatives = OfflineVolumeProbePlan.representatives(paths: photos.map(\.path))
@@ -181,8 +200,20 @@ extension CatalogModel {
                 previewOwnerIDs: Set(usable.map(\.photoId)),
                 pending: Dictionary(pending.map { ($0.editKey, $0.status) }, uniquingKeysWith: { first, _ in first }))
         }.value
-        guard let snapshot, generation == center.snapshotGeneration else { return }
-        if snapshot != smartPreviewSnapshot { smartPreviewSnapshot = snapshot }
+    }
+
+    /// Updates the published owner set directly (a build finished / previews were removed) and invalidates any refresh still in flight, so a
+    /// stale refresh cannot publish over it.
+    private func adjustPreviewOwners(insert: Int64? = nil, remove: Set<Int64> = []) {
+        smartPreviews.snapshotGeneration += 1
+        if let insert { smartPreviewSnapshot.previewOwnerIDs.insert(insert) }
+        if !remove.isEmpty { smartPreviewSnapshot.previewOwnerIDs.subtract(remove) }
+    }
+
+    /// File removal in the store folder, off the main actor.
+    private func removeStoreFiles(keys: [String]) async {
+        let store = smartPreviews.store
+        await Task.detached(priority: .utility) { for key in keys { store.remove(key: key) } }.value
     }
 
     // MARK: - Build queue
@@ -245,12 +276,10 @@ extension CatalogModel {
         let store = center.store
         let longEdge = preferences.smartPreviewLongEdge
         let availability = await OriginalAvailabilityGuard.resolve(path: job.path, probe: probe)
-        let original = await Task.detached(priority: .utility) { () -> (size: Int64, mtime: Double)? in
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: job.path),
-                  let size = (attributes[.size] as? NSNumber)?.int64Value,
-                  let modified = attributes[.modificationDate] as? Date else { return nil }
-            return (size, modified.timeIntervalSince1970)
-        }.value
+        // An unreachable original is never touched again: no stat on a dead mount.
+        guard availability.isReachable else { return .originalUnavailable }
+        let stat = center.statOriginal
+        let original = await Task.detached(priority: .utility) { stat(job.path) }.value
         let existing = try? await database.smartPreview(forOwnerID: job.ownerID)
         let intact = existing.map { store.isIntact($0) } ?? false
         switch SmartPreviewBuildPlan.decide(existing: existing, previewFileIntact: intact, original: original, availability: availability) {
@@ -263,8 +292,8 @@ extension CatalogModel {
                     try await SmartPreviewBuilder.build(ownerID: job.ownerID, path: job.path, longEdgeOverride: longEdge, store: store)
                 }.value
                 try await database.saveSmartPreview(result.record)
-                if let existing, existing.cacheKey != result.record.cacheKey { store.remove(key: existing.cacheKey) }
-                smartPreviewSnapshot.previewOwnerIDs.insert(job.ownerID)
+                if let existing, existing.cacheKey != result.record.cacheKey { await removeStoreFiles(keys: [existing.cacheKey]) }
+                adjustPreviewOwners(insert: job.ownerID)
                 return .built
             } catch {
                 return .failed("\u{201C}\(job.filename)\u{201D}: \(error.localizedDescription)")
@@ -290,7 +319,7 @@ extension CatalogModel {
             post(.error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t discard the Smart Previews: \(error.localizedDescription)"))
             return
         }
-        for record in doomed { smartPreviews.store.remove(key: record.cacheKey) }
+        await removeStoreFiles(keys: doomed.map(\.cacheKey))
         await refreshSmartPreviewSnapshot()
         post(Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle,
                       message: "Discarded \(doomed.count) Smart Preview\(doomed.count == 1 ? "" : "s")."))
@@ -302,14 +331,20 @@ extension CatalogModel {
     func enforceSmartPreviewCap(capBytesOverride: Int64? = nil) async -> Int {
         guard let database, let records = try? await database.allSmartPreviews() else { return 0 }
         let cap = capBytesOverride ?? SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
-        let allPhotos = (try? await database.allPhotos()) ?? []
-        let protected = smartPreviewSnapshot.protectedOwners(photos: allPhotos)
-        let owners = SmartPreviewEviction.plan(records: records, capBytes: cap, protected: protected)
+        // Cheap exit first: nothing to evict, nothing to probe.
+        guard !SmartPreviewEviction.plan(records: records, capBytes: cap).isEmpty else { return 0 }
+        // Eviction is irreversible and must never rest on the published snapshot (empty at launch, stale just after an unmount). It uses
+        // a FRESH offline set (the same bounded per-volume probe); with no fresh picture nothing is evicted this time.
+        let center = smartPreviews
+        let fresh: SmartPreviewSnapshot?
+        if let provider = center.freshSnapshotProvider { fresh = await provider() } else { fresh = await computeSmartPreviewSnapshot() }
+        guard let fresh, let allPhotos = try? await database.allPhotos() else { return 0 }
+        let owners = SmartPreviewEviction.plan(records: records, capBytes: cap, protected: fresh.protectedOwners(photos: allPhotos))
         guard !owners.isEmpty else { return 0 }
         guard (try? await database.deleteSmartPreviews(forOwnerIDs: owners)) != nil else { return 0 }
         let doomed = Set(owners)
-        for record in records where doomed.contains(record.photoId) { smartPreviews.store.remove(key: record.cacheKey) }
-        smartPreviewSnapshot.previewOwnerIDs.subtract(doomed)
+        await removeStoreFiles(keys: records.filter { doomed.contains($0.photoId) }.map(\.cacheKey))
+        adjustPreviewOwners(remove: doomed)
         return owners.count
     }
 
@@ -322,7 +357,8 @@ extension CatalogModel {
         do { try await database.deleteAllSmartPreviews() } catch {
             return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t delete the Smart Previews: \(error.localizedDescription)")
         }
-        smartPreviews.store.deleteAll()
+        let store = smartPreviews.store
+        await Task.detached(priority: .utility) { store.deleteAll() }.value
         await refreshSmartPreviewSnapshot()
         return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle, message: "Deleted every Smart Preview.")
     }

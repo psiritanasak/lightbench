@@ -134,15 +134,51 @@ final class SmartPreviewPolicyTests: XCTestCase {
         XCTAssertEqual(state.phase, .idle)
     }
 
-    func testResumeOfADrainedPausedQueueGoesIdle() {
+    func testPausingDuringTheLastJobGoesIdleWhenItFinishes() {
         var state = SmartPreviewQueueState()
         state.enqueue([target(1)])
         _ = state.next()
         state.pause()
         state.finish(.built)
-        XCTAssertEqual(state.phase, .paused)
+        XCTAssertEqual(state.phase, .idle, "nothing left: no stuck paused queue")
+        XCTAssertFalse(state.isBusy)
+        XCTAssertTrue(state.hasFinishedRun)
+    }
+
+    func testResumeOfAnEmptyPausedQueueGoesIdle() {
+        var state = SmartPreviewQueueState()
+        state.enqueue([target(1)])
+        state.pause()
+        state.cancel()
+        XCTAssertEqual(state.phase, .idle)
         state.resume()
         XCTAssertEqual(state.phase, .idle)
+    }
+
+    func testEnqueueAfterCancelWhileAJobIsInFlightClearsTheStoppedFlag() {
+        var state = SmartPreviewQueueState()
+        state.enqueue([target(1), target(2)])
+        _ = state.next()
+        state.cancel()
+        XCTAssertTrue(state.wasCancelled)
+        XCTAssertEqual(state.enqueue([target(5)]), 1)
+        XCTAssertFalse(state.wasCancelled, "new work: the run is no longer stopping")
+        XCTAssertEqual(state.droppedByCancel, 0)
+        state.finish(.built)
+        XCTAssertEqual(state.next()?.ownerID, 5)
+        state.finish(.built)
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(SmartPreviewFeedback.summary(state, automatic: false)?.kind, .done)
+        XCTAssertTrue(ActivityItem.buildingSmartPreviews(done: 0, total: 1, paused: false, stopping: state.wasCancelled).canCancel)
+    }
+
+    func testAnEnqueueThatAddsNothingKeepsTheStoppedFlag() {
+        var state = SmartPreviewQueueState()
+        state.enqueue([target(1), target(2)])
+        _ = state.next()
+        state.cancel()
+        XCTAssertEqual(state.enqueue([target(1)]), 0)
+        XCTAssertTrue(state.wasCancelled)
     }
 
     func testCancelDropsWaitingJobsButTheJobInFlightIsCounted() {

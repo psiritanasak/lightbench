@@ -30,9 +30,10 @@ enum LibraryFilterBarLayout {
     static let labelWidth: CGFloat = 110
     static let keywordWidth: CGFloat = 150
     static let personWidth: CGFloat = 140
-    /// The availability pop-up ("Any Availability" / "Has Smart Preview" / "Offline"). Not measured: a by-eye width that fits the longest
-    /// option at the menu font; it shows only while the catalog has Smart Previews or offline photos (or the filter is on).
-    static let availabilityWidth: CGFloat = 160
+    /// The availability pop-up ("Any Availability" / "Has Smart Preview" / "Offline"). Measured (offscreen NSHostingView, `.fixedSize()`, a
+    /// menu-style Picker with hidden label, all options present): 162.0 pt, rounded up to the next 10 pt. It shows only while the catalog has
+    /// Smart Previews or offline photos (or the filter is on).
+    static let availabilityWidth: CGFloat = 170
 
     enum Mode: Equatable {
         case full

@@ -123,6 +123,11 @@ struct SmartPreviewQueueState: Equatable, Sendable {
             pending.append(target)
             accepted += 1
         }
+        if accepted > 0, wasCancelled {
+            // New work after a Cancel (the job in flight was still finishing): the run is no longer "stopped".
+            wasCancelled = false
+            droppedByCancel = 0
+        }
         total += accepted
         if accepted > 0, phase == .idle { phase = .running }
         return accepted
@@ -145,7 +150,8 @@ struct SmartPreviewQueueState: Equatable, Sendable {
         case .originalUnavailable: unavailable += 1
         case .failed(let message): failures.append(message)
         }
-        if pending.isEmpty, phase == .running { phase = .idle }
+        // Idle whenever nothing is left, running or paused: a pause during the last job must not leave a stuck "paused" queue.
+        if pending.isEmpty { phase = .idle }
     }
 
     mutating func pause() {

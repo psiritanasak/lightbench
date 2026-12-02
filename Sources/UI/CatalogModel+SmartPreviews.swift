@@ -299,9 +299,9 @@ extension CatalogModel {
     /// Removes the oldest previews until the cache fits the Preferences cap. The previews of offline photos are kept (they are the only
     /// picture of those photos). Returns how many were removed.
     @discardableResult
-    func enforceSmartPreviewCap() async -> Int {
+    func enforceSmartPreviewCap(capBytesOverride: Int64? = nil) async -> Int {
         guard let database, let records = try? await database.allSmartPreviews() else { return 0 }
-        let cap = SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
+        let cap = capBytesOverride ?? SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
         let allPhotos = (try? await database.allPhotos()) ?? []
         let protected = smartPreviewSnapshot.protectedOwners(photos: allPhotos)
         let owners = SmartPreviewEviction.plan(records: records, capBytes: cap, protected: protected)

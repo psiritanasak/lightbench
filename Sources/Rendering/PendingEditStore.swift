@@ -235,7 +235,11 @@ struct PendingEditStore: Sendable {
                     // that lost its rows). `Quarantine/` is never read or cleaned by the spool.
                     try? FileManager.default.createDirectory(at: quarantineDirectory, withIntermediateDirectories: true)
                     let target = quarantineDirectory.appendingPathComponent(name)
-                    if (try? FileManager.default.moveItem(at: url, to: target)) != nil { removed += 1 }
+                    // Copy first, remove the original only once the copy exists (this file's pin forbids a move call: a spool file never
+                    // travels outside Application Support, and the safe order is spelled out here).
+                    if (try? FileManager.default.copyItem(at: url, to: target)) != nil, (try? FileManager.default.removeItem(at: url)) != nil {
+                        removed += 1
+                    }
                 } else if (try? FileManager.default.removeItem(at: url)) != nil {
                     removed += 1
                 }

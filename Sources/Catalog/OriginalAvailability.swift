@@ -73,11 +73,13 @@ enum ProbeVolume {
     static let externalRoots: Set<String> = ["volumes", "network", "net", "home"]
     static let exemptMountPoints: Set<String> = ["/", "/System/Volumes/Data"]
 
-    /// The kernel's current mount table (a snapshot from `getmntinfo`, which does not touch the mounted file systems with MNT_NOWAIT).
+    /// The kernel's current mount table: a snapshot from `getmntinfo_r_np` (the caller owns and frees the buffer, so concurrent probes
+    /// never share libc's static one; MNT_NOWAIT does not touch the mounted file systems).
     static func currentMounts() -> [Mount] {
         var table: UnsafeMutablePointer<statfs>?
-        let count = getmntinfo(&table, MNT_NOWAIT)
+        let count = getmntinfo_r_np(&table, MNT_NOWAIT)
         guard count > 0, let table else { return [] }
+        defer { free(table) }
         return (0..<Int(count)).map { index in
             let entry = table[index]
             let point = withUnsafePointer(to: entry.f_mntonname) {

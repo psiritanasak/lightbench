@@ -235,8 +235,8 @@ divergence grows at smaller scales), Calibration, Point Color. The Editor banner
   from unedited settings, that Keep Offline REPLACES the earlier saved edits, and names `PendingEdits/Conflicts/` for the backup.
 - `switchToOriginal` / `resolveOfflineConflict` capture the edit key and the Photo (carried in `OfflineEditConflict`), check
   `isStillOpenPreview` on entry and after every await, and never alert or reload for a different photo. After a successful flush the
-  state must equal the flushed snapshot with nothing pending, else the flush runs again (3 tries); the next spool write is then based
-  on the fingerprint of the file that pass wrote (`offlineBaseOverride`). Residual window: edits typed while the original is being
+  state must equal the flushed snapshot with nothing pending, else the flush runs again (3 tries); the next spool write passes an
+  explicit base (see "Spool base" below). Residual window: edits typed while the original is being
   reloaded (after the last check) are saved by the load's own flush into the spool, not the file.
 - `load(photo:)`'s `.unavailable` branch clears `isLoadingImage` and re-runs the RAW re-decode if one was cancelled by the token bump.
 - Retouch spot placement (`addRetouchSpot` both forms) refuses on a preview. Paste on a preview returns `.written` (never `.skipped` for
@@ -386,8 +386,15 @@ On-screen checklist
   catalog extension. `SmartPreviewWiringModifier` installs the environment from the catalog and sets
   `catalog.smartPreviews.openPreviewEditKey`.
 - The Editor tells the catalog (`env.didChange` -> `noteOfflineEditsChanged()`) after it spools an edit or finishes a switch / resolution.
-- The launch / mount pass SKIPS the edit key the Editor has open on a preview (`reconcileAll(skipping:)`; asked at the start of each
-  pass). If a pass that began earlier still flushes that key, the spool remembers the fingerprint it wrote (`FlushedBaseRegistry`) and the
-  next preview edit is based on it, so there is no false `.baseUnknown` conflict (tested both ways).
+- The launch / mount pass SKIPS the edit key the Editor has open on a preview (`reconcileAll(skippingProvider:)`, asked again before each
+  key, so a photo opened mid-pass is skipped too).
+- Spool base: the store NEVER invents a base (an earlier process-wide "last flushed fingerprint" registry was removed: it could hide a real
+  conflict, e.g. flush P, reopen P on its preview at defaults, edit: the file still held P's edits and would have been overwritten). The
+  Editor passes an explicit base for a NEW row: the fingerprint of the payload its current state comes from (the spool row it loaded, or
+  the last payload it spooled), per preview session, cleared by every load. A flush writes exactly those bytes, so a file equal to it
+  proves our own write landed (edit-after-flush in one session is clean). A fresh open with no spool row passes nil, so an existing
+  sidecar is a `.baseUnknown` conflict. Tests: the reopen repro, the pass-flushed-first route, and the clean cases. A row that already
+  exists keeps its own base; a newer payload left queued by `completeFlush` gets the flushed bytes' fingerprint in the same transaction.
+- `noteOfflineEditsChanged()` is debounced (0.75 s by eye). `ProbeVolume.currentMounts` uses `getmntinfo_r_np` (caller-owned buffer).
 - Editor Switch and the catalog's mount pass share one flusher instance, whose gate serialises them: a test runs both at once and the key
   is written exactly once.

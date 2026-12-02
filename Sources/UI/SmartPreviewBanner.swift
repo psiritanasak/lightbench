@@ -61,7 +61,7 @@ struct SmartPreviewConflictSheet: View {
             content: {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
                     Text(OfflineConflictText.explanation(for: conflict.reasonCase))
-                        .font(.caption).foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Picker("", selection: $choice) {
                         Text("Keep the edits made offline").tag(OfflineConflictChoice?.some(.keepOffline))
@@ -70,7 +70,7 @@ struct SmartPreviewConflictSheet: View {
                     .pickerStyle(.radioGroup)
                     .labelsHidden()
                     Text(OfflineConflictText.backupNote(for: conflict.reasonCase))
-                        .font(.caption).foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

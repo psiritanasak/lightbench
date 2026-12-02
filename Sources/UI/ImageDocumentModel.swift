@@ -474,6 +474,7 @@ final class ImageDocumentModel: ObservableObject {
         // `var`, not `let` — Phase 6 slice 7's decoder-version pin (below)
         // mutates this in place before it's committed to `editState` at
         // the bottom of this function.
+        var spooledFingerprint: String?
         let existingSidecarState: EditState?
         let persistedHistory: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?
         if previewRecord != nil, let env = smartPreviews {
@@ -484,6 +485,7 @@ final class ImageDocumentModel: ObservableObject {
             let spooled = await loadSpooledEdits(editKey: Photo.editKey(path: url.path, versionKey: versionKey), env: env)
             existingSidecarState = spooled?.state
             persistedHistory = spooled?.history
+            spooledFingerprint = spooled?.fingerprint
         } else {
             existingSidecarState = loadSidecarIfReachable(for: url, versionKey: versionKey)
             // The photo's persisted edit history (sidecar `_history`), if any and still consistent with its edits. Read OFF the
@@ -623,6 +625,7 @@ final class ImageDocumentModel: ObservableObject {
         sourceKind = previewRecord == nil ? .original : .smartPreview
         originalAvailableToSwitch = false
         offlineConflict = nil
+        offlineSessionBase = spooledFingerprint
         refusedEditKey = nil
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
@@ -686,6 +689,11 @@ final class ImageDocumentModel: ObservableObject {
     /// Spool writes run one after another, in the order the saves were requested.
     private var offlineSaveTail: Task<Void, Never>?
     private var historyIndexAtOpen = 0
+    /// The base fingerprint for the next spool row of this preview session: the fingerprint of the payload bytes the current state comes
+    /// from (the spool row this session loaded, or the last payload it spooled). A flush writes exactly those bytes, so a file equal
+    /// to it proves our own write landed. nil (a fresh open with no spool row) means unknown: a sidecar that exists then is a conflict.
+    /// Only used for a NEW row; a row that already exists keeps its own base. Reset by every load.
+    private var offlineSessionBase: String?
 
     /// nil when `feature` is available for the open photo; otherwise the reason to show (tooltip / caption). The ONE query every
     /// control and every model entry point uses (`SmartPreviewFeatureGate`).
@@ -701,7 +709,7 @@ final class ImageDocumentModel: ObservableObject {
 
     private func loadSpooledEdits(
         editKey: String, env: SmartPreviewEnvironment
-    ) async -> (state: EditState, history: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?)? {
+    ) async -> (state: EditState, history: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?, fingerprint: String)? {
         guard let row = try? await env.spool.pendingEdit(forEditKey: editKey), let payload = env.spool.payloadData(for: row),
               let state = try? JSONDecoder().decode(EditState.self, from: payload) else { return nil }
         let history = await Task.detached(priority: .userInitiated) { () -> (archive: HistoryArchive, encoder: HistoryArchive.Encoder)? in
@@ -710,7 +718,7 @@ final class ImageDocumentModel: ObservableObject {
             _ = encoder.jsonObject(for: archive)
             return (archive, encoder)
         }.value
-        return (state, history)
+        return (state, history, PendingEditFingerprint.of(payload))
     }
 
     /// The save of a preview session: the SAME bytes a sidecar write would produce (`_history` included) go to the spool, never to
@@ -734,12 +742,14 @@ final class ImageDocumentModel: ObservableObject {
             return
         }
         let photoID = currentPhotoRow?.id
+        let base = offlineSessionBase
+        offlineSessionBase = PendingEditFingerprint.of(payload)
         let steps = max(1, history.currentIndex - historyIndexAtOpen)
         let previous = offlineSaveTail
         offlineSaveTail = Task { [weak self] in
             await previous?.value
             do {
-                try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: nil)
+                try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base)
                 self?.publishSaveStatus(.waitingForOriginal(edits: steps), forPhotoAt: url, versionKey: versionKey)
                 env.didChange()
             } catch {

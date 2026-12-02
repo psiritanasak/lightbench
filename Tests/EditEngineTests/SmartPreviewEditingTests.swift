@@ -572,6 +572,49 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertEqual(onDisk.exposureEV, 1)
     }
 
+    /// The reported repro: flush P, go offline again, reopen P on its preview (it opens at defaults: the offline sidecar cannot be
+    /// read), edit. The file still holds the flushed edits, so this must end in a conflict, never a silent overwrite.
+    func testReopeningAfterAFlushAndEditingFromDefaultsIsAConflictNotAnOverwrite() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        let other = try await makePhoto(name: "IMG_Y.jpg")
+        await doc.load(photo: other) // closing P settles its debounced save into the spool first
+        try bringOriginalBack(photo)
+        let flushed = await env.flusher.reconcile(editKey: photo.editKey)
+        XCTAssertEqual(flushed, .flushed)
+        let saved = try Data(contentsOf: sidecar(of: photo))
+        probe.current = .unreachable(.volumeOffline)
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sourceKind, .smartPreview)
+        XCTAssertEqual(doc.editState.exposureEV, 0, "the preview opens at defaults")
+        doc.editState.contrast = 0.3
+        doc.saveSidecarNowForTesting()
+        await doc.waitForOfflineSavesForTesting()
+        probe.current = .reachable
+        let outcome = await env.flusher.reconcile(editKey: photo.editKey)
+        XCTAssertEqual(outcome, .conflict(.baseUnknown))
+        XCTAssertEqual(try Data(contentsOf: sidecar(of: photo)), saved, "the saved edits were not replaced")
+    }
+
+    /// Second route: the background pass flushes the row BEFORE the Editor reads the spool, which then finds nothing.
+    func testAPassThatFlushedBeforeTheEditorOpenedStillLeavesAConflictForDefaultsEdits() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        let other = try await makePhoto(name: "IMG_X.jpg")
+        await doc.load(photo: other) // leave P
+        try bringOriginalBack(photo)
+        let flushed = await env.flusher.reconcileAll()
+        XCTAssertEqual(flushed[photo.editKey], .flushed)
+        probe.current = .unreachable(.volumeOffline)
+        await doc.load(photo: photo)
+        doc.editState.contrast = 0.3
+        doc.saveSidecarNowForTesting()
+        await doc.waitForOfflineSavesForTesting()
+        probe.current = .reachable
+        let outcome = await env.flusher.reconcile(editKey: photo.editKey)
+        XCTAssertEqual(outcome, .conflict(.baseUnknown))
+    }
+
     func testABackgroundPassSkipsTheKeyTheEditorHasOpen() async throws {
         let photo = try await makePhoto()
         try await editOffline(photo, exposure: 1)

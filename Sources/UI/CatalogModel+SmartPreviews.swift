@@ -25,6 +25,7 @@ final class SmartPreviewsCenter {
     /// Installed by `SmartPreviewWiringModifier`.
     var openPreviewEditKey: @MainActor () -> String? = { nil }
     var passTask: Task<Void, Never>?
+    var noteDebounce: Task<Void, Never>?
     var rerunRequested = false
     var manualRerunRequested = false
     /// Problems already announced this session (`OfflineEditsFeedback`).
@@ -150,8 +151,9 @@ extension CatalogModel {
             repeat {
                 center.rerunRequested = false
                 center.manualRerunRequested = false
-                let skipped = center.openPreviewEditKey().map { Set([$0]) } ?? []
-                let outcomes = await flusher.reconcileAll(skipping: skipped)
+                let outcomes = await flusher.reconcileAll(skippingProvider: {
+                    await MainActor.run { center.openPreviewEditKey().map { Set([$0]) } ?? [] }
+                })
                 guard let self else { return }
                 let report = OfflineEditsFeedback.make(outcomes: outcomes, alreadyAnnounced: center.announced, manual: manualPass)
                 center.announced = report.announced
@@ -173,8 +175,15 @@ extension CatalogModel {
     }
 
     /// For the Editor: an edit was enqueued or resolved.
+    /// Debounced: every spooled edit would otherwise probe every mounted volume again.
     func noteOfflineEditsChanged() {
-        Task { await refreshSmartPreviewSnapshot() }
+        let center = smartPreviews
+        center.noteDebounce?.cancel()
+        center.noteDebounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.refreshSmartPreviewSnapshot()
+        }
     }
 
     // MARK: - Snapshot

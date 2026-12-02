@@ -473,9 +473,24 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertNil(gone)
     }
 
-    /// The editor's spool rows start with an UNKNOWN base (nil). An edit that lands right after a flush removed the row must be
-    /// compared against the file that flush wrote, not against "unknown" (which would read as a conflict with our own write).
-    func testAnEditAfterAFlushWithAnUnknownBaseIsNotAFalseConflict() async throws {
+    /// The store never invents a base: a new row with no base of its own stays unknown, so a file that exists reads as a conflict
+    /// (even one this app flushed earlier: only the caller, which knows what it spooled, can vouch for a file).
+    func testAnEditAfterAFlushWithNoExplicitBaseIsAConflictNotASilentOverwrite() async throws {
+        let key = photo.path
+        let first = try payload(0.5)
+        try await store.enqueue(editKey: key, photoId: 1, payload: first, baseSidecarFingerprint: nil)
+        probe.isOnline = true
+        let one = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(one, .flushed)
+        let queued = try await store.enqueue(editKey: key, photoId: 1, payload: try payload(0.9), baseSidecarFingerprint: nil)
+        XCTAssertNil(queued.baseSidecarFingerprint)
+        let two = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(two, .conflict(.baseUnknown))
+        XCTAssertEqual(try Data(contentsOf: sidecar), first, "the file the flush wrote is untouched")
+    }
+
+    /// The caller that spooled `first` knows the flush wrote exactly those bytes, so it may pass their fingerprint as the base.
+    func testAnEditAfterAFlushWithTheExplicitBaseOfWhatWasFlushedIsClean() async throws {
         let key = photo.path
         let first = try payload(0.5)
         let second = try payload(0.9)
@@ -483,10 +498,9 @@ final class PendingEditFlusherTests: XCTestCase {
         probe.isOnline = true
         let one = await flusher.reconcile(editKey: key)
         XCTAssertEqual(one, .flushed)
-        let queued = try await store.enqueue(editKey: key, photoId: 1, payload: second, baseSidecarFingerprint: nil)
-        XCTAssertEqual(queued.baseSidecarFingerprint, PendingEditFingerprint.of(first))
+        try await store.enqueue(editKey: key, photoId: 1, payload: second, baseSidecarFingerprint: PendingEditFingerprint.of(first))
         let two = await flusher.reconcile(editKey: key)
-        XCTAssertEqual(two, .flushed, "no conflict with the file this app just wrote")
+        XCTAssertEqual(two, .flushed)
         XCTAssertEqual(try Data(contentsOf: sidecar), second)
     }
 

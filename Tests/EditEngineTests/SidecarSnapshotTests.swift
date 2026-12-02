@@ -105,7 +105,6 @@ final class SidecarSnapshotTests: XCTestCase {
         catalog.smartPreviews.snapshotAccess = access
         catalog.smartPreviews.sidecarSnapshots = store
         catalog.smartPreviews.store = SmartPreviewStore(directory: dir.appendingPathComponent("store"))
-        catalog.smartPreviews.snapshotSaveDelay = 0.01
         let spool = PendingEditStore(directory: dir.appendingPathComponent("spool"), database: db)
         env = SmartPreviewEnvironment(
             database: db, store: catalog.smartPreviews.store, spool: spool,

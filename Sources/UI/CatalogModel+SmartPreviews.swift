@@ -64,12 +64,8 @@ final class SmartPreviewsCenter {
     var sidecarSnapshots: SidecarSnapshotStore?
     /// Folder access for reading an edit file (never prompts). nil = the real `SidecarPendingEditAccess`; tests inject their own.
     var snapshotAccess: (any PendingEditFolderAccess)?
-    /// One debounce per edit key for the capture that follows an online save.
-    var snapshotSaveDebounce: [String: Task<Void, Never>] = [:]
     var snapshotRefreshTask: Task<Void, Never>?
     var snapshotRefreshRerun = false
-    /// Seconds an online save waits before its baseline is refreshed (by eye: a slider drag saves about once a second).
-    var snapshotSaveDelay: TimeInterval = 1.0
 }
 
 extension CatalogModel {
@@ -97,7 +93,8 @@ extension CatalogModel {
             guard let self else { return }
             await self.refreshSmartPreviewSnapshot()
             await self.runOfflineEditsPass(manual: false)
-            await self.refreshSidecarSnapshots()
+            // Detached: a slow or offline volume must never hold up cap, GC and orphan cleanup.
+            Task { await self.refreshSidecarSnapshots() }
             if clean { await self.cleanOfflineEditsOrphans() }
             await self.enforceSmartPreviewCap()
             await self.collectSmartPreviewGarbage()

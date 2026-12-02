@@ -118,9 +118,14 @@ enum LibraryFilterSort {
         personFilter: Int64? = nil,
         personIDsByPhotoID: [Int64: Set<Int64>] = [:],
         metadataByPhotoID: [Int64: PhotoMetadata] = [:],
-        infoByPhotoID: [Int64: PhotoInfo] = [:]
+        infoByPhotoID: [Int64: PhotoInfo] = [:],
+        availabilityFilter: LibraryAvailabilityFilter = .all,
+        availability: SmartPreviewSnapshot = SmartPreviewSnapshot()
     ) -> [Photo] {
         var result = photos
+        if availabilityFilter != .all {
+            result = result.filter { availabilityFilter.matches($0, snapshot: availability) }
+        }
         if let personFilter {
             // A photo with no entry has no assigned face: it is never "a photo of" anyone.
             result = result.filter { photo in photo.id.flatMap { personIDsByPhotoID[$0] }?.contains(personFilter) == true }
@@ -189,6 +194,7 @@ struct LibraryFilterState: Equatable {
     var keywordFilterID: Int64?
     var searchText = ""
     var personFilterID: Int64?
+    var availabilityFilter = LibraryAvailabilityFilter.all
 
     var isRatingActive: Bool { minimumRating > 0 }
     var isFlagActive: Bool { flagFilter != .all }
@@ -196,16 +202,17 @@ struct LibraryFilterState: Equatable {
     var isKeywordActive: Bool { keywordFilterID != nil }
     var isSearchActive: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPersonActive: Bool { personFilterID != nil }
+    var isAvailabilityActive: Bool { availabilityFilter != .all }
 
     var activeCount: Int {
-        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isSearchActive, isPersonActive].filter { $0 }.count
+        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isSearchActive, isPersonActive, isAvailabilityActive].filter { $0 }.count
     }
     var isActive: Bool { activeCount > 0 }
 
-    /// The active filters that live in the narrow filter bar's "Filters" menu: rating, flag, label, keyword, person. SEARCH is excluded
+    /// The active filters that live in the narrow filter bar's "Filters" menu: rating, flag, label, keyword, person, availability. SEARCH is excluded
     /// because the search field stays visible in every layout. Invariant: `activeCount == menuFilterCount + (isSearchActive ? 1 : 0)`.
     var menuFilterCount: Int {
-        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isPersonActive].filter { $0 }.count
+        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isPersonActive, isAvailabilityActive].filter { $0 }.count
     }
 }
 

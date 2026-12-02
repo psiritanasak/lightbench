@@ -46,6 +46,8 @@ struct EditorFilmstripView: View {
                             badgeLabel: StackCellPresentation.badgeAccessibilityLabel(for: item),
                             cellSize: cellSize,
                             thumbnailRevision: catalog.thumbnailRevisions[item.photo.editKey, default: 0],
+                            availability: catalog.smartPreviewSnapshot.badge(for: item.photo),
+                            pendingEdit: catalog.smartPreviewSnapshot.pendingStatus(for: item.photo),
                             onTap: { onSelect(item.photo) }
                         )
                         .id(item.cellID)
@@ -100,6 +102,9 @@ private struct FilmstripCell: View {
     /// edit or a reset of the OPEN photo invalidates its thumbnail while this cell is on screen showing the same photo, which a task keyed
     /// on the photo alone never notices (the strip kept the old brightness until you went back to the Library).
     let thumbnailRevision: Int
+    /// Smart Preview availability / offline-edit state, read by the observed parent (this cell's `catalog` is not observed).
+    let availability: SmartPreviewBadge?
+    let pendingEdit: PendingEditStatus?
     let onTap: () -> Void
 
     @State private var image: CGImage?
@@ -151,6 +156,9 @@ private struct FilmstripCell: View {
                 .stroke(Theme.selectedOutline, lineWidth: isCurrent ? 2 : 0)
         )
         .overlay(alignment: .topTrailing) { stackBadge }
+        .overlay(alignment: .bottomLeading) {
+            SmartPreviewChip(badge: availability, pending: pendingEdit, compact: true)
+        }
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         // D6 (IMPROVEMENTS.md): same gap as `LibraryThumbnailCell` — an
@@ -160,7 +168,8 @@ private struct FilmstripCell: View {
         // .ignore` (not `.contain`) since this cell, unlike the Library
         // grid's, has no child controls of its own to preserve.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel((isMissing ? "\(photo.filename), missing" : photo.filename) + (badgeLabel.isEmpty ? "" : ", \(badgeLabel)"))
+        .accessibilityLabel((isMissing ? "\(photo.filename), missing" : photo.filename) + (badgeLabel.isEmpty ? "" : ", \(badgeLabel)")
+            + ([availability?.title, pendingEdit?.chipTitle].compactMap { $0 }).map { ", \($0)" }.joined())
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { onTap() }
         .task(id: FilmstripThumbnailKey(editKey: photo.editKey, revision: thumbnailRevision)) {

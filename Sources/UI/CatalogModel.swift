@@ -265,6 +265,16 @@ final class CatalogModel: ObservableObject {
     @Published var activeWatchedFolderPaths: Set<String> = []
     let watchedFolders = WatchedFolderCenter()
 
+    /// Smart Previews (offline editing), see `CatalogModel+SmartPreviews.swift`. The snapshot says which photos are offline, which have a
+    /// usable preview and which have offline edits waiting; it is replaced as one value, off-main-built, and read by the grid, the
+    /// filmstrip, the filter and the menu gates (a lookup, never a disk read). Written only by that file.
+    @Published var smartPreviewSnapshot = SmartPreviewSnapshot()
+    /// The build queue has work (running or paused): mirrors `smartPreviews.queue.isBusy` for views that only observe this model.
+    @Published var smartPreviewQueueBusy = false
+    /// The Library filter "Has Smart Preview / Offline". Not part of a smart collection (like sort).
+    @Published var availabilityFilter = LibraryAvailabilityFilter.all
+    let smartPreviews = SmartPreviewsCenter()
+
     /// Finished results other models post for the window's one `feedbackAlert` to take (toast or alert by kind). Several can arrive in one
     /// turn and none is merged away; the window empties the list as it takes them.
     @Published var postedFeedback: [Feedback] = []
@@ -306,7 +316,9 @@ final class CatalogModel: ObservableObject {
             personFilter: personFilterID,
             personIDsByPhotoID: personIDsByPhotoID,
             metadataByPhotoID: metadataByPhotoID,
-            infoByPhotoID: infoForSearch(searchText)
+            infoByPhotoID: infoForSearch(searchText),
+            availabilityFilter: availabilityFilter,
+            availability: smartPreviewSnapshot
         )
     }
 
@@ -362,7 +374,8 @@ final class CatalogModel: ObservableObject {
     /// The current filter fields as a value (sort excluded): what the filter bar checks for its "active" cue.
     var libraryFilterState: LibraryFilterState {
         LibraryFilterState(minimumRating: minimumRating, flagFilter: flagFilter, labelFilter: labelFilter,
-                           keywordFilterID: keywordFilterID, searchText: searchText, personFilterID: personFilterID)
+                           keywordFilterID: keywordFilterID, searchText: searchText, personFilterID: personFilterID,
+                           availabilityFilter: availabilityFilter)
     }
 
     /// The filter bar's Clear button: resets the five filters but KEEPS the sort order (`clearLibraryFilters` below resets it too).
@@ -373,6 +386,7 @@ final class CatalogModel: ObservableObject {
         keywordFilterID = nil
         searchText = ""
         personFilterID = nil
+        availabilityFilter = .all
     }
 
     /// Resets all five sort/filter/search fields to their defaults — the
@@ -386,6 +400,7 @@ final class CatalogModel: ObservableObject {
         keywordFilterID = nil
         searchText = ""
         personFilterID = nil
+        availabilityFilter = .all
     }
 
     /// `nil` until the background open+migrate in `init()` completes (or
@@ -569,9 +584,12 @@ final class CatalogModel: ObservableObject {
                 }
                 await self?.refresh()
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startWatchedFolders() } }
-                if let report = CatalogRestoreReportStore.shared.take() {
+                let restoreReport = CatalogRestoreReportStore.shared.take()
+                if let report = restoreReport {
                     await MainActor.run { self?.catalogFeedback = report.feedback }
                 }
+                // Smart Previews: the one offline-edit flusher, the volume observers and (unless this launch restored a catalog) the spool cleanup.
+                if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startSmartPreviews(restoreReport: restoreReport) } }
             } catch {
                 await MainActor.run {
                     self?.initError = error
@@ -666,6 +684,7 @@ final class CatalogModel: ObservableObject {
         let result = try await database.importCopiedFiles(urls, under: root)
         await refresh()
         await autoReadXMP(newerThan: before)
+        await smartPreviewsAfterImport(newerThan: before)
         return (result, warning)
     }
 
@@ -687,6 +706,7 @@ final class CatalogModel: ObservableObject {
         let result = try await database.importCopiedFiles(urls, under: parent)
         await refresh()
         await autoReadXMP(newerThan: before)
+        await smartPreviewsAfterImport(newerThan: before)
         return (result, warning)
     }
 
@@ -705,6 +725,7 @@ final class CatalogModel: ObservableObject {
         scheduleRefreshAfterWrites()
         await settleWrites()
         await watchedAutoReadXMP(newerThan: before, database: database)
+        await smartPreviewsAfterImport(newerThan: before)
         return result
     }
 
@@ -750,6 +771,7 @@ final class CatalogModel: ObservableObject {
                             let result = try await database.importFolderTree(node)
                             await self?.refresh()
                             await self?.autoReadXMP(newerThan: before)
+                            await self?.smartPreviewsAfterImport(newerThan: before)
                             outcome = .imported(result)
                         } else {
                             outcome = .noPhotos
@@ -760,6 +782,7 @@ final class CatalogModel: ObservableObject {
                         let result = try await database.importPhotos(at: urls)
                         await self?.refresh()
                         await self?.autoReadXMP(newerThan: before)
+                        await self?.smartPreviewsAfterImport(newerThan: before)
                         outcome = .imported(result)
                     }
                 } catch {
@@ -1836,6 +1859,7 @@ final class CatalogModel: ObservableObject {
     /// the saved one and the grid would no longer show exactly what was saved). The sort order is left as the user set it. The
     /// person filter is saved as the person criterion, so it is cleared too.
     private func clearSavedFilterCriteria() {
+        availabilityFilter = .all
         personFilterID = nil
         minimumRating = 0
         flagFilter = .all

@@ -28,6 +28,9 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let toolPanelOpenSections = "prefs.v1.toolPanelOpenSections"
         static let pasteSyncGroups = "prefs.v1.pasteSyncGroups"
         static let watchedFolderPaths = "prefs.v1.watchedFolderPaths"
+        static let smartPreviewsBuildOnImport = "prefs.v1.smartPreviewsBuildOnImport"
+        static let smartPreviewLongEdge = "prefs.v1.smartPreviewLongEdge"
+        static let smartPreviewCapMegabytes = "prefs.v1.smartPreviewCapMegabytes"
     }
 
     let defaults: UserDefaults
@@ -67,6 +70,25 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var showPhotosInSubfolders: Bool {
         get { bool(Key.showPhotosInSubfolders, default: false) }
         nonmutating set { defaults.set(newValue, forKey: Key.showPhotosInSubfolders) }
+    }
+
+    /// Smart Previews: build one for each photo as it is imported (a drop, a copy, a watched folder too). Off by default: a build reads every
+    /// new original in full, which is slow for RAW files and unwanted by most users.
+    var smartPreviewsBuildOnImport: Bool {
+        get { bool(Key.smartPreviewsBuildOnImport, default: false) }
+        nonmutating set { defaults.set(newValue, forKey: Key.smartPreviewsBuildOnImport) }
+    }
+
+    /// Smart Previews: the long edge of a NEW preview, in pixels (`SmartPreviewSettings.longEdgeChoices`). Anything else reads as the default.
+    var smartPreviewLongEdge: Int {
+        get { SmartPreviewSettings.normalizedLongEdge(defaults.object(forKey: Key.smartPreviewLongEdge) as? Int ?? SmartPreviewSettings.defaultLongEdge) }
+        nonmutating set { defaults.set(SmartPreviewSettings.normalizedLongEdge(newValue), forKey: Key.smartPreviewLongEdge) }
+    }
+
+    /// Smart Previews: the cache size cap in megabytes (`SmartPreviewSettings.capChoicesMB`; 0 = no limit). Anything else reads as the default.
+    var smartPreviewCapMegabytes: Int {
+        get { SmartPreviewSettings.normalizedCapMB(defaults.object(forKey: Key.smartPreviewCapMegabytes) as? Int ?? SmartPreviewSettings.defaultCapMB) }
+        nonmutating set { defaults.set(SmartPreviewSettings.normalizedCapMB(newValue), forKey: Key.smartPreviewCapMegabytes) }
     }
 
     /// Library: folders (by path) marked "Watch for New Photos". Default none; a value of the wrong type reads as none; stored sorted and de-duplicated.

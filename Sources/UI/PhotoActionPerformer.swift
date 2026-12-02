@@ -29,6 +29,7 @@ extension PhotoActionContext {
         context.trashBusy = catalog.trashBusy
         context.keywordSheetOpen = catalog.keywordSheetPhotoIDs != nil; context.infoSheetOpen = catalog.infoSheetPhotoIDs != nil; context.duplicatesSheetOpen = catalog.duplicatesSheetPresented; context.peopleSheetOpen = catalog.peopleSheetPresented; context.autoStackSheetOpen = catalog.autoStackSheetPresented; context.autoStackWorking = catalog.autoStack.isWorking
         context.hasCollections = !catalog.collections.isEmpty
+        context.smartPreviewQueueBusy = catalog.smartPreviewQueueBusy
         return context
     }
 }
@@ -64,6 +65,7 @@ extension PhotoActionTarget {
         target.count = count
         target.visibleCount = shown.count
         target.virtualCopyCount = shown.count
+        target.offlineCount = catalog.smartPreviewSnapshot.offlineCount(ids: shown.compactMap(\.id))
         target.isOpenPhoto = openEditKey.map { key in shown.contains { $0.editKey == key } } ?? false
         target.ratings = Set(shown.map(\.rating))
         target.flags = Set(shown.map(\.flagStatus))
@@ -94,6 +96,7 @@ extension PhotoActionTarget {
                 let shown = catalog.selectedPhotosInDisplayedGrid
                 shownCount = shown.count
                 target.visibleCount = shownCount
+                target.offlineCount = catalog.smartPreviewSnapshot.offlineCount(ids: shown.compactMap(\.id))
                 // For the Rating / Flag / Label checkmarks (one value across the visible selection checks it); already computed above.
                 target.ratings = Set(shown.map(\.rating))
                 target.flags = Set(shown.map(\.flagStatus))
@@ -191,6 +194,12 @@ struct PhotoActionPerformer {
             catalog.xmpRequested = .write
         case .readXMP:
             catalog.xmpRequested = .read
+        case .buildSmartPreviews:
+            // The photos the Library shows that are selected (a cell menu on an unselected cell has just selected that cell).
+            catalog.buildSmartPreviews(for: catalog.selectedPhotosInDisplayedGrid, automatic: false)
+        case .discardSmartPreviews:
+            let photos = catalog.selectedPhotosInDisplayedGrid
+            Task { await catalog.discardSmartPreviews(for: photos) }
         case .renameFiles:
             // Only REQUESTS, like the menu bar: `ContentView` performs it with its providers after the busy-tool check.
             renameModel.request = .rename

@@ -5,7 +5,7 @@ import Foundation
 /// One long-running action the activity strip lists (Export, Enhance, the folder import, the five Library tools). Pure: the strip only draws these.
 struct ActivityItem: Equatable, Identifiable, Sendable {
     /// Declaration order is the strip's row order (`ActivityItem.ordered`).
-    enum Kind: String, CaseIterable, Sendable { case export, enhance, importFolders, merge, xmp, trash, backup, importCopy }
+    enum Kind: String, CaseIterable, Sendable { case export, enhance, importFolders, merge, xmp, trash, backup, importCopy, smartPreviews }
     enum Progress: Equatable, Sendable {
         case indeterminate
         case steps(done: Int, total: Int)
@@ -53,6 +53,13 @@ struct ActivityItem: Equatable, Identifiable, Sendable {
         total > 0
             ? ActivityItem(kind: .importCopy, text: "Copying photos… \(done) of \(total)", progress: .steps(done: done, total: total), canCancel: false)
             : ActivityItem(kind: .importCopy, text: "Copying photos…", progress: .indeterminate, canCancel: false)
+    }
+
+    /// Smart Preview builds: a count of photos done, with Cancel (a stop is honoured between photos).
+    static func buildingSmartPreviews(done: Int, total: Int, paused: Bool, stopping: Bool) -> ActivityItem {
+        let text = stopping ? "Stopping Smart Previews\u{2026} \(done) of \(total) done"
+            : (paused ? "Smart Previews paused \u{2014} \(done) of \(total)" : "Building Smart Previews\u{2026} \(done) of \(total)")
+        return ActivityItem(kind: .smartPreviews, text: text, progress: .steps(done: done, total: max(total, 1)), canCancel: !stopping)
     }
 
     /// Rows sorted into `Kind` order, one per kind (the last of two with the same kind wins).

@@ -26,6 +26,20 @@ extension CatalogDatabase {
         }
     }
 
+    /// Removes exactly these rows: a row is deleted only while it still has the given cache key, so a preview rebuilt since the caller
+    /// read it (new key, same owner) is never removed. Returns how many existed.
+    @discardableResult
+    func deleteSmartPreviews(matching pairs: [(ownerID: Int64, cacheKey: String)]) async throws -> Int {
+        try await dbQueue.write { db in
+            var removed = 0
+            for pair in pairs {
+                try db.execute(sql: "DELETE FROM smart_preview WHERE photoId = ? AND cacheKey = ?", arguments: [pair.ownerID, pair.cacheKey])
+                removed += db.changesCount
+            }
+            return removed
+        }
+    }
+
     func deleteAllSmartPreviews() async throws {
         try await dbQueue.write { db in _ = try SmartPreviewRecord.deleteAll(db) }
     }

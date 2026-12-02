@@ -73,6 +73,43 @@ final class LibraryFilterBarRenderTests: XCTestCase {
         XCTAssertEqual(width, L.fullRowWidth(showsPeople: false), accuracy: 0.5)
     }
 
+    func testTheFullRowWithTheAvailabilityPopUpMatchesTheLayoutFunction() async throws {
+        let catalog = try await makeCatalog()
+        catalog.smartPreviewSnapshot = SmartPreviewSnapshot(previewOwnerIDs: [1])
+        let width = fitting(.full, catalog: catalog).width
+        print("FILTER BAR full+availability fittingSize.width=\(width) expected=\(L.fullRowWidth(showsPeople: false, showsAvailability: true))")
+        XCTAssertEqual(width, L.fullRowWidth(showsPeople: false, showsAvailability: true), accuracy: 0.5)
+        catalog.smartPreviewSnapshot = SmartPreviewSnapshot()
+        XCTAssertEqual(fitting(.full, catalog: catalog).width, L.fullRowWidth(showsPeople: false), accuracy: 0.5, "hidden when nothing qualifies")
+    }
+
+    func testTheCollapsedRowStillFitsWithTheAvailabilityFilterActive() async throws {
+        let catalog = try await makeCatalog()
+        catalog.smartPreviewSnapshot = SmartPreviewSnapshot(previewOwnerIDs: [1])
+        catalog.minimumRating = 3; catalog.flagFilter = .picked; catalog.labelFilter = .red
+        catalog.keywordFilterID = 1; catalog.personFilterID = 1; catalog.availabilityFilter = .offline
+        XCTAssertEqual(catalog.libraryFilterState.menuFilterCount, 6)
+        let collapsed = fitting(.collapsed, catalog: catalog).width
+        print("FILTER BAR collapsed+availability fittingSize.width=\(collapsed)")
+        XCTAssertLessThanOrEqual(collapsed, 560)
+        let threshold = L.fullRowWidth(showsPeople: false, showsAvailability: true)
+        XCTAssertEqual(differing(render(.adaptive, catalog: catalog, width: threshold - 8), render(.collapsed, catalog: catalog, width: threshold - 8)), 0)
+        XCTAssertEqual(differing(render(.adaptive, catalog: catalog, width: threshold + 8), render(.full, catalog: catalog, width: threshold + 8)), 0)
+    }
+
+    /// The pop-up is as wide as its longest option: measure the real menu-style picker with every option present.
+    func testTheAvailabilityPopUpsNaturalWidthFitsItsSlot() throws {
+        let picker = Picker("Availability", selection: .constant(LibraryAvailabilityFilter.all)) {
+            ForEach(LibraryAvailabilityFilter.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.menu).labelsHidden().fixedSize()
+        let (hosting, window) = host(picker, width: 600)
+        let natural = hosting.fittingSize.width
+        window.orderOut(nil)
+        print("FILTER BAR availability pop-up natural width=\(natural) slot=\(L.availabilityWidth)")
+        XCTAssertLessThanOrEqual(natural, L.availabilityWidth)
+    }
+
     func testTheFullRowWithPeopleMatchesTheLayoutFunction() async throws {
         let catalog = try await makeCatalog()
         _ = try await catalog.database?.createPerson(name: "Ann")

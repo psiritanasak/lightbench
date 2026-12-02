@@ -1358,7 +1358,10 @@ struct ContentView: View {
                 sheetPresented: anySheetPresented,
                 activities: activityItems,
                 tools: catalog.activity,
-                onCancel: { kind in if kind == .export { exportModel.cancelExport() } }
+                onCancel: { kind in
+                    if kind == .export { exportModel.cancelExport() }
+                    if kind == .smartPreviews { catalog.cancelSmartPreviews() }
+                }
             ))
     }
 

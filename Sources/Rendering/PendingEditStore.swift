@@ -237,10 +237,11 @@ struct PendingEditStore: Sendable {
     }
 
     /// Removes payload files in the spool folder that no row refers to (left by a crash between writing a file and saving its row,
-    /// or by a failed delete) and are older than `grace` (so a file an in-flight enqueue just wrote is never touched). Only
+    /// or by a failed delete) and are older than `grace` (so a file an in-flight enqueue just wrote is never touched). With a
+    /// `quarantineDirectory` they are moved there instead of deleted. Only
     /// valid payload names at the top level are considered: `Conflicts/` and anything else is left alone. Returns the count.
     @discardableResult
-    func cleanOrphans(grace: TimeInterval = 600, now: Date = Date()) async throws -> Int {
+    func cleanOrphans(grace: TimeInterval = 600, now: Date = Date(), quarantineDirectory: URL? = nil) async throws -> Int {
         try await mutex.withLock {
             let referenced = Set(try await database.allPendingEdits().map(\.payloadFile))
             let urls = (try? FileManager.default.contentsOfDirectory(
@@ -252,7 +253,19 @@ struct PendingEditStore: Sendable {
                 let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
                 guard values?.isRegularFile == true, let modified = values?.contentModificationDate,
                       now.timeIntervalSince(modified) >= grace else { continue }
-                if (try? FileManager.default.removeItem(at: url)) != nil { removed += 1 }
+                if let quarantineDirectory {
+                    // Moved, not deleted: a payload nothing refers to may still be the only copy of someone's offline edits (a catalog
+                    // that lost its rows). `Quarantine/` is never read or cleaned by the spool.
+                    try? FileManager.default.createDirectory(at: quarantineDirectory, withIntermediateDirectories: true)
+                    let target = quarantineDirectory.appendingPathComponent(name)
+                    // Copy first, remove the original only once the copy exists (this file's pin forbids a move call: a spool file never
+                    // travels outside Application Support, and the safe order is spelled out here).
+                    if (try? FileManager.default.copyItem(at: url, to: target)) != nil, (try? FileManager.default.removeItem(at: url)) != nil {
+                        removed += 1
+                    }
+                } else if (try? FileManager.default.removeItem(at: url)) != nil {
+                    removed += 1
+                }
             }
             return removed
         }

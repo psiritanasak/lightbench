@@ -106,6 +106,20 @@ struct LibraryFilterBar: View {
         .accessibilityLabel("Person")
     }
 
+    private func availabilityPicker(_ style: some PickerStyle) -> some View {
+        Picker("Availability", selection: $catalog.availabilityFilter) {
+            ForEach(LibraryAvailabilityFilter.allCases) { option in
+                Text(option.label).tag(option)
+            }
+        }
+        .pickerStyle(style)
+        .labelsHidden()
+        .accessibilityLabel("Availability")
+    }
+
+    /// The availability filter is offered only when it can matter: a Smart Preview or an offline photo exists, or it is already on.
+    private var showsAvailability: Bool { catalog.smartPreviewSnapshot.hasAnyData || catalog.availabilityFilter != .all }
+
     // MARK: Pieces
 
     private func searchField(collapsed: Bool) -> some View {
@@ -162,6 +176,9 @@ struct LibraryFilterBar: View {
             if !visiblePeople.isEmpty {
                 personPicker(.menu).background(chip(state.isPersonActive)).frame(width: L.personWidth, alignment: .leading)
             }
+            if showsAvailability {
+                availabilityPicker(.menu).background(chip(state.isAvailabilityActive)).frame(width: L.availabilityWidth, alignment: .leading)
+            }
             clearSlot(isActive: state.isActive)
         }
         .padding(.horizontal, L.horizontalPadding)
@@ -178,6 +195,7 @@ struct LibraryFilterBar: View {
                 Menu("Label") { labelPicker(.inline) }
                 Menu("Keyword") { keywordPicker(.inline) }
                 if !visiblePeople.isEmpty { Menu("Person") { personPicker(.inline) } }
+                if showsAvailability { Menu("Availability") { availabilityPicker(.inline) } }
             } label: {
                 Label(L.filtersTitle(count: count), systemImage: "line.3.horizontal.decrease.circle")
             }

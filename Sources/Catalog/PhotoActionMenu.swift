@@ -13,6 +13,7 @@ enum PhotoActionID: String, CaseIterable, Sendable {
     case openInEditor, ratingMenu, flagMenu, labelMenu, collectionMenu, editKeywords, editInfo, copySettings, pasteSettings
     case stackMenu, stackSelected, unstack, makeCover, removeFromStack, createVirtualCopy
     case mergeMenu, mergeHDR, mergePanorama, metadataMenu, writeXMP, readXMP
+    case buildSmartPreviews, discardSmartPreviews
     case renameFiles, locate, removeFromLibrary, moveToTrash, export, clearSelection
 }
 
@@ -61,6 +62,8 @@ struct PhotoActionContext: Equatable, Sendable {
     var autoStackWorking = false
     /// `!catalog.collections.isEmpty`.
     var hasCollections = false
+    /// `catalog.smartPreviews.isBusy`: the Smart Preview build queue has work (running or paused).
+    var smartPreviewQueueBusy = false
 
     /// Any of the five Library sheets is up.
     var sheetUp: Bool { keywordSheetOpen || infoSheetOpen || duplicatesSheetOpen || peopleSheetOpen || autoStackSheetOpen }
@@ -92,6 +95,10 @@ struct PhotoActionTarget: Equatable, Sendable {
     /// ⇧⌘C copies the open photo's live state unless the Library shows exactly one selected photo, which is then read from its saved
     /// edits: `PhotoActionMenu.copySource`); a cell or selection-bar target sets it only when the open photo is among the target's photos.
     var isOpenPhoto = false
+    /// How many of the target's SHOWN photos have an offline original (`SmartPreviewSnapshot.offlineCount`, from the last availability
+    /// snapshot: a lookup, never a disk read). Gates Export (all offline), Merge (any offline), Build and Discard Smart Previews. Counted over
+    /// the same photos as `visibleCount`, so the comparison `offlineCount < visibleCount` means "something is reachable".
+    var offlineCount = 0
     /// The distinct values among the target (a checkmark is drawn only when a set holds exactly one value).
     var ratings: Set<Int> = []
     var flags: Set<FlagStatus> = []
@@ -139,6 +146,8 @@ enum PhotoActionMenu {
         case .metadataMenu: return "Metadata"
         case .writeXMP: return "Write Metadata to XMP…"
         case .readXMP: return "Read Metadata from XMP…"
+        case .buildSmartPreviews: return "Build Smart Previews"
+        case .discardSmartPreviews: return "Discard Smart Previews"
         case .renameFiles: return "Rename Files…"
         case .locate: return "Locate…"
         case .removeFromLibrary: return "Remove from Library"
@@ -163,6 +172,7 @@ enum PhotoActionMenu {
         [.createVirtualCopy],
         [.mergeMenu],
         [.metadataMenu],
+        [.buildSmartPreviews, .discardSmartPreviews],
         [.renameFiles, .locate],
         [.removeFromLibrary, .moveToTrash]
     ]
@@ -249,8 +259,18 @@ enum PhotoActionMenu {
         case .createVirtualCopy:
             return t.virtualCopyCount > 0 && !(t.cell?.isMissing ?? false) && !renameBusy && !c.loadInFlight
                 && !c.mergeBusy && !c.fileToolBusy && !c.sheetUp
+        case .buildSmartPreviews:
+            // Reads the originals (a decode each): not while files are being renamed, trashed or merged, and only when some target is
+            // reachable. The queue accepts more work while it runs.
+            return library && SmartPreviewGate.canBuild(visibleCount: t.visibleCount, offlineCount: t.offlineCount)
+                && !renameBusy && !c.renameInProgress && !c.trashBusy && !c.mergeBusy && !c.fileToolBusy && !c.loadInFlight && !c.sheetUp
+        case .discardSmartPreviews:
+            // Not while the queue runs (a job in flight would write its row after the discard), and never for the photo open in the
+            // Editor while it is offline: that preview is what the Editor is showing.
+            return library && t.visibleCount > 0 && !c.smartPreviewQueueBusy && !c.trashBusy && !c.sheetUp
+                && !(t.isOpenPhoto && t.offlineCount > 0)
         case .mergeHDR, .mergePanorama:
-            return library && t.visibleCount >= 2 && !c.mergeBusy && !c.sheetUp && !renameBusy && !c.loadInFlight
+            return library && t.visibleCount >= 2 && SmartPreviewGate.canMerge(offlineCount: t.offlineCount) && !c.mergeBusy && !c.sheetUp && !renameBusy && !c.loadInFlight
                 && !c.otherSheetIsPresented
         case .writeXMP, .readXMP:
             return library && t.visibleCount > 0 && !c.fileToolBusy && !c.mergeBusy && !c.sheetUp && !renameBusy
@@ -267,6 +287,7 @@ enum PhotoActionMenu {
                 && !c.renameWorking && !c.loadInFlight
         case .export:
             return t.count > 0 && !c.exportActive && !c.renameWorking
+                && SmartPreviewGate.canExport(visibleCount: t.visibleCount, offlineCount: t.offlineCount)
         case .clearSelection:
             // Deliberately NOT gated on `count` (IMPROVEMENTS.md D33; see `LibrarySelectionBar`'s type comment): `count`
             // excludes selected ids whose photos are not loaded, and the old toolbar "Clear Selection" had no gate so such a ghost
@@ -396,7 +417,7 @@ extension PhotoActionTarget {
     /// would make a partly selected collapsed stack look fully selected or break the "selection equals this cell" comparison, so the
     /// click would act on a selection the user cannot see.
     static func forCell(
-        _ item: StackGridItem, isMissing: Bool, memberships: Set<Int64> = [], selection: Set<Int64>,
+        _ item: StackGridItem, isMissing: Bool, memberships: Set<Int64> = [], offlineCount: Int = 0, selection: Set<Int64>,
         selectionTarget: PhotoActionTarget, openEditKey: String?
     ) -> PhotoActionTarget {
         let ids = StackSelection.ids(for: item)
@@ -421,7 +442,7 @@ extension PhotoActionTarget {
             // The cell is the whole target: rating, flag and label write (and their checkmarks show) the clicked photo only, as the
             // cell's own buttons and keys do (`PhotoActionMenu.cellPlan`).
             return PhotoActionTarget(
-                count: ids.count, visibleCount: ids.count, virtualCopyCount: ids.count, isOpenPhoto: cellPhotoIsOpen,
+                count: ids.count, visibleCount: ids.count, virtualCopyCount: ids.count, isOpenPhoto: cellPhotoIsOpen, offlineCount: offlineCount,
                 ratings: [item.photo.rating], flags: [item.photo.flagStatus], labels: [item.photo.colorLabel], cell: cell)
         }
     }

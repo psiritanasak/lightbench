@@ -11,6 +11,9 @@ final class PreferencesModel: ObservableObject {
     @Published var cullStartUnflaggedOnly: Bool { didSet { store.cullStartUnflaggedOnly = cullStartUnflaggedOnly } }
     @Published var autoReadXMPOnImport: Bool { didSet { store.autoReadXMPOnImport = autoReadXMPOnImport } }
     @Published var quickRawPreviews: Bool { didSet { store.quickRawPreviews = quickRawPreviews } }
+    @Published var smartPreviewsBuildOnImport: Bool { didSet { store.smartPreviewsBuildOnImport = smartPreviewsBuildOnImport } }
+    @Published var smartPreviewLongEdge: Int { didSet { store.smartPreviewLongEdge = smartPreviewLongEdge } }
+    @Published var smartPreviewCapMegabytes: Int { didSet { store.smartPreviewCapMegabytes = smartPreviewCapMegabytes } }
     @Published var backupsToKeep: Int {
         didSet {
             let clamped = min(max(backupsToKeep, AppPreferences.keepBackupsRange.lowerBound), AppPreferences.keepBackupsRange.upperBound)
@@ -25,6 +28,9 @@ final class PreferencesModel: ObservableObject {
         cullStartUnflaggedOnly = store.cullStartUnflaggedOnly
         autoReadXMPOnImport = store.autoReadXMPOnImport
         quickRawPreviews = store.quickRawPreviews
+        smartPreviewsBuildOnImport = store.smartPreviewsBuildOnImport
+        smartPreviewLongEdge = store.smartPreviewLongEdge
+        smartPreviewCapMegabytes = store.smartPreviewCapMegabytes
         backupsToKeep = store.backupsToKeep
     }
 }
@@ -39,7 +45,16 @@ struct PreferencesView: View {
     var isBackupBusy: Bool
     var backUpNow: () async -> String
     var backupsFolder: () -> URL?
+    /// Smart Previews: the size of the preview folder (a directory walk, run off-main by the caller), and Delete All (returns the result text).
+    var smartPreviewBytes: () async -> Int64 = { 0 }
+    var smartPreviewsBusy = false
+    var deleteAllSmartPreviews: () async -> String = { "" }
+    /// Applies the cap right now (the same eviction the launch and the end of a build run); returns how many previews were removed.
+    var applySmartPreviewCap: () async -> Int = { 0 }
     @State private var backupStatus: String?
+    @State private var smartPreviewUsed: Int64?
+    @State private var smartPreviewStatus: String?
+    @State private var confirmingDeleteAll = false
 
     var body: some View {
         Form {
@@ -57,6 +72,28 @@ struct PreferencesView: View {
                     .foregroundStyle(Theme.textTertiary)
                 Toggle("Show a quick preview while RAW thumbnails render", isOn: $model.quickRawPreviews)
                 Text("Uses the camera\u{2019}s own JPEG preview, so a thumbnail may change colour a little when the real render arrives.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            Section("Smart Previews") {
+                Toggle("Build a Smart Preview for each photo as it is imported", isOn: $model.smartPreviewsBuildOnImport)
+                Picker("Preview size (long edge)", selection: $model.smartPreviewLongEdge) {
+                    ForEach(SmartPreviewSettings.longEdgeChoices, id: \.self) { Text(SmartPreviewSettings.longEdgeTitle($0)).tag($0) }
+                }
+                Picker("Keep at most", selection: $model.smartPreviewCapMegabytes) {
+                    ForEach(SmartPreviewSettings.capChoicesMB, id: \.self) { Text(SmartPreviewSettings.capTitle(megabytes: $0)).tag($0) }
+                }
+                HStack {
+                    Text(smartPreviewUsed.map { "Disk used: \(SmartPreviewEviction.sizeText(bytes: $0))" } ?? "Disk used: \u{2026}")
+                        .foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                    Button("Delete All\u{2026}") { confirmingDeleteAll = true }
+                        .disabled(smartPreviewsBusy)
+                }
+                if let smartPreviewStatus {
+                    Text(smartPreviewStatus).font(.footnote).foregroundStyle(Theme.textSecondary)
+                }
+                Text("A Smart Preview is a small stand-in for an original on a drive that is not connected, so you can keep editing. The size applies to previews built from now on. When the folder grows past the limit the oldest previews are removed first, except those of photos that are offline now. Exports always use the original.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textTertiary)
             }
@@ -89,7 +126,27 @@ struct PreferencesView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
+        .task { await refreshSmartPreviewUsed() }
+        .onChange(of: model.smartPreviewCapMegabytes) { _, _ in
+            Task {
+                _ = await applySmartPreviewCap()
+                await refreshSmartPreviewUsed()
+            }
+        }
+        .confirmationDialog("Delete all Smart Previews?", isPresented: $confirmingDeleteAll, titleVisibility: .visible) {
+            Button("Delete All", role: .destructive) {
+                Task {
+                    smartPreviewStatus = await deleteAllSmartPreviews()
+                    await refreshSmartPreviewUsed()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Photos whose drive is not connected can no longer be edited until you build their previews again. Originals are not touched.")
+        }
     }
+
+    private func refreshSmartPreviewUsed() async { smartPreviewUsed = await smartPreviewBytes() }
 
     private func startBackUpNow() {
         backupStatus = nil

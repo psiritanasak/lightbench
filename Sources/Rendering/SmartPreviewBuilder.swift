@@ -41,7 +41,8 @@ enum SmartPreviewBuilder {
     static let nonRawDecoderTag = "imageio"
 
     static func build(
-        ownerID: Int64, path: String, quality: SmartPreviewQuality = .standard, store: SmartPreviewStore, now: Date = Date()
+        ownerID: Int64, path: String, quality: SmartPreviewQuality = .standard, longEdgeOverride: Int? = nil,
+        store: SmartPreviewStore, now: Date = Date()
     ) async throws -> SmartPreviewBuildResult {
         let url = URL(fileURLWithPath: path)
         let name = url.lastPathComponent
@@ -60,7 +61,7 @@ enum SmartPreviewBuilder {
         }
         let longEdge = max(decoded.extent.width, decoded.extent.height)
         guard longEdge.isFinite, longEdge > 0, !decoded.extent.isInfinite else { throw SmartPreviewBuildError.decodeFailed(name) }
-        let scale = min(1, CGFloat(quality.longEdge) / longEdge)
+        let scale = min(1, CGFloat(longEdgeOverride ?? quality.longEdge) / longEdge)
         guard let proxy = await ProxyBuilder.build(decoded, scale: scale) else { throw SmartPreviewBuildError.decodeFailed(name) }
 
         let encoded = try encode(proxy, quality: quality, store: store)

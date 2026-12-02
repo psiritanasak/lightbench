@@ -151,6 +151,8 @@ struct LibraryGridView: View {
         LibraryThumbnailCell(
             catalog: catalog, item: item, cellSize: width, cellHeight: isJustified ? height : nil,
             isFocused: focusKey == photo.editKey,
+            availability: catalog.smartPreviewSnapshot.badge(for: photo),
+            pendingEdit: catalog.smartPreviewSnapshot.pendingStatus(for: photo),
             thumbnailRevision: catalog.thumbnailRevisions[photo.editKey, default: 0],
             actions: actions,
             onOpen: { onOpen(photo) },
@@ -824,6 +826,10 @@ private struct LibraryThumbnailCell: View {
     /// `EditorFilmstripView`'s `FilmstripCell` receives `isCurrent` as a
     /// parameter instead of comparing against a published property itself.
     let isFocused: Bool
+    /// Smart Preview availability and offline-edit state, read from the snapshot by the PARENT (observed) grid, for the same reason as
+    /// `isFocused`: this cell's `catalog` is a plain `let`, so a snapshot read in here would never redraw the cell.
+    let availability: SmartPreviewBadge?
+    let pendingEdit: PendingEditStatus?
     /// `catalog.thumbnailRevisions[photo.path, default: 0]`, read and
     /// passed down by the PARENT grid view (which IS `@ObservedObject`),
     /// for the exact same reason `isFocused` is a parameter rather than a
@@ -862,6 +868,7 @@ private struct LibraryThumbnailCell: View {
     private var menuTarget: PhotoActionTarget {
         PhotoActionTarget.forCell(
             item, isMissing: isMissing, memberships: catalog.membershipsByPhotoID[photo.id ?? -1, default: []],
+            offlineCount: catalog.smartPreviewSnapshot.offlineCount(ids: StackSelection.ids(for: item)),
             selection: actions.selection, selectionTarget: actions.selectionTarget, openEditKey: actions.openEditKey)
     }
 
@@ -998,6 +1005,10 @@ private struct LibraryThumbnailCell: View {
                         .padding(Theme.Space.px6)
                         .accessibilityHidden(true)
                 }
+            }
+            // Smart Previews: "Preview" / "Offline" / offline-edit state, a snapshot lookup (never I/O). An overlay: it never resizes the cell.
+            .overlay(alignment: .bottom) {
+                SmartPreviewChip(badge: availability, pending: pendingEdit)
             }
             // D4 (IMPROVEMENTS.md): the keyboard-focus ring — a full white outline around the thumbnail, a different SHAPE and extent from the
             // selection card (a grey plate around the whole cell), so "keyboard-focused" never reads as "export-selected". Same technique as
@@ -1222,6 +1233,8 @@ private struct LibraryThumbnailCell: View {
         var parts = [photo.filename]
         if let name = photo.versionName { parts.append(name) }
         if isMissing { parts.append("missing") }
+        if let availability { parts.append(availability.title) }
+        if let pendingEdit { parts.append(pendingEdit.chipTitle) }
         if item.role == .collapsedStack { parts.append("stack of \(item.hiddenMemberCount + 1) photos") }
         if item.role == .expandedMember { parts.append(item.isCover ? "stack cover" : "stack member") }
         if photo.colorLabel != .none { parts.append(photo.colorLabel.accessibilityName) }

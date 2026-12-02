@@ -170,8 +170,8 @@ Built (in `ImageDocumentModel`, `Sources/UI`, `Sources/EditEngine`; no CatalogMo
   file at reconnect the user gets the conflict choice; if it has none it is written without asking.
 - Reopening a preview photo restores its spooled state and `_history` (`SidecarStore.historyArchive(fromData:)` was lifted out of
   `readHistory`). KNOWN GAP: edits saved earlier beside the (now offline) original are NOT visible on the preview, because the sidecar
-  cannot be read; the preview opens at the spooled state or at untouched settings. Follow-up for the build step (batch 5/6): snapshot the
-  sidecar bytes when the preview is built and use them as the offline baseline and as the base fingerprint.
+  cannot be read; the preview opens at the spooled state or at untouched settings. SUPERSEDED: see "Sidecar snapshots" at the end (the
+  preview now opens from a snapshot of the edit file kept while the original was reachable).
 - Chip: `SidecarSaveStatus.waitingForOriginal(edits:)` shows "N edits waiting for the original" with a "Check Again" action
   (`.checkOriginal`). N = undo steps since the preview opened (min 1), or the restored history position.
 - `SmartPreviewFeatureGate` (pure, `Sources/EditEngine`): ONE table `rules` over `SmartPreviewFeature` (RAW-native controls and the RAW WB
@@ -230,7 +230,7 @@ divergence grows at smaller scales), Calibration, Point Color. The Editor banner
 
 ### Review fixes (batch 3, second pass)
 - A load waits for the spool write queued by the outgoing photo's flush (`offlineSaveTail`) before reading the spool.
-- The banner always says "Edits saved with the original are not shown on this preview." (the baseline is never readable offline). The
+- (Superseded by "Sidecar snapshots": the banner shows "Edits saved with the original are not shown on this preview." only when no usable snapshot exists.) The
   conflict sheet text is chosen by the reconcile reason (`OfflineConflictText`): for `.baseUnknown` it says the offline edits started
   from unedited settings, that Keep Offline REPLACES the earlier saved edits, and names `PendingEdits/Conflicts/` for the backup.
 - `switchToOriginal` / `resolveOfflineConflict` capture the edit key and the Photo (carried in `OfflineEditConflict`), check
@@ -248,12 +248,6 @@ divergence grows at smaller scales), Calibration, Point Color. The Editor banner
 - The startup volume (`/`) is exempt from the per-volume probe saturation rule (`FileSystemOriginalAvailabilityProbe`), so concurrent
   probes can no longer answer `.timedOut` for a reachable internal-disk photo and open it from its preview. External and network
   volumes keep the limit (a test pins both).
-
-### REQUIRED before release (not built): snapshot the sidecar at preview build time
-Today a preview of a photo that already had saved edits opens WITHOUT them and spools with an unknown base, so every such photo ends in
-a conflict at reconnect where Keep Offline replaces the earlier edits. Required fix: when a Smart Preview is built (the original and its
-folder are reachable) store the sidecar bytes next to it (or in the `smart_preview` row), open the preview from that state, and use its
-fingerprint as the spool's base. Until then the banner and the conflict text are the only protection.
 
 ### Not verified (needs the app)
 - Everything on screen: banner layout, chip text, disabled tooltips, the conflict sheet, the Switch button, alert wording.
@@ -398,3 +392,63 @@ On-screen checklist
 - `noteOfflineEditsChanged()` is debounced (0.75 s by eye). `ProbeVolume.currentMounts` uses `getmntinfo_r_np` (caller-owned buffer).
 - Editor Switch and the catalog's mount pass share one flusher instance, whose gate serialises them: a test runs both at once and the key
   is written exactly once.
+
+## Sidecar snapshots (the offline baseline)
+
+Problem it fixes: a photo that already had edits beside the original opened its preview at defaults (the edit file cannot be read while the
+drive is away), the first offline edit spooled with base nil, and reconnect became `.conflict(.baseUnknown)` where Keep Offline REPLACED the
+earlier edits.
+
+Built
+- `Migrations/022_preview_sidecar_snapshot.swift`: `preview_sidecar_snapshot` (editKey PK, photoId, ownerId, fileName NULL = "no edit file
+  existed", fingerprint, capturedAt). NO foreign keys (like `pending_edit`), so `DeletedPhotoSnapshot.foreignKeyHandling` needs no entry
+  (a test asserts the table has no FK to `photo`). One row per EDIT KEY: the master and each virtual copy of it (`ownerId` = the photo that
+  owns the preview, i.e. the master). An absent baseline is a real row (fingerprint `PendingEditFingerprint.none`), not a missing row.
+- `Sources/Catalog/SidecarSnapshot.swift`: the record, the pure `SidecarSnapshotDecision.decide` (store / recordAbsent / unchanged / remove)
+  and the DB access incl. `pruneSidecarSnapshots`.
+- `Sources/Rendering/SidecarSnapshotStore.swift`: content-addressed copies `<fingerprint>.json` (validated 64 lowercase hex), `apply(read)`
+  (file written atomically BEFORE the row points at it; a replaced file is removed only when no row refers to it), `baseline(forEditKey:)`
+  (`.unknown` / `.absent` / `.present(bytes, fingerprint)`; the bytes are re-hashed against the row, so a damaged file is `.unknown`),
+  `cleanUp` (prune rows, then delete unreferenced valid-named files older than 10 min).
+- `Sources/UI/CatalogModel+SidecarSnapshots.swift`: capture only while the original answers the bounded probe, inside the existing
+  non-prompting folder grant (`SidecarPendingEditAccess`), reads off-main. Capture points: (1) `buildSmartPreview`, after a build AND when the
+  build is skipped as already current; (2) every successful original-path edit save (`ImageDocumentModel.onSidecarSaved` /
+  `onVersionSidecarSaved` -> `noteSidecarSaved`, debounced 1 s per edit key, only for a photo that has a preview or a baseline);
+  (3) `refreshSidecarSnapshots` (single-flight) at launch after the offline-edit flush, after every mount / unmount settle, which also
+  covers Paste Settings, another machine and a flush that just landed. An edit file that exists but is not a readable edit file REMOVES the
+  baseline (no baseline is safer than a stale one).
+- Editor (`ImageDocumentModel.load(from:previewRecord:)`): spool row first (as before); else the baseline (state + restored `_history`, base =
+  the baseline's fingerprint, `previewOpenedFromBaseline`); else defaults and base nil. Never any store-level fallback. The chip does not say
+  "waiting" for baseline edits (nothing is waiting). The banner's "not shown" line appears only without a baseline.
+  `OfflineConflictText` `.baseUnknown` now means "this app had no copy of the saved edits".
+
+Design deviation from the brief (a flaw found): the brief put the files under `SmartPreviews/Sidecars/`. `SmartPreviewStore.garbageCollect`
+deletes every non-preview file inside its shard folders and `deleteAll` removes the whole folder, so snapshots there would be destroyed by
+"Delete All Smart Previews" or the next GC, exactly when an offline edit may need them. They live in `Application Support/PhotoApp/SidecarSnapshots/`
+instead (a test pins that it is outside the preview store).
+
+Lifecycle rule (tested): a baseline row is pruned only when its owner has NO Smart Preview AND no `pending_edit` row exists for its key.
+Discarding / evicting / deleting all previews therefore keeps a baseline a waiting offline edit depends on; the next cleanup after that edit
+resolves removes it. Removing a photo from the catalog cascades nothing (no FK); the row is pruned by the same rule.
+
+Remaining limits
+- A capture read taken just before an online save may be applied after the save-triggered capture (two reads, no ordering across the
+  scope window): the baseline can be one save stale until the next refresh pass. A stale baseline only ever yields a conflict at
+  reconnect (disk differs from base), never an overwrite.
+- A folder with no existing bookmark (no grant) is never captured; its preview opens as before (defaults, base nil, banner note).
+- Previews built before this feature have no baseline until the first refresh pass runs while their drive is mounted.
+- The refresh pass probes each previewed photo (bounded, sequential); its cost with thousands of previews was NOT measured.
+- Edit sets of a virtual copy created AFTER the last capture have no baseline row until the next capture (then: defaults, base nil, safe).
+- Offline edits made by this feature keep the whole `_history` of the baseline; a baseline whose history no longer matches its state is
+  dropped by the normal rule (`HistoryArchive.decode(requiringCurrentState:)`).
+
+On-screen checklist (not done; needs a real unmountable drive)
+1. Edit a photo (Exposure) on an external drive, build its Smart Preview, unmount the drive, open the photo from the grid: the Exposure edit is
+   shown, no "not shown" line in the banner, the chip is not "waiting".
+2. Move another slider offline, reconnect, click Switch: no conflict sheet, the original opens with both edits and the undo history of the
+   earlier session intact; the `.photoapp.json` holds both.
+3. Repeat, but change the `.photoapp.json` by hand before Switch: the conflict sheet (changed) opens; the file is untouched until you choose.
+4. A photo that never had edits: open its preview offline, edit, reconnect: clean write, no sheet. Create `.photoapp.json` by hand first: sheet.
+5. Edit a previewed photo with the drive MOUNTED (preview exists), unmount, open the preview: it shows the newest edit.
+6. A virtual copy with its own edits: its preview opens with the copy's edits, not the master's.
+7. Discard Smart Previews / Delete All while an offline edit waits: reconnecting still flushes without a conflict.

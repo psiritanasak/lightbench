@@ -92,8 +92,8 @@ enum SmartPreviewFeatureGate {
         reason(for: feature, source: source, isRaw: isRaw) == nil
     }
 
-    /// Shown while a preview is open: edits saved beside the original cannot be read while it is offline (see the notes: the
-    /// snapshot-at-build-time follow-up is required before release).
+    /// Shown while a preview is open ONLY when this app has no copy of the edit file from before the drive went offline (no snapshot, or
+    /// one that cannot be read): the edits saved beside the original cannot be read now. With a snapshot the preview opens with them.
     static let baselineNote = "Edits saved with the original are not shown on this preview."
 
     /// The one-line note shown in the Editor while a preview is open (resolution-dependent effects).

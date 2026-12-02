@@ -31,6 +31,8 @@ final class SmartPreviewsCenter {
     /// Problems already announced this session (`OfflineEditsFeedback`).
     var announced: Set<String> = []
     var snapshotGeneration = 0
+    /// Test hook: runs after a snapshot refresh has read the disk and before it applies the result (a save landing in between must win).
+    var snapshotApplyHook: (@MainActor () async -> Void)?
     /// Reads size and modification time of an original (blocking; run off-main). Injected by tests to prove it is not called for an offline one.
     var statOriginal: @Sendable (String) -> (size: Int64, mtime: Double)? = { path in
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
@@ -58,6 +60,12 @@ final class SmartPreviewsCenter {
     /// Seconds to wait after a mount / unmount notification before probing (volumes settle; a by-eye number).
     var volumeSettleDelay: TimeInterval = 1.5
     var isCheckingOfflineEdits: Bool { passTask != nil }
+    /// The baselines of offline editing (`SidecarSnapshotStore`); built lazily, injectable by tests (`CatalogModel+SidecarSnapshots`).
+    var sidecarSnapshots: SidecarSnapshotStore?
+    /// Folder access for reading an edit file (never prompts). nil = the real `SidecarPendingEditAccess`; tests inject their own.
+    var snapshotAccess: (any PendingEditFolderAccess)?
+    var snapshotRefreshTask: Task<Void, Never>?
+    var snapshotRefreshRerun = false
 }
 
 extension CatalogModel {
@@ -85,6 +93,8 @@ extension CatalogModel {
             guard let self else { return }
             await self.refreshSmartPreviewSnapshot()
             await self.runOfflineEditsPass(manual: false)
+            // Detached: a slow or offline volume must never hold up cap, GC and orphan cleanup.
+            Task { await self.refreshSidecarSnapshots() }
             if clean { await self.cleanOfflineEditsOrphans() }
             await self.enforceSmartPreviewCap()
             await self.collectSmartPreviewGarbage()
@@ -109,6 +119,7 @@ extension CatalogModel {
             guard !Task.isCancelled, let self else { return }
             await self.refreshSmartPreviewSnapshot()
             await self.runOfflineEditsPass(manual: false)
+            await self.refreshSidecarSnapshots()
         }
     }
 
@@ -126,7 +137,8 @@ extension CatalogModel {
         if let flusher = smartPreviews.flusher { return flusher }
         guard let store = offlineEditsStore() else { return nil }
         let access = SidecarPendingEditAccess(isCatalogFolderActive: { [weak self] folder in self?.isFolderCovered(folder) ?? false })
-        let flusher = PendingEditFlusher(store: store, probe: smartPreviews.probe, access: access)
+        let recorder = sidecarSnapshotStore().map { flushedSidecarRecorder(store: $0) }
+        let flusher = PendingEditFlusher(store: store, probe: smartPreviews.probe, access: access, didWrite: recorder)
         smartPreviews.flusher = flusher
         return flusher
     }
@@ -283,7 +295,9 @@ extension CatalogModel {
     func collectSmartPreviewGarbageLocked() async -> Int {
         guard !smartPreviewQueueBusy, let database, let keys = try? await database.referencedSmartPreviewKeys() else { return 0 }
         let store = smartPreviews.store
-        return await Task.detached(priority: .utility) { store.garbageCollect(referencedKeys: keys) }.value
+        let removed = await Task.detached(priority: .utility) { store.garbageCollect(referencedKeys: keys) }.value
+        await cleanUpSidecarSnapshots()
+        return removed
     }
 
     @discardableResult
@@ -363,7 +377,10 @@ extension CatalogModel {
         let existing = try? await database.smartPreview(forOwnerID: job.ownerID)
         let intact = existing.map { store.isIntact($0) } ?? false
         switch SmartPreviewBuildPlan.decide(existing: existing, previewFileIntact: intact, original: original, availability: availability) {
-        case .alreadyCurrent: return .alreadyCurrent
+        case .alreadyCurrent:
+            // Skipped as current, but the edit file may have changed since the last capture (an online edit): keep the baseline fresh.
+            await captureSidecarSnapshots(ownerID: job.ownerID, assumeReachable: true)
+            return .alreadyCurrent
         case .originalUnavailable: return .originalUnavailable
         case .unreadable: return .failed("Couldn\u{2019}t read \u{201C}\(job.filename)\u{201D}, so no Smart Preview was made.")
         case .build:
@@ -374,6 +391,8 @@ extension CatalogModel {
                 try await database.saveSmartPreview(result.record)
                 if let existing, existing.cacheKey != result.record.cacheKey { await removeStoreFiles(keys: [existing.cacheKey]) }
                 adjustPreviewOwners(insert: job.ownerID)
+                // The original is reachable right now: store the baseline of its edit file(s) the offline session will start from.
+                await captureSidecarSnapshots(ownerID: job.ownerID, assumeReachable: true)
                 return .built
             } catch {
                 return .failed("\u{201C}\(job.filename)\u{201D}: \(error.localizedDescription)")
@@ -454,6 +473,8 @@ extension CatalogModel {
             }
             let store = smartPreviews.store
             await Task.detached(priority: .utility) { store.deleteAll() }.value
+            // Baselines go too, except those a waiting offline edit still depends on (the prune rule).
+            await cleanUpSidecarSnapshots()
             return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle, message: "Deleted every Smart Preview.")
         }
         await refreshSmartPreviewSnapshot()

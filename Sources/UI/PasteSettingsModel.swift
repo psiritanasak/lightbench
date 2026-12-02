@@ -194,6 +194,9 @@ final class PasteSettingsModel: ObservableObject {
         pendingTargets = photos
     }
 
+    /// Called with the exact bytes of every edit file this model wrote (batch paste, Undo Paste): the Smart Preview baseline follows them.
+    var onSidecarBytesWritten: ((URL, String?, Data) -> Void)?
+
     /// Runs SYNCHRONOUSLY on the main actor — deliberately NOT
     /// `Task.detached` + a progress HUD like `ExportModel`. Export does a
     /// full-resolution GPU render per photo (seconds each); this reads,
@@ -382,8 +385,9 @@ final class PasteSettingsModel: ObservableObject {
                     skipped += 1
                 case .write(let merged):
                     do {
-                        try SidecarStore.write(merged, forPhotoAt: photoURL, versionKey: photo.versionKey)
+                        let bytes = try SidecarStore.write(merged, forPhotoAt: photoURL, versionKey: photo.versionKey)
                         onSidecarWritten(photoURL)
+                        onSidecarBytesWritten?(photoURL, photo.versionKey, bytes)
                         written += 1
                         undoEntries.append(PasteUndoSnapshot.Entry(
                             editKey: photo.editKey, path: photo.path, versionKey: photo.versionKey, prior: existing, priorData: existingData, written: merged))
@@ -430,7 +434,7 @@ final class PasteSettingsModel: ObservableObject {
         let outcome = Self.restore(snapshot, openEditKey: openEditKey, openFolder: { folder in
             guard let url = access.resolvedURL(for: URL(fileURLWithPath: folder)), url.startAccessingSecurityScopedResource() else { return nil }
             return { url.stopAccessingSecurityScopedResource() }
-        }, onSidecarWritten: onSidecarWritten)
+        }, onSidecarWritten: onSidecarWritten, onBytes: onSidecarBytesWritten)
         feedback = Self.undoFeedback(restored: outcome.restored, changedSince: outcome.changedSince, notDone: outcome.notDone)
     }
 
@@ -441,7 +445,8 @@ final class PasteSettingsModel: ObservableObject {
     /// The disk half of Undo Paste. `openFolder` returns a release closure when the folder is accessible (nil = no access: every photo in it is
     /// `notDone`); a test passes a plain temp directory.
     nonisolated static func restore(
-        _ snapshot: PasteUndoSnapshot, openEditKey: String?, openFolder: (String) -> (() -> Void)?, onSidecarWritten: (URL) -> Void
+        _ snapshot: PasteUndoSnapshot, openEditKey: String?, openFolder: (String) -> (() -> Void)?, onSidecarWritten: (URL) -> Void,
+        onBytes: ((URL, String?, Data) -> Void)? = nil
     ) -> UndoOutcome {
         var out = UndoOutcome()
         var byFolder: [String: [PasteUndoSnapshot.Entry]] = [:]
@@ -462,12 +467,15 @@ final class PasteSettingsModel: ObservableObject {
                 switch PasteUndoPlan.decide(entry, currentRead: current) {
                 case .restore(let prior):
                     do {
+                        let restoredBytes: Data
                         if case .decoded = entry.prior, let data = entry.priorData, let file = SidecarStore.versionedSidecarURL(for: url, versionKey: entry.versionKey) {
                             try data.write(to: file, options: .atomic) // the file exactly as it was
+                            restoredBytes = data
                         } else {
-                            try SidecarStore.write(prior, forPhotoAt: url, versionKey: entry.versionKey)
+                            restoredBytes = try SidecarStore.write(prior, forPhotoAt: url, versionKey: entry.versionKey)
                         }
                         onSidecarWritten(url)
+                        onBytes?(url, entry.versionKey, restoredBytes)
                         out.restored += 1
                     } catch { out.notDone += 1 }
                 case .skipChangedSince: out.changedSince += 1

@@ -1308,6 +1308,13 @@ struct ContentView: View {
                 catalog.flushOpenEdits = { document.flushPendingSidecarSave() }
                 document.onSidecarSaved = { url in catalog.invalidateThumbnail(for: url) }
                 document.onVersionSidecarSaved = { url, key in catalog.invalidateThumbnail(forVersion: key, ofFileAt: url) }
+                // Smart Preview baselines record the exact bytes every app write produced (no re-read).
+                document.onSidecarBytesWritten = { url, key, photo, bytes in
+                    catalog.noteSidecarWritten(url: url, versionKey: key, photo: photo, bytes: bytes)
+                }
+                pasteModel.onSidecarBytesWritten = { url, key, bytes in
+                    catalog.noteSidecarWritten(url: url, versionKey: key, bytes: bytes)
+                }
                 // D13: drop an armed-but-unfinished mask / Point Color from the OUTGOING photo before `load(from:)` flushes and swaps state.
                 document.willSwitchPhoto = { discardUnfinishedPlaceholders() }
             }

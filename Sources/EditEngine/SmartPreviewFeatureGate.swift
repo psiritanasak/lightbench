@@ -47,8 +47,8 @@ enum SmartPreviewFeature: CaseIterable, Sendable {
         case .autoUpright: return "Upright"
         case .autoCrop: return "Auto Crop"
         case .enhance: return "Enhance"
-        case .export: return "Export"
-        case .merge: return "Merge"
+        case .export: return "Exporting"
+        case .merge: return "Merging photos"
         }
     }
 }

@@ -71,7 +71,8 @@ struct StyleSectionView: View {
     private var protectSkinControls: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Toggle("Protect skin", isOn: Binding(get: { state.styleProtectSkin }, set: { document.setProtectSkin($0) }))
-                .disabled(document.isDetectingSkin)
+                .disabled(document.isDetectingSkin || (document.featureReason(.protectSkin) != nil && !state.styleProtectSkin))
+                .help(document.featureReason(.protectSkin) ?? "")
                 .accessibilityLabel("Protect skin")
             if document.isDetectingSkin {
                 Text("Finding people…").font(.caption).foregroundStyle(Theme.textSecondary)

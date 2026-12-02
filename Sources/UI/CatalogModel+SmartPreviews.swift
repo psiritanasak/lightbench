@@ -21,6 +21,9 @@ final class SmartPreviewsCenter {
     var probe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
     var offlineStore: PendingEditStore?
     var flusher: PendingEditFlusher?
+    /// The edit key the Editor has open on a Smart Preview (nil if none), asked at the start of each pass: that key is the Editor's.
+    /// Installed by `SmartPreviewWiringModifier`.
+    var openPreviewEditKey: @MainActor () -> String? = { nil }
     var passTask: Task<Void, Never>?
     var rerunRequested = false
     var manualRerunRequested = false
@@ -147,7 +150,8 @@ extension CatalogModel {
             repeat {
                 center.rerunRequested = false
                 center.manualRerunRequested = false
-                let outcomes = await flusher.reconcileAll()
+                let skipped = center.openPreviewEditKey().map { Set([$0]) } ?? []
+                let outcomes = await flusher.reconcileAll(skipping: skipped)
                 guard let self else { return }
                 let report = OfflineEditsFeedback.make(outcomes: outcomes, alreadyAnnounced: center.announced, manual: manualPass)
                 center.announced = report.announced

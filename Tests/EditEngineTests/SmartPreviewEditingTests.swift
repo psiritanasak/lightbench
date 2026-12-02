@@ -550,6 +550,80 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertFalse(status?.help.contains("Nothing is lost") == true)
     }
 
+    // MARK: Join with the catalog's single flusher
+
+    func testTheEditorSwitchAndABackgroundPassNeverFlushTheSameKeyTwice() async throws {
+        let spool = env.spool
+        let counter = FlushCounter()
+        env.flusher = PendingEditFlusher(store: spool, probe: probe, access: access, beforeCompletion: { counter.bump() })
+        doc.smartPreviews = env
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        let flusher = env.flusher
+        async let background = flusher.reconcileAll()
+        await doc.switchToOriginal()
+        let outcomes = await background
+        XCTAssertEqual(counter.count, 1, "one instance, one gate: the key was written exactly once")
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertTrue(doc.postedFeedback.isEmpty)
+        XCTAssertFalse(outcomes.values.contains { if case .conflict = $0 { return true } else { return false } })
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecar(of: photo)))
+        XCTAssertEqual(onDisk.exposureEV, 1)
+    }
+
+    func testABackgroundPassSkipsTheKeyTheEditorHasOpen() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        let outcomes = await env.flusher.reconcileAll(skipping: [photo.editKey])
+        XCTAssertTrue(outcomes.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar(of: photo).path), "the open photo's file was not written")
+        let spooled = try await spooledState(photo)
+        XCTAssertEqual(spooled?.exposureEV, 1)
+    }
+
+    /// If a pass does flush the open key anyway (it started before the preview was opened), the next preview edit is based on what
+    /// that pass wrote: no false conflict.
+    func testAFlushOfTheOpenKeyDoesNotMakeTheNextPreviewEditAConflict() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        let flushed = await env.flusher.reconcile(editKey: photo.editKey)
+        XCTAssertEqual(flushed, .flushed)
+        probe.current = .unreachable(.volumeOffline) // still looking at the preview
+        doc.editState.contrast = 0.4
+        doc.saveSidecarNowForTesting()
+        await doc.waitForOfflineSavesForTesting()
+        probe.current = .reachable
+        let again = await env.flusher.reconcile(editKey: photo.editKey)
+        XCTAssertEqual(again, .flushed)
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecar(of: photo)))
+        XCTAssertEqual(onDisk.contrast, 0.4)
+    }
+
+    func testTheEditorBuildsNoFlusherOfItsOwn() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for file in ["SmartPreviewEditing", "SmartPreviewBanner", "ImageDocumentModel", "ContentView"] {
+            let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/\(file).swift"), encoding: .utf8)
+            XCTAssertFalse(text.contains("PendingEditFlusher("), file)
+            XCTAssertFalse(text.contains("PendingEditStore(directory"), file)
+        }
+    }
+
+    func testTheEditorTellsTheCatalogWhenItSpoolsOrResolves() async throws {
+        let calls = EditorCallCounter()
+        env.didChange = { calls.bump() }
+        doc.smartPreviews = env
+        let photo = try await makePhoto()
+        try await editOffline(photo)
+        XCTAssertGreaterThan(calls.count, 0)
+        let before = calls.count
+        try bringOriginalBack(photo)
+        await doc.switchToOriginal()
+        XCTAssertGreaterThan(calls.count, before)
+    }
+
     // MARK: Pins
 
     func testTheModelNeverCallsTheSidecarWriterFromThePreviewBranch() throws {
@@ -565,4 +639,18 @@ private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     func setOnce() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+}
+
+private final class FlushCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+    func bump() { lock.lock(); value += 1; lock.unlock() }
+}
+
+private final class EditorCallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+    func bump() { lock.lock(); value += 1; lock.unlock() }
 }

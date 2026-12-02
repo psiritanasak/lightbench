@@ -741,6 +741,7 @@ final class ImageDocumentModel: ObservableObject {
             do {
                 try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: nil)
                 self?.publishSaveStatus(.waitingForOriginal(edits: steps), forPhotoAt: url, versionKey: versionKey)
+                env.didChange()
             } catch {
                 self?.sidecarSaveErrorMessage = "Couldn't keep the offline edits: \(error.localizedDescription)"
                 self?.publishSaveStatus(.writeFailed(error.localizedDescription), forPhotoAt: url, versionKey: versionKey)
@@ -790,7 +791,7 @@ final class ImageDocumentModel: ObservableObject {
         guard sourceKind == .smartPreview, !isSwitchingToOriginal, !isLoadInFlight, let env = smartPreviews,
               let url = currentURL, let photo = currentPhotoRow, let editKey = currentEditKey else { return }
         isSwitchingToOriginal = true
-        defer { isSwitchingToOriginal = false }
+        defer { isSwitchingToOriginal = false; env.didChange() }
         for _ in 0..<3 {
             flushPendingSidecarSave()
             await offlineSaveTail?.value
@@ -820,7 +821,7 @@ final class ImageDocumentModel: ObservableObject {
         guard let conflict = offlineConflict, let env = smartPreviews, !isLoadInFlight, isStillOpenPreview(conflict.editKey) else { return }
         offlineConflict = nil
         isSwitchingToOriginal = true
-        defer { isSwitchingToOriginal = false }
+        defer { isSwitchingToOriginal = false; env.didChange() }
         let outcome = await env.flusher.resolve(editKey: conflict.editKey, choice.resolution, shownPayloadFile: conflict.payloadFile)
         guard isStillOpenPreview(conflict.editKey) else { return }
         await finishSwitch(outcome: outcome, editKey: conflict.editKey, photo: conflict.photo, env: env)

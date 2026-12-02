@@ -18,18 +18,18 @@ struct SmartPreviewEnvironment: Sendable {
     var retryTimeout: TimeInterval = OriginalAvailabilityGuard.retryTimeout
     /// How often an open preview asks whether its original is back (by eye).
     var pollInterval: Duration = .seconds(5)
+    /// Called after the Editor spooled an edit or resolved one, so the catalog's offline-edit snapshot / badges refresh.
+    var didChange: @MainActor @Sendable () -> Void = {}
 
-    /// The real stores. `flusher` defaults to a private instance over the same spool (its non-prompting folder access treats a
-    /// folder in `isCatalogFolderActive` as granted).
-    @MainActor
+    /// The app's environment: built from the catalog's ONE spool store and ONE flusher (`CatalogModel.offlineEditsStore()` /
+    /// `offlineEditsFlusher()`), which are required here. There is deliberately no fallback that makes a private flusher; tests
+    /// build the memberwise initializer with their own doubles.
     static func standard(
-        database: CatalogDatabase, flusher: PendingEditFlusher? = nil, isCatalogFolderActive: @escaping (URL) -> Bool = { _ in false }
+        database: CatalogDatabase, store: SmartPreviewStore, spool: PendingEditStore, flusher: PendingEditFlusher,
+        probe: any OriginalAvailabilityProbe, didChange: @escaping @MainActor @Sendable () -> Void = {}
     ) -> SmartPreviewEnvironment {
-        let spool = PendingEditStore(directory: PendingEditStore.defaultDirectory(), database: database)
-        let probe = FileSystemOriginalAvailabilityProbe()
-        let owned = flusher ?? PendingEditFlusher(
-            store: spool, probe: probe, access: SidecarPendingEditAccess(isCatalogFolderActive: isCatalogFolderActive))
-        return SmartPreviewEnvironment(database: database, store: .shared, spool: spool, flusher: owned, probe: probe)
+        SmartPreviewEnvironment(
+            database: database, store: store, spool: spool, flusher: flusher, probe: probe, didChange: didChange)
     }
 
     /// Where a photo's pixels come from right now. The availability probe runs first and off the main thread; the catalog and the

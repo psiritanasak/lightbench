@@ -377,3 +377,17 @@ On-screen checklist
 - `SmartPreviewStore.garbageCollect(referencedKeys:)` is wired: at launch after the cap, and after discard and eviction (only while no build runs;
   recent `tmp/` files are kept by the store's own rule).
 - `cancel` removes the dropped jobs from `total`.
+
+## Join (batch 3 + batch 5)
+
+- ONE `PendingEditStore` and ONE `PendingEditFlusher`, built by `CatalogModel.offlineEditsStore()` / `offlineEditsFlusher()`. The Editor's
+  `SmartPreviewEnvironment.standard(database:store:spool:flusher:probe:didChange:)` REQUIRES them (no private fallback exists); tests use the
+  memberwise initializer with their own doubles. Source pins: no `PendingEditFlusher(` in the Editor files, one construction site in the
+  catalog extension. `SmartPreviewWiringModifier` installs the environment from the catalog and sets
+  `catalog.smartPreviews.openPreviewEditKey`.
+- The Editor tells the catalog (`env.didChange` -> `noteOfflineEditsChanged()`) after it spools an edit or finishes a switch / resolution.
+- The launch / mount pass SKIPS the edit key the Editor has open on a preview (`reconcileAll(skipping:)`; asked at the start of each
+  pass). If a pass that began earlier still flushes that key, the spool remembers the fingerprint it wrote (`FlushedBaseRegistry`) and the
+  next preview edit is based on it, so there is no false `.baseUnknown` conflict (tested both ways).
+- Editor Switch and the catalog's mount pass share one flusher instance, whose gate serialises them: a test runs both at once and the key
+  is written exactly once.

@@ -97,8 +97,13 @@ struct SmartPreviewWiringModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.task(id: catalog.isLoaded) {
-            guard document.smartPreviews == nil, let database = catalog.database else { return }
-            document.smartPreviews = .standard(database: database, isCatalogFolderActive: { [catalog] in catalog.isFolderCovered($0) })
+            // The catalog's one store and one flusher; the background pass skips the key the Editor has open on a preview.
+            catalog.smartPreviews.openPreviewEditKey = { [document] in document.sourceKind == .smartPreview ? document.currentEditKey : nil }
+            guard document.smartPreviews == nil, let database = catalog.database,
+                  let spool = catalog.offlineEditsStore(), let flusher = catalog.offlineEditsFlusher() else { return }
+            document.smartPreviews = .standard(
+                database: database, store: catalog.smartPreviews.store, spool: spool, flusher: flusher,
+                probe: catalog.smartPreviews.probe, didChange: { [weak catalog] in catalog?.noteOfflineEditsChanged() })
         }
     }
 }

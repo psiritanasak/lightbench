@@ -51,13 +51,18 @@ actor PendingEditFlusher {
     private let diskReader: @Sendable (URL) -> PendingEditFingerprint.Disk
     /// Test hook: runs after the sidecar was written and before the spool completion.
     private let beforeCompletion: (@Sendable () async -> Void)?
+    /// Called (synchronously, from the flusher's own context) with the edit key and the EXACT bytes the sidecar now holds, after a
+    /// verified write or an already-applied check, before the spool entry is completed. The Smart Preview baseline follows these.
+    private let didWrite: (@Sendable (String, Data) -> Void)?
 
     init(
         store: PendingEditStore, probe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe(),
         access: any PendingEditFolderAccess,
         diskReader: @escaping @Sendable (URL) -> PendingEditFingerprint.Disk = { PendingEditFlusher.readDisk($0) },
-        beforeCompletion: (@Sendable () async -> Void)? = nil
+        beforeCompletion: (@Sendable () async -> Void)? = nil,
+        didWrite: (@Sendable (String, Data) -> Void)? = nil
     ) {
+        self.didWrite = didWrite
         self.store = store
         self.probe = probe
         self.access = access
@@ -212,6 +217,7 @@ actor PendingEditFlusher {
 
     /// Removes only the payload this pass read; a newer one stays queued (see `PendingEditStore.completeFlush`).
     private func complete(_ row: PendingEdit, bytes: Data, whenDone: PendingEditOutcome) async -> PendingEditOutcome {
+        didWrite?(row.editKey, bytes)
         await beforeCompletion?()
         guard let completion = try? await store.completeFlush(of: row, flushedBytes: bytes) else { return whenDone }
         return completion == .removed ? whenDone : .flushedNewerEditQueued

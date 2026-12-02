@@ -139,10 +139,13 @@ enum SidecarStore {
     /// Like `write(_:forPhotoAt:)`, plus the edit history (`HistoryArchive.Encoder.jsonObject`) under the reserved
     /// `"_history"` key of the same JSON object. `EditState`'s tolerant decode ignores unknown keys, so every other reader
     /// (thumbnails, Export, Paste, Enhance, older builds) still reads the state unchanged.
-    static func write(_ state: EditState, historyObject: [String: Any], forPhotoAt url: URL, versionKey: String? = nil) throws {
+    /// Returns the exact bytes written (the Smart Preview baseline records them without re-reading the file).
+    @discardableResult
+    static func write(_ state: EditState, historyObject: [String: Any], forPhotoAt url: URL, versionKey: String? = nil) throws -> Data {
         let data = try encodedData(state, historyObject: historyObject)
         guard let file = versionedSidecarURL(for: url, versionKey: versionKey) else { throw CocoaError(.fileWriteInvalidFileName) }
         try data.write(to: file, options: .atomic)
+        return data
     }
 
     /// The exact bytes `write(_:historyObject:forPhotoAt:)` puts in the file: the state object plus the history under the reserved
@@ -162,9 +165,11 @@ enum SidecarStore {
     /// identical to `ImageDocumentModel.saveSidecarNow`'s own original
     /// write (`JSONEncoder()` defaults, `.atomic`) — a lift, not a
     /// rewrite.
-    static func write(_ state: EditState, forPhotoAt url: URL, versionKey: String? = nil) throws {
+    @discardableResult
+    static func write(_ state: EditState, forPhotoAt url: URL, versionKey: String? = nil) throws -> Data {
         let data = try JSONEncoder().encode(state)
         guard let file = versionedSidecarURL(for: url, versionKey: versionKey) else { throw CocoaError(.fileWriteInvalidFileName) }
         try data.write(to: file, options: .atomic)
+        return data
     }
 }

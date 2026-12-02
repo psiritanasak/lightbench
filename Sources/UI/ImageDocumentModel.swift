@@ -92,6 +92,9 @@ final class ImageDocumentModel: ObservableObject {
     /// The same notification for a virtual COPY's sidecar (the file URL and the copy's version key), so the Library can invalidate that
     /// version's thumbnail only. `onSidecarSaved` stays master-only: its callers (and tests) predate versions.
     var onVersionSidecarSaved: ((URL, String) -> Void)?
+    /// Called after every successful original-path edit save with the catalog row of the open photo (nil after `load(from:)`) and the
+    /// EXACT bytes written (Smart Preview baselines record these instead of re-reading the file).
+    var onSidecarBytesWritten: ((_ url: URL, _ versionKey: String?, _ photo: Photo?, _ bytes: Data) -> Void)?
 
     /// Called at the very start of `load(from:)`, BEFORE the outgoing photo's pending edits are flushed and before `editState` is replaced, so the
     /// Editor can drop an unfinished placeholder (an armed, never-painted Brush mask, an unpicked Color Range mask or Point Color instance) from
@@ -488,7 +491,7 @@ final class ImageDocumentModel: ObservableObject {
                 existingSidecarState = spooled.state
                 persistedHistory = spooled.history
                 spooledFingerprint = spooled.fingerprint
-            } else if let baseline = await loadBaselineEdits(editKey: previewEditKey, env: env) {
+            } else if let baseline = await loadBaselineEdits(editKey: previewEditKey, photo: photo, env: env) {
                 // No offline edits yet: start from the copy of the edit file kept while the original was reachable. Its fingerprint is
                 // the base of the first spool row, so a reconnect with an unchanged edit file is a clean write.
                 existingSidecarState = baseline.state
@@ -752,10 +755,10 @@ final class ImageDocumentModel: ObservableObject {
     /// reachable. `state` nil with fingerprint `PendingEditFingerprint.none` = there was no edit file. nil = no usable baseline (none
     /// stored, missing or damaged file, or bytes that do not decode as an edit file): the caller falls back to defaults and an unknown base.
     private func loadBaselineEdits(
-        editKey: String, env: SmartPreviewEnvironment
+        editKey: String, photo: Photo?, env: SmartPreviewEnvironment
     ) async -> (state: EditState?, history: DecodedHistory?, fingerprint: String)? {
-        guard let snapshots = env.snapshots else { return nil }
-        switch await snapshots.baseline(forEditKey: editKey) {
+        guard let snapshots = env.snapshots, let photo else { return nil }
+        switch await snapshots.baseline(forEditKey: editKey, photoId: photo.id, ownerId: SmartPreviewRecord.ownerID(of: photo)) {
         case .unknown:
             return nil
         case .absent:
@@ -3151,11 +3154,13 @@ final class ImageDocumentModel: ObservableObject {
             }
         }
         do {
+            let written: Data
             if historyBelongsHere, let historyObject = historyEncoder.jsonObject(for: HistoryArchive(historySnapshot)) {
-                try SidecarStore.write(snapshot, historyObject: historyObject, forPhotoAt: url, versionKey: versionKey)
+                written = try SidecarStore.write(snapshot, historyObject: historyObject, forPhotoAt: url, versionKey: versionKey)
             } else {
-                try SidecarStore.write(snapshot, forPhotoAt: url, versionKey: versionKey)
+                written = try SidecarStore.write(snapshot, forPhotoAt: url, versionKey: versionKey)
             }
+            onSidecarBytesWritten?(url, versionKey, currentPhotoRow?.editKey == editKey ? currentPhotoRow : nil, written)
             if currentURL == url, currentVersionKey == versionKey { sidecarOwnedEditKey = editKey }
             publishSaveStatus(.ok, forPhotoAt: url, versionKey: versionKey)
             if let versionKey { onVersionSidecarSaved?(url, versionKey) } else { onSidecarSaved?(url) }

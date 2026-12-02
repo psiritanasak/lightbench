@@ -73,15 +73,27 @@ extension CatalogDatabase {
         }
     }
 
-    /// Removes the rows nothing needs: the owner has no Smart Preview AND no offline edit is waiting for that key. A snapshot a
+    /// The master and the virtual copies of `ownerID` (what a capture for one preview needs, without reading the whole catalog).
+    func photos(ownerID: Int64) async throws -> [Photo] {
+        try await dbQueue.read { db in try Photo.fetchAll(db, sql: "SELECT * FROM photo WHERE id = ? OR masterId = ?", arguments: [ownerID, ownerID]) }
+    }
+
+    /// Removes the rows nothing needs: the owner has no Smart Preview, or the photo the row belongs to is gone or has moved to another
+    /// path, AND no offline edit is waiting for that key. A snapshot a
     /// `pending_edit` row depends on is never removed here, whatever happened to the preview. Returns the number removed.
     @discardableResult
     func pruneSidecarSnapshots() async throws -> Int {
         try await dbQueue.write { db in
             try db.execute(sql: """
                 DELETE FROM preview_sidecar_snapshot
-                WHERE ownerId NOT IN (SELECT photoId FROM smart_preview)
-                  AND editKey NOT IN (SELECT editKey FROM pending_edit)
+                WHERE editKey NOT IN (SELECT editKey FROM pending_edit)
+                  AND (
+                    ownerId NOT IN (SELECT photoId FROM smart_preview)
+                    -- the row's photo is gone, or now lives at another path (a rename): the key no longer names it
+                    OR (photoId IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM photo p WHERE p.id = photoId
+                          AND editKey = CASE WHEN p.versionKey IS NULL THEN p.path ELSE p.path || char(31) || p.versionKey END))
+                  )
                 """)
             return db.changesCount
         }

@@ -215,7 +215,7 @@ final class SidecarSnapshotTests: XCTestCase {
         XCTAssertTrue(row.isAbsentBaseline)
         XCTAssertNil(row.fileName)
         XCTAssertEqual(row.fingerprint, PendingEditFingerprint.none)
-        let baseline = await store.baseline(forEditKey: photo.editKey)
+        let baseline = await store.baseline(forEditKey: photo.editKey, photoId: photo.id, ownerId: SmartPreviewRecord.ownerID(of: photo))
         XCTAssertEqual(baseline, .absent)
     }
 
@@ -270,7 +270,7 @@ final class SidecarSnapshotTests: XCTestCase {
 
     func testTheBaselineFollowsAnEditMadeWhileTheDriveWasOnline() async throws {
         let photo = try await makePhoto()
-        try writeSidecar(for: photo, exposure: 0.1)
+        _ = try writeSidecar(for: photo, exposure: 0.1)
         _ = await capture(photo)
         let newer = try writeSidecar(for: photo, exposure: 0.8)
         await catalog.refreshSidecarSnapshots()
@@ -280,10 +280,10 @@ final class SidecarSnapshotTests: XCTestCase {
 
     func testAnOnlineSaveRefreshesTheBaselineOfAPreviewedPhoto() async throws {
         let photo = try await makePhoto()
-        try writeSidecar(for: photo, exposure: 0.1)
+        _ = try writeSidecar(for: photo, exposure: 0.1)
         _ = await capture(photo)
         let newer = try writeSidecar(for: photo, exposure: 0.55)
-        catalog.noteSidecarSaved(url: URL(fileURLWithPath: photo.path), versionKey: nil)
+        catalog.noteSidecarWritten(url: URL(fileURLWithPath: photo.path), versionKey: nil, photo: photo, bytes: newer)
         for _ in 0..<100 {
             let current = try await snapshot(photo)
             if current?.fingerprint == PendingEditFingerprint.of(newer) { break }
@@ -296,11 +296,52 @@ final class SidecarSnapshotTests: XCTestCase {
     func testAnOnlineSaveOfAPhotoWithNeitherPreviewNorBaselineStoresNothing() async throws {
         let photo = try await makePhoto()
         try await db.deleteSmartPreviews(forOwnerIDs: [try XCTUnwrap(photo.id)])
-        try writeSidecar(for: photo)
-        catalog.noteSidecarSaved(url: URL(fileURLWithPath: photo.path), versionKey: nil)
+        let written = try writeSidecar(for: photo)
+        catalog.noteSidecarWritten(url: URL(fileURLWithPath: photo.path), versionKey: nil, photo: photo, bytes: written)
         try await Task.sleep(nanoseconds: 300_000_000)
         let none = try await snapshot(photo)
         XCTAssertNil(none)
+    }
+
+    // MARK: Reviewer items (drive pulled, ownership, stale reads)
+
+    func testADrivePulledAfterTheProbeLeavesTheBaselineAlone() async throws {
+        let photo = try await makePhoto()
+        let bytes = try writeSidecar(for: photo, exposure: 0.3)
+        _ = await capture(photo)
+        // The photo and its edit file vanish after the probe said "reachable": the read says nothing about the edit file.
+        try FileManager.default.removeItem(atPath: photo.path)
+        let sidecar = SidecarStore.versionedSidecarURL(for: URL(fileURLWithPath: photo.path), versionKey: nil)
+        if let sidecar { try? FileManager.default.removeItem(at: sidecar) }
+        let read = SidecarSnapshotStore.readDisk(photoURL: URL(fileURLWithPath: photo.path), versionKey: nil)
+        XCTAssertEqual(read, .unavailable)
+        let decision = try await store.apply(read, editKey: photo.editKey, photoId: photo.id, ownerId: try XCTUnwrap(SmartPreviewRecord.ownerID(of: photo)))
+        XCTAssertEqual(decision, .unchanged)
+        let row = try await need(photo)
+        XCTAssertEqual(row.fingerprint, PendingEditFingerprint.of(bytes), "no false 'no edit file' baseline")
+    }
+
+    func testAnOlderReadNeverRollsBackANewerRecordedWrite() async throws {
+        let photo = try await makePhoto()
+        let owner = try XCTUnwrap(SmartPreviewRecord.ownerID(of: photo))
+        let old = try writeSidecar(for: photo, exposure: 0.1)
+        let staleStamp = store.stamp()
+        let newer = try writeSidecar(for: photo, exposure: 0.9)
+        _ = try await store.record(bytes: newer, editKey: photo.editKey, photoId: photo.id, ownerId: owner, stamp: store.stamp())
+        _ = try await store.apply(.present(old), editKey: photo.editKey, photoId: photo.id, ownerId: owner, stamp: staleStamp)
+        let row = try await need(photo)
+        XCTAssertEqual(row.fingerprint, PendingEditFingerprint.of(newer))
+    }
+
+    func testABaselineOfAnotherCatalogRowIsNotUsed() async throws {
+        let photo = try await makePhoto()
+        _ = try writeSidecar(for: photo, exposure: 0.2)
+        _ = await capture(photo)
+        let owner = try XCTUnwrap(SmartPreviewRecord.ownerID(of: photo))
+        let other = await store.baseline(forEditKey: photo.editKey, photoId: (photo.id ?? 0) + 999, ownerId: owner)
+        XCTAssertEqual(other, .unknown)
+        let wrongOwner = await store.baseline(forEditKey: photo.editKey, photoId: photo.id, ownerId: owner + 999)
+        XCTAssertEqual(wrongOwner, .unknown)
     }
 
     // MARK: Editor

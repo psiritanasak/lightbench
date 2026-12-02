@@ -31,6 +31,8 @@ final class SmartPreviewsCenter {
     /// Problems already announced this session (`OfflineEditsFeedback`).
     var announced: Set<String> = []
     var snapshotGeneration = 0
+    /// Test hook: runs after a snapshot refresh has read the disk and before it applies the result (a save landing in between must win).
+    var snapshotApplyHook: (@MainActor () async -> Void)?
     /// Reads size and modification time of an original (blocking; run off-main). Injected by tests to prove it is not called for an offline one.
     var statOriginal: @Sendable (String) -> (size: Int64, mtime: Double)? = { path in
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
@@ -138,7 +140,8 @@ extension CatalogModel {
         if let flusher = smartPreviews.flusher { return flusher }
         guard let store = offlineEditsStore() else { return nil }
         let access = SidecarPendingEditAccess(isCatalogFolderActive: { [weak self] folder in self?.isFolderCovered(folder) ?? false })
-        let flusher = PendingEditFlusher(store: store, probe: smartPreviews.probe, access: access)
+        let recorder = sidecarSnapshotStore().map { flushedSidecarRecorder(store: $0) }
+        let flusher = PendingEditFlusher(store: store, probe: smartPreviews.probe, access: access, didWrite: recorder)
         smartPreviews.flusher = flusher
         return flusher
     }

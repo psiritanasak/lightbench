@@ -83,15 +83,17 @@ enum OfflineConflictText {
         case .diskRemoved:
             return "You edited this photo while its drive was disconnected, and the saved edits next to the photo have since been removed. Keep Offline writes the offline edits back; Keep Saved leaves the photo without saved edits and discards the offline ones."
         case .diskUnreadable:
-            return "The saved edits next to this photo cannot be read. Keep Offline replaces that file with the offline edits; Keep Saved discards the offline edits and leaves the file as it is."
+            return "The saved edits next to this photo cannot be used (damaged or unreadable). Keep Offline replaces that file with the offline edits only if its bytes can be read to back up first; if they cannot, nothing is replaced and the offline edits stay queued. Keep Saved discards the offline edits and leaves the file as it is."
         }
     }
 
     /// What Keep Offline does to the file it replaces (always the same promise: a backup first).
     static func backupNote(for reason: PendingEditReconcile.ConflictReason) -> String {
-        reason == .diskRemoved
-            ? "There is no saved file to back up."
-            : "Before replacing the saved edits, a copy is kept in \(backupLocation)."
+        switch reason {
+        case .diskRemoved: return "There is no saved file to back up."
+        case .diskUnreadable: return "If the file can be read, a copy is kept in \(backupLocation) before it is replaced; if not, it is left untouched."
+        case .baseUnknown, .diskChanged: return "Before replacing the saved edits, a copy is kept in \(backupLocation)."
+        }
     }
 }
 

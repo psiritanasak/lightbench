@@ -413,6 +413,7 @@ final class ImageDocumentModel: ObservableObject {
             isLoadInFlight = false
             isLoadingImage = false
             if hadRedecode { redecodeForRawNativeChange() }
+            if sourceKind == .smartPreview, !originalAvailableToSwitch { startWatchingForOriginal() }
             loadErrorMessage = message
         }
     }
@@ -622,7 +623,6 @@ final class ImageDocumentModel: ObservableObject {
         sourceKind = previewRecord == nil ? .original : .smartPreview
         originalAvailableToSwitch = false
         offlineConflict = nil
-        offlineBaseOverride = nil
         refusedEditKey = nil
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
@@ -686,9 +686,6 @@ final class ImageDocumentModel: ObservableObject {
     /// Spool writes run one after another, in the order the saves were requested.
     private var offlineSaveTail: Task<Void, Never>?
     private var historyIndexAtOpen = 0
-    /// After a switch pass wrote the spool to the file and the user kept editing: the fingerprint of what that pass wrote, used as the
-    /// base of the next spool write (cleared by every load).
-    private var offlineBaseOverride: (editKey: String, fingerprint: String)?
 
     /// nil when `feature` is available for the open photo; otherwise the reason to show (tooltip / caption). The ONE query every
     /// control and every model entry point uses (`SmartPreviewFeatureGate`).
@@ -737,13 +734,12 @@ final class ImageDocumentModel: ObservableObject {
             return
         }
         let photoID = currentPhotoRow?.id
-        let base = offlineBaseOverride?.editKey == editKey ? offlineBaseOverride?.fingerprint : nil
         let steps = max(1, history.currentIndex - historyIndexAtOpen)
         let previous = offlineSaveTail
         offlineSaveTail = Task { [weak self] in
             await previous?.value
             do {
-                try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base)
+                try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: nil)
                 self?.publishSaveStatus(.waitingForOriginal(edits: steps), forPhotoAt: url, versionKey: versionKey)
             } catch {
                 self?.sidecarSaveErrorMessage = "Couldn't keep the offline edits: \(error.localizedDescription)"
@@ -806,15 +802,10 @@ final class ImageDocumentModel: ObservableObject {
             switch outcome {
             case .flushed, .alreadyApplied, .noPending, .discarded:
                 // The file now holds `snapshot`. Anything typed since (or still waiting in the debounce) must be flushed too.
-                guard editState == snapshot, sidecarSaveWorkItem == nil, !isBurstPending else {
-                    // The next spool write must be based on the file this pass just wrote, or it would read as a conflict with it.
-                    if let sidecar = SidecarStore.versionedSidecarURL(for: url, versionKey: currentVersionKey),
-                       let written = try? Data(contentsOf: sidecar) {
-                        offlineBaseOverride = (editKey, PendingEditFingerprint.of(written))
-                    }
-                    continue
-                }
+                // (The spool remembers what this flush wrote, so the next spool write is compared against it: no disk read here.)
+                guard editState == snapshot, sidecarSaveWorkItem == nil, !isBurstPending else { continue }
                 await reloadOriginalKeepingHistory(photo)
+                await adoptEditsSpooledDuringReload(editKey: editKey, env: env)
                 return
             default:
                 await finishSwitch(outcome: outcome, editKey: editKey, photo: photo, env: env)
@@ -842,6 +833,7 @@ final class ImageDocumentModel: ObservableObject {
         switch outcome {
         case .flushed, .alreadyApplied, .noPending, .discarded:
             await reloadOriginalKeepingHistory(photo)
+            await adoptEditsSpooledDuringReload(editKey: editKey, env: env)
         case .conflict(let reason):
             let row = try? await env.spool.pendingEdit(forEditKey: editKey)
             guard isStillOpenPreview(editKey) else { return }
@@ -884,13 +876,31 @@ final class ImageDocumentModel: ObservableObject {
                 state.rawDecoderVersionPin = backfilledPin
                 return HistoryEntry(id: entry.id, state: state, summary: entry.summary)
             }
-            history = EditHistory(restoredEntries: entries, currentIndex: keptHistory.currentIndex, limit: 100)
+            history = EditHistory(restoredEntries: entries, currentIndex: keptHistory.currentIndex, limit: keptHistory.limit)
         } else {
             return
         }
         historyEncoder = HistoryArchive.Encoder()
         historyEditKey = currentEditKey
         refreshHistoryState()
+        // The load's pin-backfill save wrote a fresh one-entry history; write again now that the kept one is back.
+        if backfilledPin != keptState.rawDecoderVersionPin { saveSidecarNow(suppressErrorMessage: true) }
+    }
+
+    /// Edits typed while the original was reloading were spooled by the load's own flush (the source was still a preview) and are
+    /// not in the freshly loaded state. Bring them in as one undoable step and drop the spool row, so nothing is stranded.
+    private func adoptEditsSpooledDuringReload(editKey: String, env: SmartPreviewEnvironment) async {
+        await offlineSaveTail?.value
+        guard currentEditKey == editKey, sourceKind == .original,
+              let row = try? await env.spool.pendingEdit(forEditKey: editKey), let payload = env.spool.payloadData(for: row),
+              let late = try? JSONDecoder().decode(EditState.self, from: payload) else { return }
+        guard currentEditKey == editKey, sourceKind == .original else { return }
+        if late != editState {
+            finalizePendingCommit()
+            history.commit(late, summary: "Edits made while switching")
+            applyHistoryState(history.current)
+        }
+        try? await env.spool.remove(editKey: editKey)
     }
 
     // MARK: - RAW-native re-decode (Phase 6 slices 2-3)

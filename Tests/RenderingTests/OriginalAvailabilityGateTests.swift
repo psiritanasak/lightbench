@@ -116,6 +116,31 @@ final class OriginalAvailabilityGateTests: XCTestCase {
         XCTAssertEqual(external, .unreachable(.timedOut), "an external volume still obeys the limit")
     }
 
+    private let syntheticMounts: [ProbeVolume.Mount] = [
+        .init(mountPoint: "/", isLocal: true), .init(mountPoint: "/System/Volumes/Data", isLocal: true),
+        .init(mountPoint: "/Volumes/Ext", isLocal: true), .init(mountPoint: "/Users/me/NAS", isLocal: false),
+    ]
+
+    func testOnlyTheLocalStartupVolumeIsExemptFromThrottling() {
+        func exempt(_ path: String) -> Bool { ProbeVolume.classify(path: path, mounts: syntheticMounts).isExempt }
+        XCTAssertTrue(exempt("/Users/x/Pictures/a.nef"))
+        XCTAssertTrue(exempt("/System/Volumes/Data/Users/x/a.nef"))
+        XCTAssertFalse(exempt("/Network/x"), "an automounted network root under the startup volume is throttled")
+        XCTAssertFalse(exempt("/volumes/x/a.nef"), "lowercase /volumes is the same directory on a case-insensitive volume")
+        XCTAssertFalse(exempt("/Volumes/Ext/a.nef"))
+        XCTAssertFalse(exempt("/Users/me/NAS/a.nef"), "a non-local mount under /Users is throttled by its mount point")
+        XCTAssertFalse(exempt("/net/host/a.nef"))
+        XCTAssertFalse(ProbeVolume.classify(path: "/Users/x/a.nef", mounts: []).isExempt, "an unreadable mount table exempts nothing")
+        XCTAssertEqual(ProbeVolume.classify(path: "/VOLUMES/ext/a.nef", mounts: syntheticMounts).key, "/volumes/ext")
+        XCTAssertEqual(ProbeVolume.classify(path: "/Users/me/NAS/a.nef", mounts: syntheticMounts).key, "/users/me/nas")
+    }
+
+    func testTheRealMountTableHasTheStartupVolumeAsLocal() {
+        let mounts = ProbeVolume.currentMounts()
+        XCTAssertTrue(mounts.contains { $0.mountPoint == "/" && $0.isLocal })
+        XCTAssertTrue(ProbeVolume.classify(path: NSHomeDirectory() + "/a.nef", mounts: mounts).isExempt)
+    }
+
     func testRealProbeHonoursThePerCallTimeout() async {
         let probe = FileSystemOriginalAvailabilityProbe(timeout: 0.05, perVolumeLimit: 4, tracker: AvailabilityProbeTracker(), blockingProbe: { _ in
             Thread.sleep(forTimeInterval: 0.4)

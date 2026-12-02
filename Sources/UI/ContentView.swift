@@ -2555,7 +2555,7 @@ struct ContentView: View {
             }
             editScroll
         }
-        .disabled(document.currentImage == nil)
+        .disabled(document.currentImage == nil || document.isSwitchingToOriginal)
         .background(Theme.panel)
     }
 

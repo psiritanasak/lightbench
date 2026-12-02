@@ -488,6 +488,31 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertNil(remaining)
     }
 
+    func testEditsTypedWhileTheOriginalReloadsAreAdoptedNotStranded() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        let model = doc!
+        let fired = LockedFlag()
+        // `load(from:)` calls this first: an edit typed at that moment is flushed into the SPOOL (the source is still a preview).
+        doc.willSwitchPhoto = {
+            guard fired.setOnce() else { return }
+            model.editState.contrast = 0.9
+        }
+        await doc.switchToOriginal()
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertEqual(doc.editState.contrast, 0.9, "the late edit was brought in")
+        XCTAssertEqual(doc.editState.exposureEV, 1)
+        let leftover = try await spooledState(photo)
+        XCTAssertNil(leftover, "nothing is left in the spool")
+    }
+
+    func testTheUnreadableFileTextDoesNotPromiseAReplacement() {
+        let text = OfflineConflictText.explanation(for: .diskUnreadable)
+        XCTAssertTrue(text.contains("only if its bytes can be read"))
+        XCTAssertTrue(OfflineConflictText.backupNote(for: .diskUnreadable).contains("left untouched"))
+    }
+
     func testAnUnavailableOpenGivesTheLoadingFlagBack() async throws {
         let photo = try await makePhoto(withPreview: false)
         doc.markLoadingImageForTesting()

@@ -67,6 +67,26 @@ final class AsyncMutex: @unchecked Sendable {
     }
 }
 
+/// What this process last wrote to each sidecar through a flush, keyed by spool folder + edit key. A new spool row that has no
+/// recorded base of its own (the previous row was just flushed and removed) starts from this, so continued offline editing is
+/// compared against the file the flush wrote, never against "unknown" (which would read as a conflict with our own write).
+final class FlushedBaseRegistry: @unchecked Sendable {
+    static let shared = FlushedBaseRegistry()
+    private let lock = NSLock()
+    private var bases: [String: String] = [:]
+
+    private func key(_ directory: URL, _ editKey: String) -> String {
+        directory.standardizedFileURL.resolvingSymlinksInPath().path + "\n" + editKey
+    }
+    func record(directory: URL, editKey: String, fingerprint: String) {
+        lock.lock(); bases[key(directory, editKey)] = fingerprint; lock.unlock()
+    }
+    func base(directory: URL, editKey: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return bases[key(directory, editKey)]
+    }
+}
+
 /// The spool of edits made while a photo's original was offline: payload files (the exact JSON `SidecarStore` would have
 /// written, `_history` included) plus their `pending_edit` rows. Keyed by `Photo.editKey`, so a master and each virtual copy
 /// spool separately.
@@ -147,6 +167,8 @@ struct PendingEditStore: Sendable {
                     row.status = existing.status
                     row.statusDetail = existing.statusDetail
                     row.photoId = photoId ?? existing.photoId
+                } else if baseSidecarFingerprint == nil {
+                    row.baseSidecarFingerprint = FlushedBaseRegistry.shared.base(directory: directory, editKey: editKey)
                 }
                 try row.save(db)
                 return (existing, row)
@@ -183,6 +205,7 @@ struct PendingEditStore: Sendable {
     func completeFlush(of row: PendingEdit, flushedBytes: Data) async throws -> Completion {
         try await mutex.withLock {
             let newBase = PendingEditFingerprint.of(flushedBytes)
+            FlushedBaseRegistry.shared.record(directory: directory, editKey: row.editKey, fingerprint: newBase)
             let removed: Completion = try await database.dbQueue.write { db in
                 guard let current = try PendingEdit.fetchOne(db, key: row.editKey) else { return .removed }
                 if current.payloadFile == row.payloadFile {

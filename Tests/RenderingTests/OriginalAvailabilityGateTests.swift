@@ -118,6 +118,15 @@ final class OriginalAvailabilityGateTests: XCTestCase {
         XCTAssertEqual(patient, .reachable)
     }
 
+    /// The edit file sits beside the original: reading it on a dead mount must wait for the time-limited availability check.
+    func testExportModelChecksAvailabilityBeforeReadingTheEditFile() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let model = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportModel.swift"), encoding: .utf8)
+        let guardIndex = try XCTUnwrap(model.range(of: "OriginalAvailabilityGuard.require(")?.lowerBound)
+        let readIndex = try XCTUnwrap(model.range(of: "PhotoExporter.loadEditState(for: photo)")?.lowerBound)
+        XCTAssertLessThan(guardIndex, readIndex)
+    }
+
     func testExportModelRoutesOriginalExportThroughTheGuardedCall() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let model = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportModel.swift"), encoding: .utf8)

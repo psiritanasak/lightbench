@@ -125,8 +125,13 @@ enum SidecarStore {
     /// COSTLY (re-serialises every entry): call it off the main thread, inside an active security-scope window.
     static func readHistory(forPhotoAt url: URL, versionKey: String? = nil) -> HistoryArchive? {
         guard let file = versionedSidecarURL(for: url, versionKey: versionKey),
-              let data = try? Data(contentsOf: file),
-              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let data = try? Data(contentsOf: file) else { return nil }
+        return historyArchive(fromData: data)
+    }
+
+    /// `readHistory`'s decoding, for bytes already in hand (the Smart Preview spool stores the same JSON a sidecar would hold).
+    static func historyArchive(fromData data: Data) -> HistoryArchive? {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let history = object.removeValue(forKey: HistoryArchive.sidecarKey) else { return nil }
         return HistoryArchive.decode(history, requiringCurrentState: object)
     }

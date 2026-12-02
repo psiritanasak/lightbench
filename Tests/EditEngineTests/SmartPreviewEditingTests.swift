@@ -507,6 +507,74 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertNil(leftover, "nothing is left in the spool")
     }
 
+    /// Keep Saved, then an edit typed during the reload: the late row was derived from the offline state, not from the file the user
+    /// just chose to keep, so it must NOT be adopted over it. It stays queued and the next pass reports a conflict.
+    func testKeepSavedIsNotReversedByAnEditTypedDuringTheReload() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        try foreignSidecar(photo, exposure: 3)
+        let chosen = try Data(contentsOf: sidecar(of: photo))
+        await doc.switchToOriginal()
+        XCTAssertNotNil(doc.offlineConflict)
+        let model = doc!
+        let fired = LockedFlag()
+        doc.willSwitchPhoto = {
+            guard fired.setOnce() else { return }
+            model.editState.contrast = 0.9
+        }
+        await doc.resolveOfflineConflict(.keepDisk)
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertEqual(doc.editState.exposureEV, 3, "the file the user kept is what is open")
+        XCTAssertNotEqual(doc.editState.contrast, 0.9)
+        XCTAssertEqual(try Data(contentsOf: sidecar(of: photo)), chosen, "the kept file is untouched")
+        let left = try await spooledState(photo)
+        XCTAssertEqual(left?.contrast, 0.9, "the late edit stays queued, not discarded")
+        let outcome = await env.flusher.reconcile(editKey: photo.editKey)
+        guard case .conflict = outcome else { return XCTFail("expected a conflict, got \(outcome)") }
+    }
+
+    /// A normal switch where something else rewrites the sidecar between the flush and the reload.
+    func testAnExternalChangeBetweenFlushAndReloadIsNotOverwrittenByTheLateEdit() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        let model = doc!
+        let fired = LockedFlag()
+        let url = sidecar(of: photo)
+        doc.willSwitchPhoto = {
+            guard fired.setOnce() else { return }
+            var other = EditState()
+            other.exposureEV = 5
+            try? JSONEncoder().encode(other).write(to: url, options: .atomic)
+            model.editState.contrast = 0.9
+        }
+        await doc.switchToOriginal()
+        XCTAssertEqual(doc.editState.exposureEV, 5)
+        let written = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: url))
+        XCTAssertEqual(written.exposureEV, 5)
+        XCTAssertEqual(written.contrast, 0, "the external file was not replaced by the late edit")
+        let left = try await spooledState(photo)
+        XCTAssertEqual(left?.contrast, 0.9)
+        let outcome = await env.flusher.reconcile(editKey: photo.editKey)
+        guard case .conflict = outcome else { return XCTFail("expected a conflict, got \(outcome)") }
+    }
+
+    func testUndoRedoAndHistoryJumpsAreOffWhileSwitching() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        let model = doc!
+        var observed: [Bool] = []
+        doc.willSwitchPhoto = {
+            let before = model.editState
+            model.undo(); model.redo(); model.revertToOriginal()
+            observed.append(model.editState == before)
+        }
+        await doc.switchToOriginal()
+        XCTAssertEqual(observed, [true], "undo, redo and revert did nothing while the switch was running")
+    }
+
     func testTheUnreadableFileTextDoesNotPromiseAReplacement() {
         let text = OfflineConflictText.explanation(for: .diskUnreadable)
         XCTAssertTrue(text.contains("only if its bytes can be read"))

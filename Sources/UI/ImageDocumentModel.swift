@@ -722,8 +722,9 @@ final class ImageDocumentModel: ObservableObject {
     }
 
     /// The save of a preview session: the SAME bytes a sidecar write would produce (`_history` included) go to the spool, never to
-    /// the offline folder, so no folder access, no D81 read and no panel are involved. The base fingerprint is nil (the sidecar
-    /// was not read: it is unreachable), so the reconcile rules treat an edit file that exists at reconnect as a conflict to
+    /// the offline folder, so no folder access, no D81 read and no panel are involved. The base fingerprint is the explicit
+    /// `offlineSessionBase` (the payload this session's state came from; nil on a fresh open, because the sidecar is unreachable and
+    /// was not read), so the reconcile rules treat an edit file that exists at reconnect and is not our own write as a conflict to
     /// resolve; a photo with no edit file there is written without asking.
     private func enqueueOfflineEdit(
         url: URL, versionKey: String?, snapshot: EditState, historyObject: [String: Any]?
@@ -743,13 +744,14 @@ final class ImageDocumentModel: ObservableObject {
         }
         let photoID = currentPhotoRow?.id
         let base = offlineSessionBase
-        offlineSessionBase = PendingEditFingerprint.of(payload)
+        let payloadFingerprint = PendingEditFingerprint.of(payload)
         let steps = max(1, history.currentIndex - historyIndexAtOpen)
         let previous = offlineSaveTail
         offlineSaveTail = Task { [weak self] in
             await previous?.value
             do {
                 try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base)
+                if self?.currentEditKey == editKey { self?.offlineSessionBase = payloadFingerprint }
                 self?.publishSaveStatus(.waitingForOriginal(edits: steps), forPhotoAt: url, versionKey: versionKey)
                 env.didChange()
             } catch {
@@ -813,7 +815,7 @@ final class ImageDocumentModel: ObservableObject {
             switch outcome {
             case .flushed, .alreadyApplied, .noPending, .discarded:
                 // The file now holds `snapshot`. Anything typed since (or still waiting in the debounce) must be flushed too.
-                // (The spool remembers what this flush wrote, so the next spool write is compared against it: no disk read here.)
+                // (The next spool write passes `offlineSessionBase`, the fingerprint of the payload this pass flushed: no disk read here.)
                 guard editState == snapshot, sidecarSaveWorkItem == nil, !isBurstPending else { continue }
                 await reloadOriginalKeepingHistory(photo)
                 await adoptEditsSpooledDuringReload(editKey: editKey, env: env)
@@ -900,18 +902,34 @@ final class ImageDocumentModel: ObservableObject {
 
     /// Edits typed while the original was reloading were spooled by the load's own flush (the source was still a preview) and are
     /// not in the freshly loaded state. Bring them in as one undoable step and drop the spool row, so nothing is stranded.
+    ///
+    /// Only when the row's base fingerprint equals the fingerprint of the sidecar bytes on disk now (read off-main): then the late
+    /// edit was derived from exactly the file the reload loaded. Anything else (the user just chose Keep Saved, or something else
+    /// wrote the file between the flush and the reload) leaves the row alone; the background pass then reports a conflict and
+    /// nothing is overwritten.
     private func adoptEditsSpooledDuringReload(editKey: String, env: SmartPreviewEnvironment) async {
         await offlineSaveTail?.value
         guard currentEditKey == editKey, sourceKind == .original,
               let row = try? await env.spool.pendingEdit(forEditKey: editKey), let payload = env.spool.payloadData(for: row),
-              let late = try? JSONDecoder().decode(EditState.self, from: payload) else { return }
-        guard currentEditKey == editKey, sourceKind == .original else { return }
+              let late = try? JSONDecoder().decode(EditState.self, from: payload), let url = currentURL else { return }
+        let onDisk = await sidecarFingerprintOffMain(url: url, versionKey: currentVersionKey)
+        guard currentEditKey == editKey, sourceKind == .original, onDisk == row.baseSidecarFingerprint else { return }
         if late != editState {
             finalizePendingCommit()
             history.commit(late, summary: "Edits made while switching")
             applyHistoryState(history.current)
         }
         try? await env.spool.remove(editKey: editKey)
+    }
+
+    /// The fingerprint of the open photo's sidecar bytes (nil when there is no readable file), read off the main thread inside the
+    /// folder's security scope when a bookmark resolves (the same silent access `loadSidecarIfReachable` uses).
+    private func sidecarFingerprintOffMain(url: URL, versionKey: String?) async -> String? {
+        let folderURL = folderAccess.resolvedURL(for: url.deletingLastPathComponent())
+        let scoped = folderURL?.startAccessingSecurityScopedResource() ?? false
+        defer { if scoped { folderURL?.stopAccessingSecurityScopedResource() } }
+        guard let sidecar = SidecarStore.versionedSidecarURL(for: url, versionKey: versionKey) else { return nil }
+        return await Task.detached { (try? Data(contentsOf: sidecar)).map(PendingEditFingerprint.of) }.value
     }
 
     // MARK: - RAW-native re-decode (Phase 6 slices 2-3)
@@ -2524,6 +2542,7 @@ final class ImageDocumentModel: ObservableObject {
     /// some older already-committed one), then steps `history` back and
     /// applies the result.
     func undo() {
+        guard !isSwitchingToOriginal else { return }
         finalizePendingCommit()
         history.undo()
         applyHistoryState(history.current)
@@ -2534,6 +2553,7 @@ final class ImageDocumentModel: ObservableObject {
     /// burst is pending (any new edit clears the redo stack), flushing first
     /// keeps the two methods symmetric and safe regardless.
     func redo() {
+        guard !isSwitchingToOriginal else { return }
         finalizePendingCommit()
         history.redo()
         applyHistoryState(history.current)
@@ -2559,6 +2579,7 @@ final class ImageDocumentModel: ObservableObject {
     /// possibly even a folder-access permission prompt, for a click that
     /// changed nothing).
     func jumpToHistory(id: HistoryEntry.ID) {
+        guard !isSwitchingToOriginal else { return }
         finalizePendingCommit()
         guard history.jump(to: id) else { return }
         applyHistoryState(history.current)
@@ -2577,6 +2598,7 @@ final class ImageDocumentModel: ObservableObject {
     /// commit as the revert, and where `canUndo`/`canRedo` would be stale
     /// relative to what the rail's Undo/Redo entries show.
     func revertToOriginal() {
+        guard !isSwitchingToOriginal else { return }
         cancelPendingSkinDetection() // a still-running detection must not land its raster on the reverted photo
         finalizePendingCommit()
         // Every other RAW-native field is correctly cleared by the literal

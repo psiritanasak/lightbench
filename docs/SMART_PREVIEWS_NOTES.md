@@ -172,7 +172,7 @@ Built (all in `CatalogModel` + extensions, Rendering queue, Preferences, grid an
   pending-edit state (Edits waiting / Reconnect folder / Edit conflict / Edit not saved). Overlays only, never a resize. The parents read the
   snapshot and pass plain values to the cells (the cells' `catalog` is a non-observed `let`).
 - Filter: "Any Availability / Has Smart Preview / Offline" in `LibraryFilterState` (counts in `menuFilterCount`), a full-row pop-up that appears only
-  while a Smart Preview or an offline photo exists (or the filter is on; width 160, by eye, NOT measured), and a submenu in the collapsed Filters menu.
+  while a Smart Preview or an offline photo exists (or the filter is on; width 170: the real pop-up measured 162.0 pt offscreen, rounded up to the next 10), and a submenu in the collapsed Filters menu.
   `LibraryFilterBarLayout.fullRowWidth/mode` take `showsAvailability` (default false, so existing numbers are unchanged). Not saved in a smart
   collection (like sort); saving one clears it.
 
@@ -236,3 +236,15 @@ On-screen checklist
 - The queue goes idle when nothing is left even if paused; an accepted enqueue after Cancel clears the stopped flag.
 - Store file removal and Delete All run in a detached utility task; direct snapshot edits bump `snapshotGeneration`.
 - Render tests: full row with the availability pop-up = 1076 pt (ran), collapsed row with 6 active filters = 494.5 pt (ran).
+
+### Batch 5 second review fixes
+- A refresh in flight when a direct owner edit happens re-applies the logged edit on top of its own result (`adjustLog`); it is never discarded
+  because of an edit. Only a NEWER refresh supersedes an older one.
+- Eviction re-reads the rows after the fresh-snapshot wait and deletes by (owner, cache key) (`deleteSmartPreviews(matching:)`), so a preview rebuilt
+  meanwhile is kept with its file.
+- Every file removal skips keys a current row references (read right before the removal; a failed read removes nothing). Discard, eviction,
+  garbage collection and Delete All run inside `withSmartPreviewMaintenance`: builds asked for meanwhile are deferred and queued afterwards; discard,
+  eviction and Delete All also refuse or skip while the queue runs.
+- `SmartPreviewStore.garbageCollect(referencedKeys:)` is wired: at launch after the cap, and after discard and eviction (only while no build runs;
+  recent `tmp/` files are kept by the store's own rule).
+- `cancel` removes the dropped jobs from `total`.

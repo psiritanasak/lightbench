@@ -36,6 +36,17 @@ final class SmartPreviewsCenter {
     }
     /// Test hook: replaces the fresh availability computation the cap uses (nil result = no fresh snapshot).
     var freshSnapshotProvider: (() async -> SmartPreviewSnapshot?)?
+    /// Direct owner-set edits since launch, so a refresh that was already running when one happened can re-apply it (`seq` increases).
+    var adjustSeq = 0
+    var adjustLog: [(seq: Int, insert: Int64?, remove: Set<Int64>)] = []
+    /// `adjustSeq` at the start of every refresh still running.
+    var refreshStarts: [Int] = []
+    /// > 0 while the preview folder is being changed (discard, eviction, garbage collection, Delete All): builds are held off.
+    var maintenanceDepth = 0
+    /// Builds asked for during maintenance; queued when it ends.
+    var deferredBuilds: [(photos: [Photo], automatic: Bool)] = []
+    /// Test hook: runs right after maintenance starts (a suspension point inside the window).
+    var maintenanceHook: (() async -> Void)?
     var snapshotTask: Task<Void, Never>?
     var volumeObservers: [NSObjectProtocol] = []
     var volumeDebounce: Task<Void, Never>?
@@ -72,6 +83,7 @@ extension CatalogModel {
             await self.runOfflineEditsPass(manual: false)
             if clean { await self.cleanOfflineEditsOrphans() }
             await self.enforceSmartPreviewCap()
+            await self.collectSmartPreviewGarbage()
         }
     }
 
@@ -170,7 +182,20 @@ extension CatalogModel {
         let center = smartPreviews
         center.snapshotGeneration += 1
         let generation = center.snapshotGeneration
-        guard let snapshot = await computeSmartPreviewSnapshot(), generation == center.snapshotGeneration else { return false }
+        let startSeq = center.adjustSeq
+        center.refreshStarts.append(startSeq)
+        var computed = await computeSmartPreviewSnapshot()
+        // Owner edits made while this refresh ran are re-applied on top of it (never discarded), so the offline set stays fresh AND the
+        // new preview stays visible.
+        if computed != nil {
+            for entry in center.adjustLog where entry.seq > startSeq {
+                if let insert = entry.insert { computed?.previewOwnerIDs.insert(insert) }
+                computed?.previewOwnerIDs.subtract(entry.remove)
+            }
+        }
+        if let index = center.refreshStarts.firstIndex(of: startSeq) { center.refreshStarts.remove(at: index) }
+        if let oldest = center.refreshStarts.min() { center.adjustLog.removeAll { $0.seq <= oldest } } else { center.adjustLog.removeAll() }
+        guard let snapshot = computed, generation == center.snapshotGeneration else { return false }
         if snapshot != smartPreviewSnapshot { smartPreviewSnapshot = snapshot }
         return true
     }
@@ -180,6 +205,7 @@ extension CatalogModel {
     func computeSmartPreviewSnapshot() async -> SmartPreviewSnapshot? {
         guard let database else { return nil }
         let center = smartPreviews
+        if let provider = center.freshSnapshotProvider { return await provider() }
         let probe = center.probe
         let store = center.store
         return await Task.detached(priority: .utility) { () -> SmartPreviewSnapshot? in
@@ -202,18 +228,54 @@ extension CatalogModel {
         }.value
     }
 
-    /// Updates the published owner set directly (a build finished / previews were removed) and invalidates any refresh still in flight, so a
-    /// stale refresh cannot publish over it.
-    private func adjustPreviewOwners(insert: Int64? = nil, remove: Set<Int64> = []) {
-        smartPreviews.snapshotGeneration += 1
+    /// Updates the published owner set directly (a build finished / previews were removed). Logged, so a refresh already in flight
+    /// re-applies it instead of publishing over it.
+    func adjustPreviewOwners(insert: Int64? = nil, remove: Set<Int64> = []) {
+        let center = smartPreviews
+        center.adjustSeq += 1
+        if !center.refreshStarts.isEmpty { center.adjustLog.append((center.adjustSeq, insert, remove)) }
         if let insert { smartPreviewSnapshot.previewOwnerIDs.insert(insert) }
         if !remove.isEmpty { smartPreviewSnapshot.previewOwnerIDs.subtract(remove) }
     }
 
-    /// File removal in the store folder, off the main actor.
-    private func removeStoreFiles(keys: [String]) async {
+    /// File removal in the store folder, off the main actor. Any key a CURRENT row still refers to is skipped (checked right before the
+    /// removal), so a preview rebuilt under the same deterministic key is never deleted from under its row.
+    func removeStoreFiles(keys: [String]) async {
+        guard !keys.isEmpty else { return }
         let store = smartPreviews.store
-        await Task.detached(priority: .utility) { for key in keys { store.remove(key: key) } }.value
+        let referenced = (try? await database?.referencedSmartPreviewKeys()) ?? nil
+        // Unknown references (a failed read): remove nothing.
+        guard let referenced else { return }
+        let doomed = keys.filter { !referenced.contains($0) }
+        await Task.detached(priority: .utility) { for key in doomed { store.remove(key: key) } }.value
+    }
+
+    /// Runs `body` with builds held off: the preview folder is being changed. Builds asked for meanwhile are queued afterwards.
+    func withSmartPreviewMaintenance<T>(_ body: () async -> T) async -> T {
+        let center = smartPreviews
+        center.maintenanceDepth += 1
+        if let hook = center.maintenanceHook { await hook() }
+        let result = await body()
+        center.maintenanceDepth -= 1
+        if center.maintenanceDepth == 0 {
+            let deferred = center.deferredBuilds
+            center.deferredBuilds = []
+            for item in deferred { buildSmartPreviews(for: item.photos, automatic: item.automatic) }
+        }
+        return result
+    }
+
+    /// Removes every file in the store no row refers to (and stale temp files). Only while no build runs; the caller holds maintenance.
+    @discardableResult
+    func collectSmartPreviewGarbageLocked() async -> Int {
+        guard !smartPreviewQueueBusy, let database, let keys = try? await database.referencedSmartPreviewKeys() else { return 0 }
+        let store = smartPreviews.store
+        return await Task.detached(priority: .utility) { store.garbageCollect(referencedKeys: keys) }.value
+    }
+
+    @discardableResult
+    func collectSmartPreviewGarbage() async -> Int {
+        await withSmartPreviewMaintenance { await collectSmartPreviewGarbageLocked() }
     }
 
     // MARK: - Build queue
@@ -237,6 +299,11 @@ extension CatalogModel {
         guard database != nil, let queue = smartPreviews.queue else { return 0 }
         let targets = SmartPreviewTarget.targets(of: photos)
         guard !targets.isEmpty else { return 0 }
+        if smartPreviews.maintenanceDepth > 0 {
+            // The preview folder is being changed: hold the request, it is queued when that ends.
+            smartPreviews.deferredBuilds.append((photos, automatic))
+            return targets.count
+        }
         let accepted = queue.enqueue(targets, automatic: automatic)
         if accepted == 0, !automatic {
             post(Feedback(kind: .nothingToDo, title: Self.smartPreviewFeedbackTitle, message: "Those photos are already in the build queue."))
@@ -304,63 +371,80 @@ extension CatalogModel {
     // MARK: - Discard, cap, delete all
 
     /// Photo ▸ Discard Smart Previews: removes the previews of these photos (rows, then files). Nothing is touched beside an original.
+    /// Refused while the queue runs (a job in flight would write its row after the discard).
     func discardSmartPreviews(for photos: [Photo]) async {
         guard let database else { return }
+        guard !smartPreviewQueueBusy else {
+            post(.error(Self.smartPreviewFeedbackTitle, "Smart Previews are being built. Stop or finish that first."))
+            return
+        }
         let owners = SmartPreviewTarget.targets(of: photos).map(\.ownerID)
-        let records = (try? await database.allSmartPreviews()) ?? []
-        let doomed = records.filter { owners.contains($0.photoId) }
-        guard !doomed.isEmpty else {
-            post(Feedback(kind: .nothingToDo, title: Self.smartPreviewFeedbackTitle, message: "None of those photos has a Smart Preview."))
-            return
+        let outcome: Feedback = await withSmartPreviewMaintenance {
+            let records = (try? await database.allSmartPreviews()) ?? []
+            let doomed = records.filter { owners.contains($0.photoId) }
+            guard !doomed.isEmpty else {
+                return Feedback(kind: .nothingToDo, title: Self.smartPreviewFeedbackTitle, message: "None of those photos has a Smart Preview.")
+            }
+            do {
+                try await database.deleteSmartPreviews(matching: doomed.map { ($0.photoId, $0.cacheKey) })
+            } catch {
+                return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t discard the Smart Previews: \(error.localizedDescription)")
+            }
+            await removeStoreFiles(keys: doomed.map(\.cacheKey))
+            await collectSmartPreviewGarbageLocked()
+            return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle,
+                            message: "Discarded \(doomed.count) Smart Preview\(doomed.count == 1 ? "" : "s").")
         }
-        do {
-            try await database.deleteSmartPreviews(forOwnerIDs: doomed.map(\.photoId))
-        } catch {
-            post(.error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t discard the Smart Previews: \(error.localizedDescription)"))
-            return
-        }
-        await removeStoreFiles(keys: doomed.map(\.cacheKey))
         await refreshSmartPreviewSnapshot()
-        post(Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle,
-                      message: "Discarded \(doomed.count) Smart Preview\(doomed.count == 1 ? "" : "s")."))
+        post(outcome)
     }
 
     /// Removes the oldest previews until the cache fits the Preferences cap. The previews of offline photos are kept (they are the only
     /// picture of those photos). Returns how many were removed.
+    ///
+    /// Irreversible, so: it rests on a FRESH offline set (the same bounded per-volume probe), never the published snapshot; with no fresh
+    /// snapshot it evicts nothing; the rows are re-read AFTER that wait and deleted by (owner, cache key) only, so a preview rebuilt during
+    /// the wait is never removed; and builds are held off while it runs.
     @discardableResult
     func enforceSmartPreviewCap(capBytesOverride: Int64? = nil) async -> Int {
-        guard let database, let records = try? await database.allSmartPreviews() else { return 0 }
+        guard let database, !smartPreviewQueueBusy, let first = try? await database.allSmartPreviews() else { return 0 }
         let cap = capBytesOverride ?? SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
         // Cheap exit first: nothing to evict, nothing to probe.
-        guard !SmartPreviewEviction.plan(records: records, capBytes: cap).isEmpty else { return 0 }
-        // Eviction is irreversible and must never rest on the published snapshot (empty at launch, stale just after an unmount). It uses
-        // a FRESH offline set (the same bounded per-volume probe); with no fresh picture nothing is evicted this time.
-        let center = smartPreviews
-        let fresh: SmartPreviewSnapshot?
-        if let provider = center.freshSnapshotProvider { fresh = await provider() } else { fresh = await computeSmartPreviewSnapshot() }
-        guard let fresh, let allPhotos = try? await database.allPhotos() else { return 0 }
-        let owners = SmartPreviewEviction.plan(records: records, capBytes: cap, protected: fresh.protectedOwners(photos: allPhotos))
-        guard !owners.isEmpty else { return 0 }
-        guard (try? await database.deleteSmartPreviews(forOwnerIDs: owners)) != nil else { return 0 }
-        let doomed = Set(owners)
-        await removeStoreFiles(keys: records.filter { doomed.contains($0.photoId) }.map(\.cacheKey))
-        adjustPreviewOwners(remove: doomed)
-        return owners.count
+        guard !SmartPreviewEviction.plan(records: first, capBytes: cap).isEmpty else { return 0 }
+        return await withSmartPreviewMaintenance {
+            guard !smartPreviewQueueBusy, let fresh = await computeSmartPreviewSnapshot(),
+                  let allPhotos = try? await database.allPhotos(), let records = try? await database.allSmartPreviews() else { return 0 }
+            let owners = SmartPreviewEviction.plan(records: records, capBytes: cap, protected: fresh.protectedOwners(photos: allPhotos))
+            guard !owners.isEmpty else { return 0 }
+            let doomed = records.filter { owners.contains($0.photoId) }
+            guard (try? await database.deleteSmartPreviews(matching: doomed.map { ($0.photoId, $0.cacheKey) })) != nil else { return 0 }
+            await removeStoreFiles(keys: doomed.map(\.cacheKey))
+            await collectSmartPreviewGarbageLocked()
+            adjustPreviewOwners(remove: Set(owners))
+            return owners.count
+        }
     }
 
-    /// Preferences ▸ Delete All Smart Previews. Refused while the queue runs. Rows first, then the whole store folder.
+    /// Preferences ▸ Delete All Smart Previews. Refused while the queue runs; builds asked for during it wait until it ends. Rows first,
+    /// then the whole store folder.
     func deleteAllSmartPreviews() async -> Feedback {
         guard let database else { return .error(Self.smartPreviewFeedbackTitle, "The photo catalog isn\u{2019}t ready yet.") }
         guard !smartPreviewQueueBusy else {
             return .error(Self.smartPreviewFeedbackTitle, "Smart Previews are being built. Stop or finish that first.")
         }
-        do { try await database.deleteAllSmartPreviews() } catch {
-            return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t delete the Smart Previews: \(error.localizedDescription)")
+        let result: Feedback = await withSmartPreviewMaintenance {
+            guard !smartPreviewQueueBusy else {
+                return .error(Self.smartPreviewFeedbackTitle, "Smart Previews are being built. Stop or finish that first.")
+            }
+            do { try await database.deleteAllSmartPreviews() } catch {
+                return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t delete the Smart Previews: \(error.localizedDescription)")
+            }
+            let store = smartPreviews.store
+            await Task.detached(priority: .utility) { store.deleteAll() }.value
+            return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle, message: "Deleted every Smart Preview.")
         }
-        let store = smartPreviews.store
-        await Task.detached(priority: .utility) { store.deleteAll() }.value
         await refreshSmartPreviewSnapshot()
-        return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle, message: "Deleted every Smart Preview.")
+        return result
     }
 
     /// Bytes used by the preview files (a directory walk: call off-main).

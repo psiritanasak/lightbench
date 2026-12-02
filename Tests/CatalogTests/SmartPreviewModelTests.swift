@@ -34,6 +34,36 @@ final class SmartPreviewModelTests: XCTestCase {
 
     // MARK: Helpers
 
+    /// A suspension point: `wait()` parks the caller until `open()`.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var opened = false
+        var isWaiting: Bool { lock.lock(); defer { lock.unlock() }; return continuation != nil }
+        func wait() async {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if opened { lock.unlock(); c.resume() } else { continuation = c; lock.unlock() }
+            }
+        }
+        func open() {
+            lock.lock()
+            opened = true
+            let c = continuation
+            continuation = nil
+            lock.unlock()
+            c?.resume()
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool, timeout: TimeInterval = 10) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline { XCTFail("condition not reached"); return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
     private final class Locked: @unchecked Sendable {
         private let lock = NSLock()
         private var count: Int
@@ -332,12 +362,157 @@ final class SmartPreviewModelTests: XCTestCase {
         XCTAssertEqual(calls.value, 1)
     }
 
-    func testABuildInvalidatesAnInFlightSnapshotRefresh() async throws {
+    func testABuildRecordsItsOwnerEditForInFlightRefreshes() async throws {
         let photos = try await importPhotos([try writeJPEG("gen.jpg")])
-        let before = catalog.smartPreviews.snapshotGeneration
+        let before = catalog.smartPreviews.adjustSeq
         catalog.buildSmartPreviews(for: photos, automatic: true)
         try await waitUntilIdle()
-        XCTAssertGreaterThan(catalog.smartPreviews.snapshotGeneration, before, "a direct snapshot edit bumps the generation")
+        XCTAssertGreaterThan(catalog.smartPreviews.adjustSeq, before, "a direct snapshot edit is recorded")
+    }
+
+    // MARK: Review fixes: refresh coalescing, eviction races, maintenance windows
+
+    func testAnOwnerEditDuringAnInFlightRefreshIsReappliedAndTheRefreshsOfflineIdsStillLand() async throws {
+        let gate = Gate()
+        catalog.smartPreviews.freshSnapshotProvider = {
+            await gate.wait()
+            return SmartPreviewSnapshot(offlinePhotoIDs: [9], previewOwnerIDs: [], pending: [:])
+        }
+        let refresh = Task { await catalog.refreshSmartPreviewSnapshot() }
+        try await waitUntil { gate.isWaiting }
+        catalog.adjustPreviewOwners(insert: 42)
+        gate.open()
+        let published = await refresh.value
+        XCTAssertTrue(published, "a refresh is never just discarded because an edit happened meanwhile")
+        XCTAssertEqual(catalog.smartPreviewSnapshot.offlinePhotoIDs, [9], "the fresh offline ids landed")
+        XCTAssertTrue(catalog.smartPreviewSnapshot.previewOwnerIDs.contains(42), "and the new owner is still there")
+        XCTAssertTrue(catalog.smartPreviews.adjustLog.isEmpty, "the log is pruned when no refresh is running")
+    }
+
+    func testARemovalDuringAnInFlightRefreshIsReappliedToo() async throws {
+        let gate = Gate()
+        catalog.smartPreviews.freshSnapshotProvider = {
+            await gate.wait()
+            return SmartPreviewSnapshot(offlinePhotoIDs: [], previewOwnerIDs: [7, 8], pending: [:])
+        }
+        let refresh = Task { await catalog.refreshSmartPreviewSnapshot() }
+        try await waitUntil { gate.isWaiting }
+        catalog.adjustPreviewOwners(remove: [7])
+        gate.open()
+        _ = await refresh.value
+        XCTAssertEqual(catalog.smartPreviewSnapshot.previewOwnerIDs, [8])
+    }
+
+    func testAPreviewRebuiltDuringTheCapsProbeWaitIsNeverEvicted() async throws {
+        let ghostID = try await seedCapFixture()
+        let gate = Gate()
+        catalog.smartPreviews.freshSnapshotProvider = {
+            await gate.wait()
+            return SmartPreviewSnapshot(offlinePhotoIDs: [ghostID], previewOwnerIDs: [], pending: [:])
+        }
+        let eviction = Task { await catalog.enforceSmartPreviewCap(capBytesOverride: 1_000_000) }
+        try await waitUntil { gate.isWaiting }
+        // While it waits, the OLDEST local preview is rebuilt: same owner, a NEW key and a new file.
+        let locals = (await previews()).filter { $0.photoId != ghostID }.sorted { $0.builtAt < $1.builtAt }
+        let rebuilt = try XCTUnwrap(locals.first)
+        let newKey = String(repeating: "f", count: 64)
+        _ = try catalog.smartPreviews.store.write(Data([1, 2, 3]), forKey: newKey)
+        var row = rebuilt
+        row.cacheKey = newKey
+        row.bytes = 3
+        row.builtAt = Date()
+        try await db.saveSmartPreview(row)
+        gate.open()
+        _ = await eviction.value
+        let left = await previews()
+        let survivor = try XCTUnwrap(left.first { $0.photoId == rebuilt.photoId })
+        XCTAssertEqual(survivor.cacheKey, newKey, "the new row was not deleted by owner")
+        let file = try XCTUnwrap(catalog.smartPreviews.store.fileURL(forKey: newKey))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "its HEIC is not orphaned or removed")
+        XCTAssertTrue(left.contains { $0.photoId == ghostID })
+    }
+
+    func testRemovalSkipsAnyKeyACurrentRowStillReferences() async throws {
+        let photos = try await importPhotos([try writeJPEG("keep.jpg")])
+        let owner = try XCTUnwrap(photos.first?.id)
+        let kept = String(repeating: "1", count: 64)
+        let loose = String(repeating: "2", count: 64)
+        let store = catalog.smartPreviews.store
+        let keptURL = try store.write(Data([1]), forKey: kept)
+        let looseURL = try store.write(Data([2]), forKey: loose)
+        try await db.saveSmartPreview(SmartPreviewRecord(
+            photoId: owner, cacheKey: kept, fileSize: 1, mtime: 1, pixelWidth: 1, pixelHeight: 1, longEdge: 1,
+            formatVersion: SmartPreviewRecord.currentFormatVersion, decoderVersion: "imageio", colorSpace: "displayP3", bytes: 1,
+            orientationBaked: true, builtAt: Date()))
+        await catalog.removeStoreFiles(keys: [kept, loose])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keptURL.path), "a current row still refers to it")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: looseURL.path))
+    }
+
+    func testGarbageCollectionRemovesUnreferencedFilesKeepsReferencedOnesAndRespectsTmp() async throws {
+        let photos = try await importPhotos([try writeJPEG("gc.jpg")])
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntilIdle()
+        let rows = await previews()
+        let row = try XCTUnwrap(rows.first)
+        let store = catalog.smartPreviews.store
+        let strayKey = String(repeating: "3", count: 64)
+        let stray = try store.write(Data([9]), forKey: strayKey)
+        try FileManager.default.createDirectory(at: store.temporaryDirectory, withIntermediateDirectories: true)
+        let freshTemp = store.temporaryDirectory.appendingPathComponent(".building-live.heic")
+        try Data([5]).write(to: freshTemp)
+        let removed = await catalog.collectSmartPreviewGarbage()
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path))
+        let referenced = try XCTUnwrap(store.fileURL(forKey: row.cacheKey))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: referenced.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshTemp.path), "a recent temp file of a build in progress is kept")
+    }
+
+    func testBuildsAskedForDuringDeleteAllWaitAndRunAfterIt() async throws {
+        let photos = try await importPhotos([try writeJPEG("w1.jpg"), try writeJPEG("w2.jpg")])
+        catalog.buildSmartPreviews(for: [photos[0]], automatic: true)
+        try await waitUntilIdle()
+        let gate = Gate()
+        catalog.smartPreviews.maintenanceHook = { await gate.wait() }
+        let deletion = Task { await catalog.deleteAllSmartPreviews() }
+        try await waitUntil { gate.isWaiting }
+        XCTAssertGreaterThan(catalog.smartPreviews.maintenanceDepth, 0)
+        // An import-triggered build arrives inside the window: held, not started.
+        XCTAssertEqual(catalog.buildSmartPreviews(for: [photos[1]], automatic: true), 1)
+        XCTAssertFalse(catalog.smartPreviews.queue?.isBusy ?? true, "nothing starts during Delete All")
+        XCTAssertEqual(catalog.smartPreviews.deferredBuilds.count, 1)
+        gate.open()
+        let result = await deletion.value
+        XCTAssertEqual(result.kind, .done)
+        try await waitUntilIdle()
+        let rows = await previews()
+        XCTAssertEqual(rows.map(\.photoId), [try XCTUnwrap(photos[1].id)], "the held build ran after the deletion; the deleted one is gone")
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertTrue(catalog.smartPreviews.store.isIntact(row), "and its file was not removed by the Delete All that came first")
+    }
+
+    func testDiscardHoldsBuildsOffAndIsRefusedWhileTheQueueRuns() async throws {
+        let photos = try await importPhotos([try writeJPEG("h1.jpg")])
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntilIdle()
+        catalog.smartPreviewQueueBusy = true
+        await catalog.discardSmartPreviews(for: photos)
+        XCTAssertEqual(catalog.postedFeedback.last?.kind, .error)
+        let kept = await previews()
+        XCTAssertEqual(kept.count, 1)
+        catalog.smartPreviewQueueBusy = false
+        let gate = Gate()
+        catalog.smartPreviews.maintenanceHook = { await gate.wait() }
+        let discard = Task { await catalog.discardSmartPreviews(for: photos) }
+        try await waitUntil { gate.isWaiting }
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        XCTAssertFalse(catalog.smartPreviews.queue?.isBusy ?? true)
+        gate.open()
+        await discard.value
+        try await waitUntilIdle()
+        let rebuilt = await previews()
+        XCTAssertEqual(rebuilt.count, 1, "discarded, then the held build made a new one")
     }
 
     // MARK: Snapshot

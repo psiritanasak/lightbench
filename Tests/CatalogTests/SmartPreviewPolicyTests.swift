@@ -172,6 +172,21 @@ final class SmartPreviewPolicyTests: XCTestCase {
         XCTAssertTrue(ActivityItem.buildingSmartPreviews(done: 0, total: 1, paused: false, stopping: state.wasCancelled).canCancel)
     }
 
+    func testCancelRemovesTheDroppedJobsFromTheTotalSoDoneCanReachIt() {
+        var state = SmartPreviewQueueState()
+        state.enqueue([target(1), target(2), target(3)])
+        _ = state.next()
+        state.cancel()
+        XCTAssertEqual(state.total, 1, "only the job in flight remains")
+        state.enqueue([target(7)])
+        XCTAssertEqual(state.total, 2)
+        state.finish(.built)
+        _ = state.next()
+        state.finish(.built)
+        XCTAssertEqual(state.completed, state.total)
+        XCTAssertEqual(state.progress, .steps(done: 2, total: 2))
+    }
+
     func testAnEnqueueThatAddsNothingKeepsTheStoppedFlag() {
         var state = SmartPreviewQueueState()
         state.enqueue([target(1), target(2)])

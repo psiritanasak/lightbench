@@ -168,6 +168,8 @@ struct SmartPreviewQueueState: Equatable, Sendable {
     mutating func cancel() {
         guard phase != .idle else { return }
         droppedByCancel += pending.count
+        // Dropped jobs leave the run's total, so done / total can still reach its end after a Cancel and a new enqueue.
+        total -= pending.count
         pending = []
         wasCancelled = true
         if inFlight == nil { phase = .idle } else if phase == .paused { phase = .running }

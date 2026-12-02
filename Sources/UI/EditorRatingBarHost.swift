@@ -44,6 +44,8 @@ struct EditorRatingBarHost: View {
             document.grantAccessAndRetrySidecarSave()
         case .tryAgain:
             document.retrySidecarSave()
+        case .checkOriginal:
+            Task { await document.checkForOriginalNow() }
         }
     }
 }

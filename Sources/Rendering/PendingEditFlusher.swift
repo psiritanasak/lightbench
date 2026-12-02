@@ -66,10 +66,19 @@ actor PendingEditFlusher {
     }
 
     /// One pass over every spooled edit set, in key order.
-    func reconcileAll() async -> [String: PendingEditOutcome] {
+    /// `skipping`: edit keys the Editor has open on a Smart Preview. It owns those (its own Switch runs `reconcile` for them), so a
+    /// background pass neither writes them nor announces them.
+    /// `skippingProvider` is asked again before EACH key, so a photo the Editor opens mid-pass is not flushed either.
+    func reconcileAll(
+        skipping: Set<String> = [], skippingProvider: (@Sendable () async -> Set<String>)? = nil
+    ) async -> [String: PendingEditOutcome] {
         var result: [String: PendingEditOutcome] = [:]
         guard let rows = try? await store.allPendingEdits() else { return result }
-        for row in rows { result[row.editKey] = await reconcile(editKey: row.editKey) }
+        for row in rows {
+            if skipping.contains(row.editKey) { continue }
+            if let skippingProvider, await skippingProvider().contains(row.editKey) { continue }
+            result[row.editKey] = await reconcile(editKey: row.editKey)
+        }
         return result
     }
 

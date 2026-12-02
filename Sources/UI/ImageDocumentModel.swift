@@ -285,8 +285,8 @@ final class ImageDocumentModel: ObservableObject {
     }
     /// The chip's "Reload": re-reads the open photo's edit file, discarding in-memory edits made since it was opened.
     func reloadCurrentPhotoFromSidecar() async {
-        guard let url = currentURL else { return }
-        await load(from: url, versionKey: currentVersionKey)
+        guard let url = currentURL, sourceKind == .original else { return } // a preview has no sidecar to reload
+        await load(from: url, versionKey: currentVersionKey, photo: currentPhotoRow)
     }
     /// Caches each history entry's encoded form across saves (see `HistoryArchive.Encoder`).
     private var historyEncoder = HistoryArchive.Encoder()
@@ -389,12 +389,43 @@ final class ImageDocumentModel: ObservableObject {
 
     /// Opens one catalog row: the master, or a virtual copy (the same file with that copy's own edits).
     func load(photo: Photo) async {
-        await load(from: URL(fileURLWithPath: photo.path), versionKey: photo.versionKey)
+        let url = URL(fileURLWithPath: photo.path)
+        guard let env = smartPreviews else {
+            await load(from: url, versionKey: photo.versionKey, photo: photo)
+            return
+        }
+        // Smart Previews: ask where the pixels should come from BEFORE any decode. The probe runs off the main thread. A newer load
+        // that starts while this one waits supersedes it (the generation token), exactly as for an ordinary load.
+        loadGeneration += 1
+        let token = loadGeneration
+        isLoadInFlight = true
+        let source = await env.resolve(photo: photo)
+        guard token == loadGeneration else { return } // the newer load owns `isLoadInFlight` now
+        switch source {
+        case .original:
+            await load(from: url, versionKey: photo.versionKey, photo: photo)
+        case .smartPreview(let record):
+            await load(from: url, versionKey: photo.versionKey, photo: photo, previewRecord: record)
+        case .unavailable(let message):
+            // The generation bump above cancelled an in-flight RAW re-decode of the photo that stays open: give its flag back and
+            // run the re-decode again (a no-op unless an original RAW is open).
+            let hadRedecode = isLoadingImage
+            isLoadInFlight = false
+            isLoadingImage = false
+            if hadRedecode { redecodeForRawNativeChange() }
+            if sourceKind == .smartPreview, !originalAvailableToSwitch { startWatchingForOriginal() }
+            loadErrorMessage = message
+        }
     }
 
-    func load(from url: URL, versionKey: String? = nil) async {
+    /// `photo` (the catalog row) is passed by `load(photo:)` so a later hot swap knows which photo to reload; `previewRecord` makes
+    /// this a Smart Preview load: the pixels come from the cached preview, the offline folder is never read, and edits go to the
+    /// spool (`sourceKind == .smartPreview`). Callers other than `load(photo:)` never pass it.
+    func load(from url: URL, versionKey: String? = nil, photo: Photo? = nil, previewRecord: SmartPreviewRecord? = nil) async {
         endTargetedDrag() // commit to the photo being left, before its state is replaced
         willSwitchPhoto?()
+        originalWatchTask?.cancel()
+        originalWatchTask = nil
         loadGeneration += 1
         let myGeneration = loadGeneration
         isLoadInFlight = true
@@ -443,10 +474,24 @@ final class ImageDocumentModel: ObservableObject {
         // `var`, not `let` — Phase 6 slice 7's decoder-version pin (below)
         // mutates this in place before it's committed to `editState` at
         // the bottom of this function.
-        let existingSidecarState = loadSidecarIfReachable(for: url, versionKey: versionKey)
-        // The photo's persisted edit history (sidecar `_history`), if any and still consistent with its edits. Read OFF the
-        // main thread (decoding re-serialises every entry — hundreds of ms with a big mask).
-        let persistedHistory = existingSidecarState == nil ? nil : await loadPersistedHistory(for: url, versionKey: versionKey)
+        var spooledFingerprint: String?
+        let existingSidecarState: EditState?
+        let persistedHistory: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?
+        if previewRecord != nil, let env = smartPreviews {
+            // Offline: the folder is never touched. The edits waiting in the spool (if any) are this photo's current state.
+            // The outgoing photo's last save is only QUEUED on the spool chain: wait for it, or reopening the same photo reads an
+            // older payload and the next edit silently replaces the newer one.
+            await offlineSaveTail?.value
+            let spooled = await loadSpooledEdits(editKey: Photo.editKey(path: url.path, versionKey: versionKey), env: env)
+            existingSidecarState = spooled?.state
+            persistedHistory = spooled?.history
+            spooledFingerprint = spooled?.fingerprint
+        } else {
+            existingSidecarState = loadSidecarIfReachable(for: url, versionKey: versionKey)
+            // The photo's persisted edit history (sidecar `_history`), if any and still consistent with its edits. Read OFF the
+            // main thread (decoding re-serialises every entry — hundreds of ms with a big mask).
+            persistedHistory = existingSidecarState == nil ? nil : await loadPersistedHistory(for: url, versionKey: versionKey)
+        }
         var restoredState = existingSidecarState ?? EditState()
         // Set below only when this load backfills a decoder-version pin
         // into a photo that ALREADY had a sidecar on disk — see the
@@ -459,9 +504,17 @@ final class ImageDocumentModel: ObservableObject {
         // point) because Swift requires one signature — see `RawDecoder.decode`'s
         // own doc comment for why the RAW branch needs to be gated all the
         // way through construction, not just `materialize`'s render step.
-        guard let raw = await RawDecoder.decode(contentsOf: url, editState: restoredState) else {
+        let decoded: CIImage?
+        if let previewRecord, let env = smartPreviews {
+            decoded = env.previewImage(for: previewRecord)
+        } else {
+            decoded = await RawDecoder.decode(contentsOf: url, editState: restoredState)
+        }
+        guard let raw = decoded else {
             guard myGeneration == loadGeneration else { return }
-            loadErrorMessage = "Couldn't open \"\(url.lastPathComponent)\". The file may be missing, unreadable, or not a supported image format."
+            loadErrorMessage = previewRecord == nil
+                ? "Couldn't open \"\(url.lastPathComponent)\". The file may be missing, unreadable, or not a supported image format."
+                : "Couldn't open the Smart Preview of \"\(url.lastPathComponent)\". It may be damaged; reconnect the drive to edit the original."
             return
         }
         guard myGeneration == loadGeneration else { return }
@@ -492,7 +545,9 @@ final class ImageDocumentModel: ObservableObject {
         let resolvedImage: CIImage
         let isRawOrientationUp: Bool
         let rawAdjustmentSupport: RawDecoder.RawAdjustmentSupport
-        if RawDecoder.isRaw(url) {
+        // A preview is a plain, upright 8-bit picture even for a RAW photo: no decoder, no materialize, no version pin, and the
+        // RAW eyedropper's "orientation is up" fast path must stay off (`isRawOrientationUp` false, no decoder adjustment support).
+        if previewRecord == nil, RawDecoder.isRaw(url) {
             isLoadingImage = true
             resolvedImage = await RawDecoder.materialize(raw)
             guard myGeneration == loadGeneration else { return }
@@ -566,13 +621,21 @@ final class ImageDocumentModel: ObservableObject {
         currentFileName = url.lastPathComponent
         currentURL = url
         currentVersionKey = versionKey
+        currentPhotoRow = photo
+        sourceKind = previewRecord == nil ? .original : .smartPreview
+        originalAvailableToSwitch = false
+        offlineConflict = nil
+        offlineSessionBase = spooledFingerprint
         refusedEditKey = nil
-        sidecarOwnedEditKey = existingSidecarState == nil ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
-        sidecarSaveStatus = baselineSaveStatus()
-        refreshDepthAvailability()
+        // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
+        sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
+        sidecarSaveStatus = previewRecord == nil ? baselineSaveStatus() : .ok
         // Commit point: the displayed photo changes here, so the EXIF strip must change with it (never B's pixels with A's EXIF).
         cameraInfo = nil
-        refreshCameraInfo()
+        if previewRecord == nil {
+            refreshDepthAvailability()
+            refreshCameraInfo()
+        }
         currentRawOrientationIsUp = isRawOrientationUp
         currentRawAdjustmentSupport = rawAdjustmentSupport
         isLoadingPhoto = true
@@ -596,10 +659,277 @@ final class ImageDocumentModel: ObservableObject {
         // Undo history is per-photo: the incoming photo's own persisted history when it is still consistent with its edits
         // (the decoder-pin backfill CHANGES the state, which makes the persisted history stale — dropped), else a fresh one.
         resetHistory(restoring: restoredState == existingSidecarState ? persistedHistory : nil)
+        if previewRecord != nil {
+            historyIndexAtOpen = history.currentIndex
+            // Edits already waiting from an earlier session are reported from the first moment.
+            if existingSidecarState != nil { sidecarSaveStatus = .waitingForOriginal(edits: max(1, history.currentIndex)) }
+            startWatchingForOriginal()
+        }
         // Must come AFTER the history reset: a save embeds `history`, which until now was the OUTGOING photo's.
         if shouldPersistBackfilledDecoderPin {
             saveSidecarNow(suppressErrorMessage: true)
         }
+    }
+
+    // MARK: - Smart Preview (editing while the original is offline)
+
+    /// Where the open photo's pixels come from. `.smartPreview` only for a photo opened through `load(photo:)` whose original was
+    /// offline (`EditorSource.resolve`); everything else is `.original`.
+    @Published private(set) var sourceKind: EditorSourceKind = .original
+    /// The Smart Preview seam (see `SmartPreviewEnvironment`). nil = feature off: every photo opens from its file as before.
+    var smartPreviews: SmartPreviewEnvironment?
+    /// The catalog row of the open photo (set by `load(photo:)`; nil after `load(from:)`), needed by the hot swap.
+    private var currentPhotoRow: Photo?
+    /// True once the original answered again while a preview is open. The UI offers "Switch"; nothing swaps by itself.
+    @Published private(set) var originalAvailableToSwitch = false
+    /// Set while a switch finds a conflict between the offline edits and the edit file on disk; the sheet resolves it.
+    @Published var offlineConflict: OfflineEditConflict?
+    @Published private(set) var isSwitchingToOriginal = false
+    private var originalWatchTask: Task<Void, Never>?
+    /// Spool writes run one after another, in the order the saves were requested.
+    private var offlineSaveTail: Task<Void, Never>?
+    private var historyIndexAtOpen = 0
+    /// The base fingerprint for the next spool row of this preview session: the fingerprint of the payload bytes the current state comes
+    /// from (the spool row this session loaded, or the last payload it spooled). A flush writes exactly those bytes, so a file equal
+    /// to it proves our own write landed. nil (a fresh open with no spool row) means unknown: a sidecar that exists then is a conflict.
+    /// Only used for a NEW row; a row that already exists keeps its own base. Reset by every load.
+    private var offlineSessionBase: String?
+
+    /// nil when `feature` is available for the open photo; otherwise the reason to show (tooltip / caption). The ONE query every
+    /// control and every model entry point uses (`SmartPreviewFeatureGate`).
+    func featureReason(_ feature: SmartPreviewFeature) -> String? {
+        let isRaw = currentURL.map { RawDecoder.isRaw($0) } ?? false
+        return SmartPreviewFeatureGate.reason(for: feature, source: sourceKind, isRaw: isRaw)
+    }
+
+    /// Test seam: pretends a RAW re-decode is running.
+    func markLoadingImageForTesting() { isLoadingImage = true }
+    /// Test seam: waits until every spool write requested so far has finished.
+    func waitForOfflineSavesForTesting() async { await offlineSaveTail?.value }
+
+    private func loadSpooledEdits(
+        editKey: String, env: SmartPreviewEnvironment
+    ) async -> (state: EditState, history: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?, fingerprint: String)? {
+        guard let row = try? await env.spool.pendingEdit(forEditKey: editKey), let payload = env.spool.payloadData(for: row),
+              let state = try? JSONDecoder().decode(EditState.self, from: payload) else { return nil }
+        let history = await Task.detached(priority: .userInitiated) { () -> (archive: HistoryArchive, encoder: HistoryArchive.Encoder)? in
+            guard let archive = SidecarStore.historyArchive(fromData: payload) else { return nil }
+            let encoder = HistoryArchive.Encoder()
+            _ = encoder.jsonObject(for: archive)
+            return (archive, encoder)
+        }.value
+        return (state, history, PendingEditFingerprint.of(payload))
+    }
+
+    /// The save of a preview session: the SAME bytes a sidecar write would produce (`_history` included) go to the spool, never to
+    /// the offline folder, so no folder access, no D81 read and no panel are involved. The base fingerprint is the explicit
+    /// `offlineSessionBase` (the payload this session's state came from; nil on a fresh open, because the sidecar is unreachable and
+    /// was not read), so the reconcile rules treat an edit file that exists at reconnect and is not our own write as a conflict to
+    /// resolve; a photo with no edit file there is written without asking.
+    private func enqueueOfflineEdit(
+        url: URL, versionKey: String?, snapshot: EditState, historyObject: [String: Any]?
+    ) {
+        let editKey = Photo.editKey(path: url.path, versionKey: versionKey)
+        guard let env = smartPreviews else {
+            publishSaveStatus(.writeFailed("offline edit storage is not available"), forPhotoAt: url, versionKey: versionKey)
+            return
+        }
+        let payload: Data
+        do {
+            payload = try PendingEditStore.payload(state: snapshot, historyObject: historyObject)
+        } catch {
+            sidecarSaveErrorMessage = "Couldn't keep the offline edits: \(error.localizedDescription)"
+            publishSaveStatus(.writeFailed(error.localizedDescription), forPhotoAt: url, versionKey: versionKey)
+            return
+        }
+        let photoID = currentPhotoRow?.id
+        let base = offlineSessionBase
+        let payloadFingerprint = PendingEditFingerprint.of(payload)
+        let steps = max(1, history.currentIndex - historyIndexAtOpen)
+        let previous = offlineSaveTail
+        offlineSaveTail = Task { [weak self] in
+            await previous?.value
+            do {
+                try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base)
+                if self?.currentEditKey == editKey { self?.offlineSessionBase = payloadFingerprint }
+                self?.publishSaveStatus(.waitingForOriginal(edits: steps), forPhotoAt: url, versionKey: versionKey)
+                env.didChange()
+            } catch {
+                self?.sidecarSaveErrorMessage = "Couldn't keep the offline edits: \(error.localizedDescription)"
+                self?.publishSaveStatus(.writeFailed(error.localizedDescription), forPhotoAt: url, versionKey: versionKey)
+            }
+        }
+    }
+
+    /// Polls (off the main thread, through the injected probe) for the original coming back; sets `originalAvailableToSwitch` once.
+    private func startWatchingForOriginal() {
+        originalWatchTask?.cancel()
+        guard let env = smartPreviews, let url = currentURL else { return }
+        let interval = env.pollInterval
+        originalWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled else { return }
+                let availability = await env.probe.availability(ofFileAtPath: url.path)
+                guard let self, !Task.isCancelled, self.sourceKind == .smartPreview, self.currentURL == url else { return }
+                if availability.isReachable {
+                    self.originalAvailableToSwitch = true
+                    return
+                }
+            }
+        }
+    }
+
+    /// "Check again": one immediate probe (with the guard's retry rule).
+    func checkForOriginalNow() async {
+        guard sourceKind == .smartPreview, let env = smartPreviews, let url = currentURL else { return }
+        let availability = await OriginalAvailabilityGuard.resolve(path: url.path, probe: env.probe, retryTimeout: env.retryTimeout)
+        guard sourceKind == .smartPreview, currentURL == url else { return }
+        if availability.isReachable { originalAvailableToSwitch = true }
+    }
+
+    /// True while the photo a switch / conflict answer was started for is still the open preview and nothing else is loading. Checked on
+    /// entry and after EVERY await: another photo opened mid-switch must neither reload nor alert for the wrong photo.
+    private func isStillOpenPreview(_ editKey: String) -> Bool {
+        currentEditKey == editKey && sourceKind == .smartPreview && !isLoadInFlight
+    }
+
+    /// The hot swap, started by the user ("Original available - Switch"). Settles the pending edit into the spool, flushes the spool
+    /// to the sidecar through `PendingEditFlusher` (its rules: never overwrites a changed file), and only when that succeeded AND
+    /// nothing changed meanwhile reloads the original, keeping the undo history. A conflict opens the keep-offline / keep-disk
+    /// choice; any other outcome leaves the preview open and says why. Edits made while it runs are never lost: if the state moved
+    /// after the flush, the flush runs again before the reload (three tries, then it stops and says so).
+    func switchToOriginal() async {
+        guard sourceKind == .smartPreview, !isSwitchingToOriginal, !isLoadInFlight, let env = smartPreviews,
+              let url = currentURL, let photo = currentPhotoRow, let editKey = currentEditKey else { return }
+        isSwitchingToOriginal = true
+        defer { isSwitchingToOriginal = false; env.didChange() }
+        for _ in 0..<3 {
+            flushPendingSidecarSave()
+            await offlineSaveTail?.value
+            guard isStillOpenPreview(editKey) else { return }
+            let snapshot = editState
+            var outcome = await env.flusher.reconcile(editKey: editKey)
+            if outcome == .flushedNewerEditQueued || outcome == .superseded { outcome = await env.flusher.reconcile(editKey: editKey) }
+            guard isStillOpenPreview(editKey) else { return }
+            switch outcome {
+            case .flushed, .alreadyApplied, .noPending, .discarded:
+                // The file now holds `snapshot`. Anything typed since (or still waiting in the debounce) must be flushed too.
+                // (The next spool write passes `offlineSessionBase`, the fingerprint of the payload this pass flushed: no disk read here.)
+                guard editState == snapshot, sidecarSaveWorkItem == nil, !isBurstPending else { continue }
+                await reloadOriginalKeepingHistory(photo)
+                await adoptEditsSpooledDuringReload(editKey: editKey, env: env)
+                return
+            default:
+                await finishSwitch(outcome: outcome, editKey: editKey, photo: photo, env: env)
+                return
+            }
+        }
+        post(.error("Can't switch yet", "Your edits kept changing while they were being saved. Stop editing for a moment and try again. Nothing was lost."))
+    }
+
+    /// The user's answer in the conflict sheet.
+    func resolveOfflineConflict(_ choice: OfflineConflictChoice) async {
+        guard let conflict = offlineConflict, let env = smartPreviews, !isLoadInFlight, isStillOpenPreview(conflict.editKey) else { return }
+        offlineConflict = nil
+        isSwitchingToOriginal = true
+        defer { isSwitchingToOriginal = false; env.didChange() }
+        let outcome = await env.flusher.resolve(editKey: conflict.editKey, choice.resolution, shownPayloadFile: conflict.payloadFile)
+        guard isStillOpenPreview(conflict.editKey) else { return }
+        await finishSwitch(outcome: outcome, editKey: conflict.editKey, photo: conflict.photo, env: env)
+    }
+
+    /// Closes the conflict sheet without choosing: the preview stays open and the offline edits stay spooled.
+    func dismissOfflineConflict() { offlineConflict = nil }
+
+    private func finishSwitch(outcome: PendingEditOutcome, editKey: String, photo: Photo, env: SmartPreviewEnvironment) async {
+        switch outcome {
+        case .flushed, .alreadyApplied, .noPending, .discarded:
+            await reloadOriginalKeepingHistory(photo)
+            await adoptEditsSpooledDuringReload(editKey: editKey, env: env)
+        case .conflict(let reason):
+            let row = try? await env.spool.pendingEdit(forEditKey: editKey)
+            guard isStillOpenPreview(editKey) else { return }
+            offlineConflict = OfflineEditConflict(
+                editKey: editKey, photo: photo, reasonCase: reason, payloadFile: row?.payloadFile)
+        case .waitingForOriginal:
+            originalAvailableToSwitch = false
+            startWatchingForOriginal()
+            post(.error("Can't switch yet", "\"\(photo.filename)\" is not reachable again. Your edits are kept and will be saved when it is."))
+        case .needsReconnect:
+            post(.error(
+                "Can't save your edits yet",
+                "Your edits are kept, but this app has no permission to save into \"\(photo.filename)\"'s folder. Reconnect the folder, then try again."))
+        case .failed(let detail):
+            post(.error("Can't switch to the original", "\(detail) Your edits are kept."))
+        case .flushedNewerEditQueued, .superseded:
+            post(.error("Can't switch yet", "Your edits changed while they were being saved. Try again."))
+        }
+    }
+
+    /// Reloads the open photo from its original and puts the in-memory undo history back when the state is the one the history
+    /// ends in (it is, after a successful flush: the sidecar holds exactly the edits on screen). A RAW photo's first real load
+    /// backfills `rawDecoderVersionPin`; that is the only difference allowed, and it is applied to the kept history too.
+    private func reloadOriginalKeepingHistory(_ photo: Photo) async {
+        let keptState = editState
+        let keptHistory = history
+        let url = URL(fileURLWithPath: photo.path)
+        await load(from: url, versionKey: photo.versionKey, photo: photo)
+        guard sourceKind == .original, currentURL == url, keptHistory.current == keptState else { return }
+        var loaded = editState
+        let backfilledPin = loaded.rawDecoderVersionPin
+        loaded.rawDecoderVersionPin = keptState.rawDecoderVersionPin
+        guard loaded == keptState else { return }
+        if backfilledPin == keptState.rawDecoderVersionPin {
+            history = keptHistory
+        } else if keptState.rawDecoderVersionPin.isEmpty {
+            let entries = keptHistory.entries.map { entry -> HistoryEntry in
+                guard entry.state.rawDecoderVersionPin.isEmpty else { return entry }
+                var state = entry.state
+                state.rawDecoderVersionPin = backfilledPin
+                return HistoryEntry(id: entry.id, state: state, summary: entry.summary)
+            }
+            history = EditHistory(restoredEntries: entries, currentIndex: keptHistory.currentIndex, limit: keptHistory.limit)
+        } else {
+            return
+        }
+        historyEncoder = HistoryArchive.Encoder()
+        historyEditKey = currentEditKey
+        refreshHistoryState()
+        // The load's pin-backfill save wrote a fresh one-entry history; write again now that the kept one is back.
+        if backfilledPin != keptState.rawDecoderVersionPin { saveSidecarNow(suppressErrorMessage: true) }
+    }
+
+    /// Edits typed while the original was reloading were spooled by the load's own flush (the source was still a preview) and are
+    /// not in the freshly loaded state. Bring them in as one undoable step and drop the spool row, so nothing is stranded.
+    ///
+    /// Only when the row's base fingerprint equals the fingerprint of the sidecar bytes on disk now (read off-main): then the late
+    /// edit was derived from exactly the file the reload loaded. Anything else (the user just chose Keep Saved, or something else
+    /// wrote the file between the flush and the reload) leaves the row alone; the background pass then reports a conflict and
+    /// nothing is overwritten.
+    private func adoptEditsSpooledDuringReload(editKey: String, env: SmartPreviewEnvironment) async {
+        await offlineSaveTail?.value
+        guard currentEditKey == editKey, sourceKind == .original,
+              let row = try? await env.spool.pendingEdit(forEditKey: editKey), let payload = env.spool.payloadData(for: row),
+              let late = try? JSONDecoder().decode(EditState.self, from: payload), let url = currentURL else { return }
+        let onDisk = await sidecarFingerprintOffMain(url: url, versionKey: currentVersionKey)
+        guard currentEditKey == editKey, sourceKind == .original, onDisk == row.baseSidecarFingerprint else { return }
+        if late != editState {
+            finalizePendingCommit()
+            history.commit(late, summary: "Edits made while switching")
+            applyHistoryState(history.current)
+        }
+        try? await env.spool.remove(editKey: editKey)
+    }
+
+    /// The fingerprint of the open photo's sidecar bytes (nil when there is no readable file), read off the main thread inside the
+    /// folder's security scope when a bookmark resolves (the same silent access `loadSidecarIfReachable` uses).
+    private func sidecarFingerprintOffMain(url: URL, versionKey: String?) async -> String? {
+        let folderURL = folderAccess.resolvedURL(for: url.deletingLastPathComponent())
+        let scoped = folderURL?.startAccessingSecurityScopedResource() ?? false
+        defer { if scoped { folderURL?.stopAccessingSecurityScopedResource() } }
+        guard let sidecar = SidecarStore.versionedSidecarURL(for: url, versionKey: versionKey) else { return nil }
+        return await Task.detached { (try? Data(contentsOf: sidecar)).map(PendingEditFingerprint.of) }.value
     }
 
     // MARK: - RAW-native re-decode (Phase 6 slices 2-3)
@@ -652,6 +982,8 @@ final class ImageDocumentModel: ObservableObject {
     /// under the in-flight load, which would then silently abandon itself.
     private func redecodeForRawNativeChange() {
         guard !isLoadInFlight else { return }
+        // A Smart Preview has no decoder to re-run (the original is offline); RAW-native values wait in the edit state.
+        guard sourceKind == .original else { return }
         // Defense in depth: with every RAW-native field excluded from
         // `applyingPreset`, the RAW-only UI is the sole writer, so this
         // shouldn't be reachable for a non-RAW photo.
@@ -841,7 +1173,8 @@ final class ImageDocumentModel: ObservableObject {
     func pickWhiteBalance(normalizedX u: Double, normalizedY v: Double) {
         guard let currentImage else { return }
 
-        if let url = currentURL,
+        if sourceKind == .original,
+           let url = currentURL,
            RawDecoder.isRaw(url),
            editState.isGeometryAtIdentity,
            currentRawOrientationIsUp {
@@ -1412,6 +1745,7 @@ final class ImageDocumentModel: ObservableObject {
     @discardableResult
     func autoStraighten() -> Task<Void, Never>? {
         guard !isAutoStraightening, !isAutoUprighting, !isAutoCropping, !isDetectingDust else { return nil }
+        if let reason = featureReason(.autoStraighten) { straightenMessage = reason; return nil }
         guard let currentImage, !isLoadInFlight else {
             straightenMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -1482,6 +1816,7 @@ final class ImageDocumentModel: ObservableObject {
     @discardableResult
     func autoCrop(aspectRatio: Double?) -> Task<Void, Never>? {
         guard !isAutoCropping, !isAutoStraightening, !isAutoUprighting, !isDetectingDust else { return nil }
+        if let reason = featureReason(.autoCrop) { autoCropMessage = reason; return nil }
         guard let currentImage, !isLoadInFlight else {
             autoCropMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -1604,6 +1939,10 @@ final class ImageDocumentModel: ObservableObject {
 
     /// The placement refusals shared by every way of adding a spot; sets `retouchMessage` and returns false when refused.
     private func checkCanPlaceRetouchSpot() -> Bool {
+        if let reason = featureReason(.retouchPlacement) {
+            retouchMessage = reason
+            return false
+        }
         // A click during an async photo load would commit the spot onto the OUTGOING photo's history and sidecar.
         guard !isLoadInFlight else {
             retouchMessage = "Wait for the photo to finish loading, then try again."
@@ -1718,6 +2057,7 @@ final class ImageDocumentModel: ObservableObject {
     @discardableResult
     func detectDust() -> Task<Void, Never>? {
         guard !isDetectingDust, !isAutoStraightening, !isAutoUprighting, !isAutoCropping else { return nil }
+        if let reason = featureReason(.detectDust) { retouchMessage = reason; return nil }
         guard let currentImage, !isLoadInFlight else {
             retouchMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -1869,6 +2209,7 @@ final class ImageDocumentModel: ObservableObject {
     /// identical raster still reports success but adds no undo step (`EditHistory` drops an unchanged state).
     func selectSubject(replacing maskID: UUID? = nil, completion: ((UUID?) -> Void)? = nil) {
         guard !isSelectingSubject else { completion?(nil); return } // double click: the first run is still going
+        if let reason = featureReason(.subjectMask) { subjectMaskMessage = reason; completion?(nil); return }
         guard let currentImage, !isLoadInFlight else {
             subjectMaskMessage = "Wait for the photo to finish loading, then try again."
             completion?(nil)
@@ -1960,6 +2301,7 @@ final class ImageDocumentModel: ObservableObject {
     /// affected mask's id on success, `nil` otherwise. Same shape as `selectSubject`: detached work, single-flight, `analysisGeneration` stale guard.
     func generateDepth(replacing maskID: UUID? = nil, preference: DepthSourceResolver.Preference? = nil, completion: ((UUID?) -> Void)? = nil) {
         guard !isGeneratingDepth else { completion?(nil); return }
+        if let reason = featureReason(.depthMask) { depthMaskMessage = reason; completion?(nil); return }
         guard let currentImage, !isLoadInFlight else {
             depthMaskMessage = "Wait for the photo to finish loading, then try again."
             completion?(nil)
@@ -2022,6 +2364,7 @@ final class ImageDocumentModel: ObservableObject {
     @discardableResult
     func autoUpright(_ mode: UprightMode) -> Task<Void, Never>? {
         guard !isAutoUprighting, !isAutoStraightening, !isAutoCropping, !isDetectingDust else { return nil }
+        if let reason = featureReason(.autoUpright) { uprightMessage = reason; return nil }
         guard let currentImage, !isLoadInFlight else {
             uprightMessage = "Wait for the photo to finish loading, then try again."
             return nil
@@ -2199,6 +2542,7 @@ final class ImageDocumentModel: ObservableObject {
     /// some older already-committed one), then steps `history` back and
     /// applies the result.
     func undo() {
+        guard !isSwitchingToOriginal else { return }
         finalizePendingCommit()
         history.undo()
         applyHistoryState(history.current)
@@ -2209,6 +2553,7 @@ final class ImageDocumentModel: ObservableObject {
     /// burst is pending (any new edit clears the redo stack), flushing first
     /// keeps the two methods symmetric and safe regardless.
     func redo() {
+        guard !isSwitchingToOriginal else { return }
         finalizePendingCommit()
         history.redo()
         applyHistoryState(history.current)
@@ -2234,6 +2579,7 @@ final class ImageDocumentModel: ObservableObject {
     /// possibly even a folder-access permission prompt, for a click that
     /// changed nothing).
     func jumpToHistory(id: HistoryEntry.ID) {
+        guard !isSwitchingToOriginal else { return }
         finalizePendingCommit()
         guard history.jump(to: id) else { return }
         applyHistoryState(history.current)
@@ -2252,6 +2598,7 @@ final class ImageDocumentModel: ObservableObject {
     /// commit as the revert, and where `canUndo`/`canRedo` would be stale
     /// relative to what the rail's Undo/Redo entries show.
     func revertToOriginal() {
+        guard !isSwitchingToOriginal else { return }
         cancelPendingSkinDetection() // a still-running detection must not land its raster on the reverted photo
         finalizePendingCommit()
         // Every other RAW-native field is correctly cleared by the literal
@@ -2369,6 +2716,7 @@ final class ImageDocumentModel: ObservableObject {
     /// OFF clears the raster, its revision and the amount (back to 1) in one step — a stranded raster would make the photo
     /// look edited — and re-enabling re-detects.
     func setProtectSkin(_ on: Bool) {
+        if on, let reason = featureReason(.protectSkin) { skinProtectionMessage = reason; return }
         if !on {
             skinDetectionGeneration += 1
             finalizePendingCommit()
@@ -2688,6 +3036,12 @@ final class ImageDocumentModel: ObservableObject {
         // in step with the saved state — otherwise the sidecar is written without `_history` (never a stale one).
         let historySnapshot = history
         let historyBelongsHere = historyEditKey == editKey && historySnapshot.entries.count > 1 && historySnapshot.current == snapshot
+        // Smart Preview session: the edits wait in the spool; the offline folder is never touched (no panel, no D81 read).
+        if sourceKind == .smartPreview {
+            let historyObject = historyBelongsHere ? historyEncoder.jsonObject(for: HistoryArchive(historySnapshot)) : nil
+            enqueueOfflineEdit(url: url, versionKey: versionKey, snapshot: snapshot, historyObject: historyObject)
+            return
+        }
         let folder = url.deletingLastPathComponent()
         guard !declinedFolders.contains(folder.path) else {
             publishSaveStatus(.folderDeclined, forPhotoAt: url, versionKey: versionKey)
@@ -2849,6 +3203,12 @@ final class ImageDocumentModel: ObservableObject {
         // result (its own summary alert/thumbnail refresh should reflect
         // this photo's state immediately, not up to a second later).
         flushPendingSidecarSave()
+        if sourceKind == .smartPreview {
+            // A preview session spools: the offline folder (declined or not) is irrelevant and the write is queued, serialised by
+            // `offlineSaveTail`. Only an edit that could not even be encoded is a failure here; a later spool failure shows in the chip.
+            if case .writeFailed = sidecarSaveStatus { return .failed }
+            return .written
+        }
         if let currentURL, declinedFolders.contains(currentURL.deletingLastPathComponent().path) {
             return .skipped
         }

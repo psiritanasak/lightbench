@@ -1,7 +1,7 @@
 # Smart Previews (offline editing): batches 1, 2, 4 and 5
 
-Status: engine, pure layers and (batch 5) the build triggers, queue, badges, filter, preferences and the one offline-edit flusher.
-No Editor integration yet (batch 3, built in parallel): nothing opens a photo from a preview or spools an edit.
+Status: engine, pure layers, the Editor integration (batch 3) and (batch 5) the build triggers, queue, badges, filter, preferences
+and the ONE offline-edit flusher, joined (see "Join" at the end).
 
 ## Decisions this follows (user, 2026-12-01)
 
@@ -111,8 +111,10 @@ master, 8-bit HEIC.
 - Spool divergence: the spooled JSON is the whole state, not a delta, and the base fingerprint is taken once. If the user edits the
   same photo on another machine, the result is a conflict by design; there is no merge. A user who ignores a conflict leaves two
   versions; the spool entry stays until resolved.
-- Resolution-dependent effects: Clarity, Texture, Dehaze, Sharpen, Noise Reduction, Grain, Defringe and Glow use radii that are
-  fractions of the image size, so they look close but not identical at 2560 px; sharpening judgement on a preview is unreliable.
+- Resolution-dependent effects: Clarity, Texture, Dehaze, Sharpen, Grain, Defringe and Glow use radii that are fractions of the
+  image size, so they look close but not identical at 2560 px (the batch 3 audit measured how close). Noise Reduction is different:
+  it has NO extent term at all (`kNoiseReductionSpan`, D18), so it is the stage most likely to look different; sharpening judgement
+  on a preview is unreliable.
   The preview is also cropped/oriented identically only for edits stored as fractions.
 - RAW mismatch: the preview is a default-settings render at the build-time decoder version. RAW-native edits (exposure EV, WB
   eyedropper, NR) cannot be previewed faithfully; the original, once back, renders differently from what the user saw.
@@ -148,6 +150,133 @@ Known gaps, not fixed
 - `keepOffline` does not re-check that the disk sidecar still matches the version the user was shown; the verified backup in
   `PendingEdits/Conflicts/` makes it recoverable.
 - `AsyncMutex` waiters are not cancellable: a cancelled task still waits its turn.
+
+## Batch 3: Editor integration (built; NOT checked on screen)
+
+Built (in `ImageDocumentModel`, `Sources/UI`, `Sources/EditEngine`; no CatalogModel / Preferences / grid / PhotoActionMenu / PhotoAppApp changes)
+- `EditorSourceKind` (`.original` / `.smartPreview`) and `ImageDocumentModel.sourceKind` (published). `load(photo:)` asks
+  `SmartPreviewEnvironment.resolve(photo:)` BEFORE any decode: `OriginalAvailabilityGuard.resolve` (retry rule) off-main, then, only when
+  the original is unreachable, the catalog preview row + `SmartPreviewStore.isIntact`, then `EditorSource.resolve`. `.original` takes the
+  old path, `.smartPreview` loads the HEIC (plain `CIImage`; an `orientationBaked` preview is not rotated again, an unbaked one gets the
+  file's own orientation through `RawDecoder.exifOrientation`), `.unavailable` shows its message as the open error. The generation token
+  is bumped before the probe so a newer load supersedes a waiting one. `load(from:)` (Open..., drops) never touches the feature.
+- On a preview: no RAW materialize / version pin / `confirmedOrientation` (`currentRawOrientationIsUp` false, no decoder support), no
+  sidecar read, no EXIF / depth file reads; `redecodeForRawNativeChange` and the RAW eyedropper fast path are off (`sourceKind ==
+  .original` guards); `reloadCurrentPhotoFromSidecar` does nothing. RAW-native values stay in the edit state.
+- Save routing: `saveSidecarNow` takes its snapshot as before, then, when `sourceKind == .smartPreview`, goes to
+  `PendingEditStore.enqueue` through a serial task chain (`SidecarStore.encodedData` bytes, `_history` included) and returns BEFORE any
+  folder access, D81 read or panel. D81 ownership is not used on a preview (nothing is read from or written to the sidecar). The base
+  fingerprint is always nil: the sidecar is unreachable, so it is unknown. Consequence (reconcile rules): if the photo already has an edit
+  file at reconnect the user gets the conflict choice; if it has none it is written without asking.
+- Reopening a preview photo restores its spooled state and `_history` (`SidecarStore.historyArchive(fromData:)` was lifted out of
+  `readHistory`). KNOWN GAP: edits saved earlier beside the (now offline) original are NOT visible on the preview, because the sidecar
+  cannot be read; the preview opens at the spooled state or at untouched settings. Follow-up for the build step (batch 5/6): snapshot the
+  sidecar bytes when the preview is built and use them as the offline baseline and as the base fingerprint.
+- Chip: `SidecarSaveStatus.waitingForOriginal(edits:)` shows "N edits waiting for the original" with a "Check Again" action
+  (`.checkOriginal`). N = undo steps since the preview opened (min 1), or the restored history position.
+- `SmartPreviewFeatureGate` (pure, `Sources/EditEngine`): ONE table `rules` over `SmartPreviewFeature` (RAW-native controls and the RAW WB
+  eyedropper: RAW photos only; retouch placement, Detect Dust, Subject / Depth masks, Protect skin, Auto Straighten / Upright / Auto
+  Crop, Enhance, Export, Merge: always). `ImageDocumentModel.featureReason(_:)` is the one query. Wired to: the RAW section (disabled,
+  reason above it, Reset RAW off), Pick White Balance, Place Spots / Add Spot / Detect Dust, the Subject and Depth tiles, Protect skin,
+  the Auto buttons and Upright, the rail's Enhance. The model entry points (autoStraighten, autoCrop, autoUpright, detectDust,
+  selectSubject, generateDepth, setProtectSkin) also refuse with the reason. Export / Merge are in the table for completeness; their
+  engines already refuse and the Editor has no control for them.
+- Hot swap: while a preview is open the model polls the injected probe (`pollInterval`, 5 s by eye; no `NSWorkspace` mount observer was
+  added) and sets `originalAvailableToSwitch`. `SmartPreviewBanner` (above the rating bar) says "Editing a Smart Preview. The original is
+  offline.", shows the resolution note and, only when the original answers, "Original available - Switch". Nothing swaps silently.
+  `switchToOriginal()` flushes the pending edit into the spool, runs `flusher.reconcile`, and on `.flushed` / `.alreadyApplied` /
+  `.noPending` reloads the original and puts the in-memory undo history back (when the state equals the history's end). `.conflict` opens
+  `SmartPreviewConflictSheet` (SheetScaffold, medium, radio choice, NO default button, Apply enabled once chosen); `keepOffline` /
+  `keepDisk` go through `flusher.resolve(shownPayloadFile:)`. Dismissing keeps the preview open and the spool untouched. Offline /
+  needs-reconnect / failed outcomes post an error alert (the user asked for the switch and it did not happen) and stay on the preview.
+  The sheet is counted in `AlertSitesTests` (11 sheets), listed in `ContentView.anySheetPresented` and in `SheetScaffoldTests.sheetFiles`.
+- Export nit: `ExportModel` now calls `OriginalAvailabilityGuard.require` BEFORE `PhotoExporter.loadEditState` (source-pinned).
+
+### Seams (for batch 5 or tests)
+- `ImageDocumentModel.smartPreviews: SmartPreviewEnvironment?` (nil = feature off, every photo opens as before). `SmartPreviewEnvironment`
+  (`Sources/UI/SmartPreviewEditing.swift`) holds `database`, `store`, `spool`, `flusher`, `probe`, `retryTimeout`, `pollInterval`.
+  `SmartPreviewEnvironment.standard(database:flusher:isCatalogFolderActive:)` builds the real stores and, when no `flusher` is passed, a
+  private `PendingEditFlusher` (non-prompting `SidecarPendingEditAccess`). ContentView's `SmartPreviewWiringModifier` fills the property
+  in when the catalog database exists and ONLY if nothing set it first, so batch 5 can assign its own environment (with the launch
+  flusher it owns); the model reads the property at each load / switch.
+- The preview-record lookup is inside `SmartPreviewEnvironment.resolve` (database + store); no protocol was added. Replace it by
+  passing another database / store in the struct.
+- Tests inject a stub `OriginalAvailabilityProbe`, a stub `PendingEditFolderAccess` and a recording `SidecarFolderAccessing` (asserts no
+  panel request on a preview session): `SmartPreviewEditingTests`.
+
+### Pixel-scale audit (`SmartPreviewPixelScaleTests`)
+The table below came from a temporary harness (a test that printed the numbers; it is NOT in the tree). The committed tests only pin
+upper bounds with roughly 2x headroom over those numbers, so they catch a large regression, not a small drift.
+Method: the pipeline on a half-size proxy (ProxyBuilder's clamp + Lanczos) vs the pipeline on the full image, halved; one 800 px
+band-limited synthetic fixture, effect alone at a strong setting, 4 px border ignored. Stored geometry (retouch radius and source offset,
+brush radius, mask shapes, crop) is in extent fractions (code reading + tests); the brush radius has a pixel floor.
+
+    stage                  max abs   mean abs
+    control (exp+contr)     0.03485   0.00027
+    vignette                0.00168   0.00013
+    glow (style)            0.01723   0.00012
+    defringe                0.31317   0.00027
+    texture                 0.08984   0.00066
+    clarity                 0.10703   0.00063
+    sharpness               0.10392   0.00227
+    dehaze                  0.30273   0.00341
+    noise reduction         0.12808   0.00392
+
+Reading: vignette and glow follow the extent (within the control's own noise); texture, clarity and defringe are within about one
+8-bit level on average; sharpness, dehaze and noise reduction diverge by about 2 to 4 levels on average (D18's mechanisms: quantised pixel
+radii, a whole-frame statistic, no extent term). Maxima sit on hard edges (a 3 px fringe, a ring). Not measured: grain (a random field;
+its cell size is a fraction of min extent with a 1 px floor), a real photo, a real scale of 0.2 to 0.45 (only 0.5 was measured; D18 shows
+divergence grows at smaller scales), Calibration, Point Color. The Editor banner carries the one-line note.
+
+### Review fixes (batch 3, second pass)
+- A load waits for the spool write queued by the outgoing photo's flush (`offlineSaveTail`) before reading the spool.
+- The banner always says "Edits saved with the original are not shown on this preview." (the baseline is never readable offline). The
+  conflict sheet text is chosen by the reconcile reason (`OfflineConflictText`): for `.baseUnknown` it says the offline edits started
+  from unedited settings, that Keep Offline REPLACES the earlier saved edits, and names `PendingEdits/Conflicts/` for the backup.
+- `switchToOriginal` / `resolveOfflineConflict` capture the edit key and the Photo (carried in `OfflineEditConflict`), check
+  `isStillOpenPreview` on entry and after every await, and never alert or reload for a different photo. After a successful flush the
+  state must equal the flushed snapshot with nothing pending, else the flush runs again (3 tries); the next spool write passes an
+  explicit base (see "Spool base" below). Residual window: edits typed while the original is being
+  reloaded (after the last check) are saved by the load's own flush into the spool, not the file.
+- `load(photo:)`'s `.unavailable` branch clears `isLoadingImage` and re-runs the RAW re-decode if one was cancelled by the token bump.
+- Retouch spot placement (`addRetouchSpot` both forms) refuses on a preview. Paste on a preview returns `.written` (never `.skipped` for
+  a declined offline folder); the spool write is queued and serialised, and a later spool failure shows in the chip.
+- The history survives a RAW switch: the only allowed difference after the reload is the backfilled `rawDecoderVersionPin`, which is
+  applied to the kept history. NOT tested (no RAW fixture; the reload would need a real RAW decode).
+- The chip no longer says "Nothing is lost if you quit": the spool write is asynchronous after the ~1 s debounce and there is no
+  terminate flush (the original path has none either).
+- The startup volume (`/`) is exempt from the per-volume probe saturation rule (`FileSystemOriginalAvailabilityProbe`), so concurrent
+  probes can no longer answer `.timedOut` for a reachable internal-disk photo and open it from its preview. External and network
+  volumes keep the limit (a test pins both).
+
+### REQUIRED before release (not built): snapshot the sidecar at preview build time
+Today a preview of a photo that already had saved edits opens WITHOUT them and spools with an unknown base, so every such photo ends in
+a conflict at reconnect where Keep Offline replaces the earlier edits. Required fix: when a Smart Preview is built (the original and its
+folder are reachable) store the sidecar bytes next to it (or in the `smart_preview` row), open the preview from that state, and use its
+fingerprint as the spool's base. Until then the banner and the conflict text are the only protection.
+
+### Not verified (needs the app)
+- Everything on screen: banner layout, chip text, disabled tooltips, the conflict sheet, the Switch button, alert wording.
+- A real unmounted external drive (tests stub the probe); the 5 s poll; the first-probe latency on every load (one off-main availability
+  call, not timed). A hung network mount: a `.timedOut` retry can take 2 s + 10 s before a preview or an error is chosen.
+- A real RAW preview opening (no RAW fixture: the RAW tests use a `.NEF` name over a JPEG preview).
+- Sandbox: the flush needs a security-scoped grant for the photo's folder; `SidecarPendingEditAccess` only resolves existing bookmarks.
+- Edge: if the flush succeeds but the original then fails to reload, the spool is already empty and the preview stays open; the next
+  edit spools with an unknown base, which reads as a conflict against the file the flush just wrote.
+
+### On-screen checklist
+1. Unmount (or rename the folder of) a photo that has a Smart Preview; open it from the grid: the banner shows, Edit sliders work, the RAW
+   section (RAW photo) and Auto / Upright / Spots / Subject / Depth / Dust / Protect skin / Enhance are greyed with a "needs the original" tooltip.
+2. Move a slider: the chip says "1 edit waiting for the original"; quit and relaunch with the drive still off: the photo reopens with the edits.
+3. A photo with NO Smart Preview and an offline drive: the open error says it has no preview.
+4. A photo whose file is simply missing on a mounted drive: "Locate the file" message, no preview editing.
+5. Reconnect the drive: within about 5 s "Original available - Switch" appears; nothing changes until clicked; click: the original opens,
+   edits are kept, Undo still steps back, the `.photoapp.json` holds the edits, the chip clears.
+6. Change the photo's `.photoapp.json` by hand (or on another machine) before switching: the conflict sheet opens, Apply is disabled until a
+   choice is made, Esc leaves everything as it was; Keep Saved loads the disk edits; Keep Offline writes the offline edits and leaves a
+   backup in `PendingEdits/Conflicts/`.
+7. Deny the folder permission and switch: the alert says why, the preview stays, the edits stay queued.
+8. Compare preview and original with Sharpening / Noise Reduction / Dehaze on: expect small differences, as the banner says.
 
 ## Batch 5: build triggers, queue, badges, filter, preferences, flusher ownership
 
@@ -248,3 +377,24 @@ On-screen checklist
 - `SmartPreviewStore.garbageCollect(referencedKeys:)` is wired: at launch after the cap, and after discard and eviction (only while no build runs;
   recent `tmp/` files are kept by the store's own rule).
 - `cancel` removes the dropped jobs from `total`.
+
+## Join (batch 3 + batch 5)
+
+- ONE `PendingEditStore` and ONE `PendingEditFlusher`, built by `CatalogModel.offlineEditsStore()` / `offlineEditsFlusher()`. The Editor's
+  `SmartPreviewEnvironment.standard(database:store:spool:flusher:probe:didChange:)` REQUIRES them (no private fallback exists); tests use the
+  memberwise initializer with their own doubles. Source pins: no `PendingEditFlusher(` in the Editor files, one construction site in the
+  catalog extension. `SmartPreviewWiringModifier` installs the environment from the catalog and sets
+  `catalog.smartPreviews.openPreviewEditKey`.
+- The Editor tells the catalog (`env.didChange` -> `noteOfflineEditsChanged()`) after it spools an edit or finishes a switch / resolution.
+- The launch / mount pass SKIPS the edit key the Editor has open on a preview (`reconcileAll(skippingProvider:)`, asked again before each
+  key, so a photo opened mid-pass is skipped too).
+- Spool base: the store NEVER invents a base (an earlier process-wide "last flushed fingerprint" registry was removed: it could hide a real
+  conflict, e.g. flush P, reopen P on its preview at defaults, edit: the file still held P's edits and would have been overwritten). The
+  Editor passes an explicit base for a NEW row: the fingerprint of the payload its current state comes from (the spool row it loaded, or
+  the last payload it spooled), per preview session, cleared by every load. A flush writes exactly those bytes, so a file equal to it
+  proves our own write landed (edit-after-flush in one session is clean). A fresh open with no spool row passes nil, so an existing
+  sidecar is a `.baseUnknown` conflict. Tests: the reopen repro, the pass-flushed-first route, and the clean cases. A row that already
+  exists keeps its own base; a newer payload left queued by `completeFlush` gets the flushed bytes' fingerprint in the same transaction.
+- `noteOfflineEditsChanged()` is debounced (0.75 s by eye). `ProbeVolume.currentMounts` uses `getmntinfo_r_np` (caller-owned buffer).
+- Editor Switch and the catalog's mount pass share one flusher instance, whose gate serialises them: a test runs both at once and the key
+  is written exactly once.

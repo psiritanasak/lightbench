@@ -682,6 +682,9 @@ struct AdjustTabView: View {
             }
             .buttonStyle(FlatButtonStyle(isOn: interactionMode.isPickingWhiteBalance))
             .accessibilityAddTraits(interactionMode.isPickingWhiteBalance ? [.isSelected] : [])
+            // A RAW photo on its Smart Preview: the picker writes decoder white balance, which needs the original.
+            .disabled(document.featureReason(.rawWhiteBalanceEyedropper) != nil && !interactionMode.isPickingWhiteBalance)
+            .help(document.featureReason(.rawWhiteBalanceEyedropper) ?? "")
             Button {
                 document.fixColorCast()
             } label: {
@@ -1018,12 +1021,14 @@ struct AdjustTabView: View {
                     maskAddTile(
                         .subject, caption: document.isSelectingSubject ? "Finding…" : "Subject",
                         label: "Add Subject Mask", value: document.isSelectingSubject ? "Finding subject" : "",
-                        isDisabled: document.isSelectingSubject
+                        isDisabled: document.isSelectingSubject || document.featureReason(.subjectMask) != nil,
+                        help: document.featureReason(.subjectMask)
                     ) { addSubjectMask() }
                     maskAddTile(
                         .depthRange, caption: document.isGeneratingDepth ? "Reading…" : "Depth",
                         label: "Add Depth Range Mask", value: document.isGeneratingDepth ? "Reading depth" : "",
-                        isDisabled: document.isGeneratingDepth
+                        isDisabled: document.isGeneratingDepth || document.featureReason(.depthMask) != nil,
+                        help: document.featureReason(.depthMask)
                     ) { addDepthMask() }
                     Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
                 }
@@ -1055,7 +1060,7 @@ struct AdjustTabView: View {
 
     /// One "add a mask" tile: the kind's icon over a one-word caption.
     private func maskAddTile(
-        _ kind: MaskKind, caption: String, label: String, value: String = "", isDisabled: Bool = false,
+        _ kind: MaskKind, caption: String, label: String, value: String = "", isDisabled: Bool = false, help: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1068,6 +1073,7 @@ struct AdjustTabView: View {
         }
         .buttonStyle(FlatButtonStyle(fullWidth: true, compact: true))
         .disabled(isDisabled)
+        .help(help ?? "")
         .accessibilityLabel(label)
         .accessibilityValue(value)
     }
@@ -1444,7 +1450,20 @@ struct AdjustTabView: View {
         if isCurrentPhotoRaw {
             Divider()
             // Reset RAW triggers a full re-decode, so it waits out a load/decode like the RAW sliders (`rawSection`'s `.disabled`).
-            section(.raw, isResetEnabled: !document.isLoadingImage) { rawSection }
+            section(.raw, isResetEnabled: !document.isLoadingImage && document.featureReason(.rawNativeControls) == nil) { rawSectionGated }
+        }
+    }
+
+    /// The RAW section while a Smart Preview is open: the same controls, switched off, with the reason above them. Their values stay
+    /// in the edit state and apply when the original is back.
+    @ViewBuilder private var rawSectionGated: some View {
+        if let reason = document.featureReason(.rawNativeControls) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                Text(reason).font(.caption).foregroundStyle(Theme.warning)
+                rawSection.disabled(true)
+            }
+        } else {
+            rawSection
         }
     }
 
@@ -1553,6 +1572,9 @@ struct AdjustTabView: View {
     /// plain rows.
     // MARK: - Remove (spot removal)
 
+    /// Why spot placement is off while a Smart Preview is open (spots already in the edit still render); nil otherwise.
+    private var retouchReason: String? { document.featureReason(.retouchPlacement) }
+
     private var retouchSection: some View {
         let spots = document.editState.retouchSpots
         let identity = document.editState.isGeometryAtIdentity
@@ -1578,7 +1600,8 @@ struct AdjustTabView: View {
             .accessibilityAddTraits(interactionMode.isPlacingRetouchSpot ? [.isSelected] : [])
             // Never greyed out while ARMED: an Undo/Redo can bring back non-identity geometry (the layer hides but the mode stays armed),
             // and this button is then the way to stop.
-            .disabled((document.currentImage == nil || !identity) && !interactionMode.isPlacingRetouchSpot)
+            .disabled((document.currentImage == nil || !identity || retouchReason != nil) && !interactionMode.isPlacingRetouchSpot)
+            .help(retouchReason ?? "")
             .accessibilityAddTraits(interactionMode.isPlacingRetouchSpot ? [.isSelected] : [])
             if interactionMode.isPlacingRetouchSpot {
                 Text("Click the photo to add a spot; drag to size it. Click a spot to select it. Delete removes the selected spot; Esc stops.")
@@ -1590,7 +1613,8 @@ struct AdjustTabView: View {
                 Label("Add Spot", systemImage: "plus.circle").frame(maxWidth: .infinity)
             }
             .buttonStyle(.flat)
-            .disabled(document.currentImage == nil || !identity || spots.count >= EditState.maxRetouchSpots)
+            .disabled(document.currentImage == nil || !identity || spots.count >= EditState.maxRetouchSpots || retouchReason != nil)
+            .help(retouchReason ?? "")
             .accessibilityLabel("Add Spot")
             dustSection
             if spots.isEmpty {
@@ -1621,7 +1645,8 @@ struct AdjustTabView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.flat)
-        .disabled(document.currentImage == nil || !identity || atCap || busy)
+        .disabled(document.currentImage == nil || !identity || atCap || busy || document.featureReason(.detectDust) != nil)
+        .help(document.featureReason(.detectDust) ?? "")
         .accessibilityLabel(document.isDetectingDust ? "Detecting dust" : "Detect Dust")
         if document.dustDetectionActive {
             let count = document.detectedDust.count

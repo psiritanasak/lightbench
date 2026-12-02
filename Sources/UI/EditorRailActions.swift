@@ -13,6 +13,8 @@ struct EditorRailActions: View {
     let canCompare: Bool
     let canEnhance: Bool
     let onEnhance: () -> Void
+    /// Why Enhance is switched off while a Smart Preview is open (`SmartPreviewFeatureGate`); nil otherwise.
+    var enhanceReason: String?
 
     /// The SF Symbol of each entry, in rail order. A symbol name that does not exist on the running macOS draws NOTHING (an icon-only
     /// entry would be blank), so `EditorRailActionsSymbolTests` checks every one of these against the system.
@@ -46,7 +48,7 @@ struct EditorRailActions: View {
             }
             compareMenu
             entry("Filmstrip", Symbol.filmstrip, on: isFilmstripVisible) { isFilmstripVisible.toggle() }
-            entry("Enhance", Symbol.enhance, enabled: canEnhance, action: onEnhance)
+            entry("Enhance", Symbol.enhance, enabled: canEnhance, help: enhanceReason, action: onEnhance)
         }
     }
 
@@ -81,14 +83,14 @@ struct EditorRailActions: View {
         .accessibilityAddTraits(compareMode.isComparing ? [.isSelected] : [])
     }
 
-    private func entry(_ title: String, _ symbol: String, on: Bool = false, enabled: Bool = true,
+    private func entry(_ title: String, _ symbol: String, on: Bool = false, enabled: Bool = true, help: String? = nil,
                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             RailEntryLabel(title: title, symbol: symbol, isOn: on, isEnabled: enabled, showsTitle: false)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .help(title)
+        .help(help ?? title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }

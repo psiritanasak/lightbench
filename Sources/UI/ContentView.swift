@@ -1334,6 +1334,8 @@ struct ContentView: View {
             .sheet(isPresented: $renameModel.isPresentingSheet) {
                 RenameSheetView(model: renameModel)
             }
+            .modifier(SmartPreviewConflictModifier(document: document))
+            .modifier(SmartPreviewWiringModifier(document: document, catalog: catalog))
             // The Photo menu can't see the selection or the Export/Enhance state, so it only sets
             // `request`; this view performs it with its own providers, then clears it.
             .onChange(of: renameModel.request) { _, request in
@@ -1389,7 +1391,7 @@ struct ContentView: View {
         exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
             || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented
-            || pasteModel.pendingTargets != nil
+            || pasteModel.pendingTargets != nil || document.offlineConflict != nil
     }
 
     /// Library toolbar "People" button (its own property: `body` is at the type-checker's limit).
@@ -1923,13 +1925,14 @@ struct ContentView: View {
             canCompare: EditorRailActionRules.canCompare(hasImage: hasImage, isCropping: isCroppingActive, armed: armed),
             canEnhance: EditorRailActionRules.canEnhance(
                 hasImage: hasImage, isLoadInFlight: document.isLoadInFlight, isEnhancing: enhanceModel.isEnhancing,
-                isRenameWorking: renameModel.isWorking),
+                isRenameWorking: renameModel.isWorking) && document.featureReason(.enhance) == nil,
             onEnhance: {
                 // Snapshotted synchronously: `enhance` reads exactly what is on screen now, including an edit still inside its
                 // debounce window.
                 guard !renameModel.isWorking else { return }
                 enhanceModel.enhance(sourceURL: document.currentURL, editState: document.editState, catalog: catalog)
-            })
+            },
+            enhanceReason: document.featureReason(.enhance))
     }
 
     /// The Editor's image pane + control sidebar — unchanged from before
@@ -2053,6 +2056,7 @@ struct ContentView: View {
                 }
                 // Toasts and the activity strip centre on the photo, above the rating bar.
                 .feedbackArea()
+                SmartPreviewBanner(document: document)
                 editorRatingBar
             }
             .frame(minWidth: 480, minHeight: 360)
@@ -2554,7 +2558,7 @@ struct ContentView: View {
             }
             editScroll
         }
-        .disabled(document.currentImage == nil)
+        .disabled(document.currentImage == nil || document.isSwitchingToOriginal)
         .background(Theme.panel)
     }
 

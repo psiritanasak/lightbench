@@ -45,8 +45,9 @@ struct CropTabView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.flat)
-            .disabled(document.currentImage == nil || document.isAutoStraightening || document.isAutoUprighting || document.isAutoCropping)
-            .help("Find the horizon and set Straighten to level it")
+            .disabled(document.currentImage == nil || document.isAutoStraightening || document.isAutoUprighting || document.isAutoCropping
+                      || document.featureReason(.autoStraighten) != nil)
+            .help(document.featureReason(.autoStraighten) ?? "Find the horizon and set Straighten to level it")
             HStack(spacing: Theme.Space.s) {
                 uprightButton(.level, title: "Level", help: "Find the dominant lines and rotate the photo so they are level")
                 uprightButton(.vertical, title: "Vertical", help: "Straighten vertical lines: rotate and correct keystone so they run parallel")
@@ -58,8 +59,9 @@ struct CropTabView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.flat)
-            .disabled(document.currentImage == nil || document.isAutoCropping || document.isAutoStraightening || document.isAutoUprighting)
-            .help("Crop to the largest rectangle with no empty corners (replaces the current crop; keeps the selected Aspect)")
+            .disabled(document.currentImage == nil || document.isAutoCropping || document.isAutoStraightening || document.isAutoUprighting
+                      || document.featureReason(.autoCrop) != nil)
+            .help(document.featureReason(.autoCrop) ?? "Crop to the largest rectangle with no empty corners (replaces the current crop; keeps the selected Aspect)")
         }
     }
 
@@ -159,8 +161,9 @@ struct CropTabView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.flat)
-        .disabled(document.currentImage == nil || document.isAutoUprighting || document.isAutoStraightening || document.isAutoCropping)
-        .help(help)
+        .disabled(document.currentImage == nil || document.isAutoUprighting || document.isAutoStraightening || document.isAutoCropping
+                  || document.featureReason(.autoUpright) != nil)
+        .help(document.featureReason(.autoUpright) ?? help)
     }
 
     /// The Aspect preset list — a full always-visible vertical list (not a

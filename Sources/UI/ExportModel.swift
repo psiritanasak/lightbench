@@ -157,6 +157,10 @@ final class ExportModel: ObservableObject {
                         if result.sourceWasTruncated { truncated += 1 }
                         written.append(result.url)
                     } else {
+                        // The availability check comes FIRST: the edit file lives beside the original, and reading it on a dead mount
+                        // would block here before the time-limited probe could refuse the photo. (`exportReporting` probes again
+                        // itself; the second answer is as cheap as a stat.)
+                        try await OriginalAvailabilityGuard.require(path: photo.path, probe: FileSystemOriginalAvailabilityProbe())
                         let editState = PhotoExporter.loadEditState(for: photo)
                         let outcome = try await PhotoExporter.exportReporting(
                             photo, editState: editState, to: destination, settings: settingsSnapshot, sequenceIndex: index,

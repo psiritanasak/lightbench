@@ -107,10 +107,18 @@ final class PendingEditFlusherTests: XCTestCase {
 
     private var sidecar: URL { SidecarStore.sidecarURL(for: photo) }
 
+    /// Memoised per (exposure, history): without a history the encoder does not sort keys, so two encodes of the same state could
+    /// differ byte for byte between calls (a pre-existing flake in tests that compare a re-encode with spooled bytes).
+    private var payloadCache: [String: Data] = [:]
+
     private func payload(_ exposure: Double, history: [String: Any]? = nil) throws -> Data {
+        let cacheKey = "\(exposure)|\(history.map { String(describing: $0.keys.sorted()) } ?? "-")"
+        if let cached = payloadCache[cacheKey] { return cached }
         var state = EditState()
         state.exposureEV = exposure
-        return try PendingEditStore.payload(state: state, historyObject: history)
+        let data = try PendingEditStore.payload(state: state, historyObject: history)
+        payloadCache[cacheKey] = data
+        return data
     }
 
     private func diskFingerprint() -> String {
@@ -465,6 +473,56 @@ final class PendingEditFlusherTests: XCTestCase {
         XCTAssertNil(gone)
     }
 
+    /// The store never invents a base: a new row with no base of its own stays unknown, so a file that exists reads as a conflict
+    /// (even one this app flushed earlier: only the caller, which knows what it spooled, can vouch for a file).
+    func testAnEditAfterAFlushWithNoExplicitBaseIsAConflictNotASilentOverwrite() async throws {
+        let key = photo.path
+        let first = try payload(0.5)
+        try await store.enqueue(editKey: key, photoId: 1, payload: first, baseSidecarFingerprint: nil)
+        probe.isOnline = true
+        let one = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(one, .flushed)
+        let queued = try await store.enqueue(editKey: key, photoId: 1, payload: try payload(0.9), baseSidecarFingerprint: nil)
+        XCTAssertNil(queued.baseSidecarFingerprint)
+        let two = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(two, .conflict(.baseUnknown))
+        XCTAssertEqual(try Data(contentsOf: sidecar), first, "the file the flush wrote is untouched")
+    }
+
+    /// The caller that spooled `first` knows the flush wrote exactly those bytes, so it may pass their fingerprint as the base.
+    func testAnEditAfterAFlushWithTheExplicitBaseOfWhatWasFlushedIsClean() async throws {
+        let key = photo.path
+        let first = try payload(0.5)
+        let second = try payload(0.9)
+        try await store.enqueue(editKey: key, photoId: 1, payload: first, baseSidecarFingerprint: nil)
+        probe.isOnline = true
+        let one = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(one, .flushed)
+        try await store.enqueue(editKey: key, photoId: 1, payload: second, baseSidecarFingerprint: PendingEditFingerprint.of(first))
+        let two = await flusher.reconcile(editKey: key)
+        XCTAssertEqual(two, .flushed)
+        XCTAssertEqual(try Data(contentsOf: sidecar), second)
+    }
+
+    /// Same, with the debounced save landing inside the reconcile (the newer row replaces the one being flushed).
+    func testADebouncedSaveLandingInsideTheReconcileFlushesCleanly() async throws {
+        let key = photo.path
+        let store = try XCTUnwrap(self.store)
+        let newer = try payload(0.9)
+        let fired = FiredOnce()
+        let racing = PendingEditFlusher(store: store, probe: probe, access: access, beforeCompletion: {
+            guard fired.take() else { return }
+            _ = try? await store.enqueue(editKey: key, photoId: 1, payload: newer, baseSidecarFingerprint: nil)
+        })
+        try await store.enqueue(editKey: key, photoId: 1, payload: try payload(0.5), baseSidecarFingerprint: nil)
+        probe.isOnline = true
+        let first = await racing.reconcile(editKey: key)
+        XCTAssertEqual(first, .flushedNewerEditQueued)
+        let again = await racing.reconcile(editKey: key)
+        XCTAssertEqual(again, .flushed, "a clean flush, no .conflict(.baseUnknown)")
+        XCTAssertEqual(try Data(contentsOf: sidecar), newer)
+    }
+
     func testKeepDiskDoesNotDiscardAnEditTheUserNeverSaw() async throws {
         _ = try await enqueueWithDiskSidecar()
         probe.isOnline = true
@@ -571,4 +629,10 @@ final class LockedCounter: @unchecked Sendable {
     private var count = 0
     func increment() { lock.lock(); count += 1; lock.unlock() }
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+}
+
+private final class FiredOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func take() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
 }

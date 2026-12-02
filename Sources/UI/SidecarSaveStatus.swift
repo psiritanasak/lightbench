@@ -13,12 +13,17 @@ enum SidecarSaveStatus: Equatable {
     case folderDeclined
     /// The write itself failed (the message is the system's reason).
     case writeFailed(String)
+    /// Smart Preview session: the original is offline, so the edits wait in the spool (`PendingEditStore`) and reach the edit file
+    /// when the original is back. Not a failure, but not saved beside the photo yet either. `edits` = undo steps made since opening.
+    case waitingForOriginal(edits: Int)
 }
 
 /// What the Editor bar shows for a `SidecarSaveStatus`: the chip's title, its tooltip and the one action it offers. Pure.
 struct SidecarSaveStatusPresentation: Equatable {
     enum Action: Equatable {
         case reload, showInFinder, grantAccess, tryAgain
+        /// Smart Preview: ask again whether the original is back.
+        case checkOriginal
 
         /// Reload throws away the edits made since the photo was opened, so it is confirmed first.
         var discardsEdits: Bool { self == .reload }
@@ -33,6 +38,13 @@ struct SidecarSaveStatusPresentation: Equatable {
     static func make(for status: SidecarSaveStatus, sidecarFileName: String) -> SidecarSaveStatusPresentation? {
         let title = "Edits not saved"
         switch status {
+        case .waitingForOriginal(let edits):
+            let count = max(1, edits)
+            return SidecarSaveStatusPresentation(
+                title: "\(count) edit\(count == 1 ? "" : "s") waiting for the original",
+                help: "The original is offline, so your edits are kept in a safe place and will be saved to \(sidecarFileName) when it is reconnected. "
+                    + "They are written to that safe place a moment after each change.",
+                action: .checkOriginal, actionTitle: "Check Again")
         case .ok:
             return nil
         case .refusedNotLoaded:

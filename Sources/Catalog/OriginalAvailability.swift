@@ -52,6 +52,62 @@ extension OriginalAvailabilityProbe {
     }
 }
 
+/// Which probe-throttling bucket a path belongs to, decided from the kernel's mount table WITHOUT touching the path's own file
+/// system (no stat, no symlink resolution: a probe's whole point is not to wait on a dead mount).
+///
+/// Only the startup volume is exempt from the per-volume limit: the longest-prefix mount for the path (case-insensitive, as the
+/// default macOS volume is) is "/" or "/System/Volumes/Data" AND it is a local file system (MNT_LOCAL), AND the path does not begin
+/// with a directory macOS uses for external or automounted storage (`/Volumes`, `/Network`, `/net`, `/home`), which can be reached
+/// through the startup volume's own tree. Everything else (an external disk, a network mount, an unknown path, an empty table) is
+/// throttled under its mount point, or under its first directory when the mount is the startup volume itself.
+/// Limit: a symlink whose NAME looks internal but points into /Volumes is classified by its name (resolving it would touch the
+/// file system); it is treated as internal and not throttled.
+enum ProbeVolume {
+    struct Mount: Equatable { var mountPoint: String; var isLocal: Bool }
+
+    struct Classification: Equatable {
+        var key: String
+        var isExempt: Bool
+    }
+
+    static let externalRoots: Set<String> = ["volumes", "network", "net", "home"]
+    static let exemptMountPoints: Set<String> = ["/", "/System/Volumes/Data"]
+
+    /// The kernel's current mount table: a snapshot from `getmntinfo_r_np` (the caller owns and frees the buffer, so concurrent probes
+    /// never share libc's static one; MNT_NOWAIT does not touch the mounted file systems).
+    static func currentMounts() -> [Mount] {
+        var table: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo_r_np(&table, MNT_NOWAIT)
+        defer { if let table { free(table) } }
+        guard count > 0, let table else { return [] }
+        return (0..<Int(count)).map { index in
+            let entry = table[index]
+            let point = withUnsafePointer(to: entry.f_mntonname) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            return Mount(mountPoint: point, isLocal: entry.f_flags & UInt32(MNT_LOCAL) != 0)
+        }
+    }
+
+    static func classify(path: String, mounts: [Mount] = currentMounts()) -> Classification {
+        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let lowered = path.lowercased()
+        var best: Mount?
+        for mount in mounts {
+            let point = mount.mountPoint.lowercased()
+            let matches = point == "/" || lowered == point || lowered.hasPrefix(point + "/")
+            if matches, best == nil || point.count > (best?.mountPoint.count ?? 0) { best = mount }
+        }
+        let first = components.first?.lowercased() ?? ""
+        if let best, exemptMountPoints.contains(best.mountPoint), best.isLocal, !externalRoots.contains(first) {
+            return Classification(key: "/", isExempt: true)
+        }
+        if let best, !exemptMountPoints.contains(best.mountPoint) { return Classification(key: best.mountPoint.lowercased(), isExempt: false) }
+        if components.count > 1, first == "volumes" { return Classification(key: "/volumes/" + components[1].lowercased(), isExempt: false) }
+        return Classification(key: "/" + first, isExempt: false)
+    }
+}
+
 /// Tracks the blocking probes currently running per volume, so a dead mount can only ever pin a few threads.
 final class AvailabilityProbeTracker: @unchecked Sendable {
     static let shared = AvailabilityProbeTracker()
@@ -83,13 +139,16 @@ final class AvailabilityProbeTracker: @unchecked Sendable {
 /// concurrency pool), and the timeout is a `Task.sleep`, which holds no thread, so it fires whatever the probes are doing. A probe
 /// that hangs on a dead network mount pins ITS OWN thread until the operating system call returns (possibly never). To keep that
 /// bounded, at most `perVolumeLimit` probes run per volume root at once; while that many are stuck, further calls for that volume
-/// answer `.unreachable(.timedOut)` immediately without starting a thread. After a stuck call returns, its slot frees.
+/// answer `.unreachable(.timedOut)` immediately without starting a thread. The local startup volume (decided from the kernel mount
+/// table, `ProbeVolume`) is not limited; every other mount, including network mounts and automounts under the startup volume, is. After a stuck call returns, its slot frees.
 struct FileSystemOriginalAvailabilityProbe: OriginalAvailabilityProbe {
     /// A by-eye convention: long enough for a sleeping disk to spin up, short enough that a batch does not stall.
     var timeout: TimeInterval
     /// A by-eye cap on concurrent blocking probes per volume.
     var perVolumeLimit: Int
     var tracker: AvailabilityProbeTracker
+    /// The mount table used to classify a path (injected by tests).
+    var mountTable: @Sendable () -> [ProbeVolume.Mount] = { ProbeVolume.currentMounts() }
     /// The blocking classification (injected by tests; may hang).
     var blockingProbe: @Sendable (String) -> OriginalAvailability
 
@@ -115,15 +174,19 @@ struct FileSystemOriginalAvailabilityProbe: OriginalAvailabilityProbe {
     }
 
     func availability(ofFileAtPath path: String, timeout: TimeInterval) async -> OriginalAvailability {
-        let volume = Self.volumeKey(forPath: path)
-        guard tracker.tryBegin(volume: volume, limit: perVolumeLimit) else { return .unreachable(.timedOut) }
+        let classification = ProbeVolume.classify(path: path, mounts: mountTable())
+        let volume = classification.key
+        // Only the local startup volume is never throttled (see `ProbeVolume`): a saturated answer there would put a reachable photo on
+        // its Smart Preview. Every other mount is counted, including network and automounted paths that sit under the startup volume.
+        let counted = !classification.isExempt
+        guard !counted || tracker.tryBegin(volume: volume, limit: perVolumeLimit) else { return .unreachable(.timedOut) }
         let tracker = self.tracker
         let probe = self.blockingProbe
         return await withCheckedContinuation { continuation in
             let once = OnceResumer(continuation)
             let thread = Thread {
                 let answer = probe(path)
-                tracker.end(volume: volume)
+                if counted { tracker.end(volume: volume) }
                 once.resume(answer)
             }
             thread.name = "PhotoApp.availability-probe"

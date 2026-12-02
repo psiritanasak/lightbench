@@ -1306,8 +1306,14 @@ struct ContentView: View {
             .onAppear {
                 catalog.openVersionProvider = { document.currentEditKey.map { ($0, document.editState) } }
                 catalog.flushOpenEdits = { document.flushPendingSidecarSave() }
-                document.onSidecarSaved = { url in catalog.invalidateThumbnail(for: url) }
-                document.onVersionSidecarSaved = { url, key in catalog.invalidateThumbnail(forVersion: key, ofFileAt: url) }
+                document.onSidecarSaved = { url in
+                    catalog.invalidateThumbnail(for: url)
+                    catalog.noteSidecarSaved(url: url, versionKey: nil)
+                }
+                document.onVersionSidecarSaved = { url, key in
+                    catalog.invalidateThumbnail(forVersion: key, ofFileAt: url)
+                    catalog.noteSidecarSaved(url: url, versionKey: key)
+                }
                 // D13: drop an armed-but-unfinished mask / Point Color from the OUTGOING photo before `load(from:)` flushes and swaps state.
                 document.willSwitchPhoto = { discardUnfinishedPlaceholders() }
             }

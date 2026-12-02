@@ -13,9 +13,11 @@ struct SmartPreviewBanner: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text("Editing a Smart Preview. The original is offline.")
                         .font(Theme.Font.body(.medium)).foregroundStyle(Theme.textPrimary)
-                    Text(SmartPreviewFeatureGate.baselineNote)
-                        .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if !document.previewOpenedFromBaseline {
+                        Text(SmartPreviewFeatureGate.baselineNote)
+                            .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(SmartPreviewFeatureGate.resolutionNote)
                         .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -103,7 +105,7 @@ struct SmartPreviewWiringModifier: ViewModifier {
                   let spool = catalog.offlineEditsStore(), let flusher = catalog.offlineEditsFlusher() else { return }
             document.smartPreviews = .standard(
                 database: database, store: catalog.smartPreviews.store, spool: spool, flusher: flusher,
-                probe: catalog.smartPreviews.probe, didChange: { [weak catalog] in catalog?.noteOfflineEditsChanged() })
+                probe: catalog.smartPreviews.probe, snapshots: catalog.sidecarSnapshotStore(), didChange: { [weak catalog] in catalog?.noteOfflineEditsChanged() })
         }
     }
 }

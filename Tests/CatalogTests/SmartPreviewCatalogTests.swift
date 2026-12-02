@@ -276,6 +276,7 @@ final class SmartPreviewCatalogTests: XCTestCase {
         XCTAssertTrue(tables.contains("smart_preview"))
         XCTAssertTrue(tables.contains("pending_edit"))
         let applied = try await upgraded.dbQueue.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
-        XCTAssertEqual(applied.filter { $0.hasPrefix("02") }.sorted(), ["020_photo_metadata_orientation", "021_smart_previews"])
+        XCTAssertEqual(applied.filter { $0.hasPrefix("02") }.sorted(), ["020_photo_metadata_orientation", "021_smart_previews", "022_preview_sidecar_snapshot"])
+        XCTAssertTrue(tables.contains("preview_sidecar_snapshot"))
     }
 }

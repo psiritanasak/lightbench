@@ -20,16 +20,20 @@ struct SmartPreviewEnvironment: Sendable {
     var pollInterval: Duration = .seconds(5)
     /// Called after the Editor spooled an edit or resolved one, so the catalog's offline-edit snapshot / badges refresh.
     var didChange: @MainActor @Sendable () -> Void = {}
+    /// The baselines of the edit files (`SidecarSnapshotStore`): a preview with no spooled edits opens from its snapshot. nil = none
+    /// (every preview then opens at default settings with an unknown base, the behaviour before snapshots existed).
+    var snapshots: SidecarSnapshotStore?
 
     /// The app's environment: built from the catalog's ONE spool store and ONE flusher (`CatalogModel.offlineEditsStore()` /
     /// `offlineEditsFlusher()`), which are required here. There is deliberately no fallback that makes a private flusher; tests
     /// build the memberwise initializer with their own doubles.
     static func standard(
         database: CatalogDatabase, store: SmartPreviewStore, spool: PendingEditStore, flusher: PendingEditFlusher,
-        probe: any OriginalAvailabilityProbe, didChange: @escaping @MainActor @Sendable () -> Void = {}
+        probe: any OriginalAvailabilityProbe, snapshots: SidecarSnapshotStore? = nil,
+        didChange: @escaping @MainActor @Sendable () -> Void = {}
     ) -> SmartPreviewEnvironment {
         SmartPreviewEnvironment(
-            database: database, store: store, spool: spool, flusher: flusher, probe: probe, didChange: didChange)
+            database: database, store: store, spool: spool, flusher: flusher, probe: probe, didChange: didChange, snapshots: snapshots)
     }
 
     /// Where a photo's pixels come from right now. The availability probe runs first and off the main thread; the catalog and the
@@ -76,8 +80,8 @@ enum OfflineConflictText {
     static func explanation(for reason: PendingEditReconcile.ConflictReason) -> String {
         switch reason {
         case .baseUnknown:
-            return "This photo already had saved edits next to the original, but they could not be read while its drive was offline, so your offline edits started from unedited settings. "
-                + "Keep Offline REPLACES those earlier saved edits with the offline ones; Keep Saved discards the offline edits."
+            return "This photo has saved edits next to the original, but this app had no copy of them from before the drive went offline, so your offline edits started from unedited settings. "
+                + "Keep Offline REPLACES those saved edits with the offline ones; Keep Saved discards the offline edits."
         case .diskChanged:
             return "You edited this photo while its drive was disconnected, and the saved edits next to the photo changed in the meantime. Nothing has been changed yet. Choose which version to keep."
         case .diskRemoved:

@@ -43,7 +43,7 @@ struct SidecarSaveStatusPresentation: Equatable {
             return SidecarSaveStatusPresentation(
                 title: "\(count) edit\(count == 1 ? "" : "s") waiting for the original",
                 help: "The original is offline, so your edits are kept in a safe place and will be saved to \(sidecarFileName) when it is reconnected. "
-                    + "Nothing is lost if you quit.",
+                    + "They are written to that safe place a moment after each change.",
                 action: .checkOriginal, actionTitle: "Check Again")
         case .ok:
             return nil

@@ -408,6 +408,123 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertEqual(backups.count, 1, "the replaced file is kept in the spool's Conflicts folder")
     }
 
+    // MARK: Review fixes
+
+    func testReopeningRightAfterASaveRestoresTheNewestPayload() async throws {
+        let photo = try await makePhoto()
+        await doc.load(photo: photo)
+        doc.editState.exposureEV = 1
+        doc.saveSidecarNowForTesting() // queued, deliberately NOT awaited
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.editState.exposureEV, 1, "the load waited for the queued spool write")
+        doc.editState.contrast = 0.4
+        doc.saveSidecarNowForTesting()
+        await doc.waitForOfflineSavesForTesting()
+        let spooled = try await spooledState(photo)
+        XCTAssertEqual(spooled?.exposureEV, 1, "the newer edit did not replace the older one")
+        XCTAssertEqual(spooled?.contrast, 0.4)
+    }
+
+    func testConflictTextIsChosenByOutcome() {
+        typealias R = PendingEditReconcile.ConflictReason
+        let unknown = OfflineConflictText.explanation(for: R.baseUnknown)
+        XCTAssertTrue(unknown.contains("unedited settings"))
+        XCTAssertTrue(unknown.contains("REPLACES"))
+        XCTAssertTrue(OfflineConflictText.backupNote(for: R.baseUnknown).contains("PendingEdits/Conflicts/"))
+        XCTAssertFalse(OfflineConflictText.explanation(for: R.diskChanged).contains("unedited settings"))
+        XCTAssertTrue(OfflineConflictText.backupNote(for: R.diskChanged).contains("PendingEdits/Conflicts/"))
+        XCTAssertTrue(OfflineConflictText.backupNote(for: R.diskRemoved).contains("no saved file"))
+        XCTAssertEqual(Set([R.baseUnknown, .diskChanged, .diskRemoved, .diskUnreadable].map { OfflineConflictText.explanation(for: $0) }).count, 4)
+        XCTAssertTrue(SmartPreviewFeatureGate.baselineNote.contains("Edits saved with the original are not shown"))
+    }
+
+    func testAnUnreadableBaselineConflictCarriesTheBaseUnknownReason() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo)
+        try bringOriginalBack(photo)
+        try foreignSidecar(photo, exposure: 3)
+        await doc.switchToOriginal()
+        XCTAssertEqual(doc.offlineConflict?.reasonCase, .baseUnknown)
+        XCTAssertEqual(doc.offlineConflict?.photo.id, photo.id)
+    }
+
+    func testOpeningAnotherPhotoMidSwitchReloadsAndAlertsNothingForTheWrongPhoto() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_OTHER.jpg")
+        try await editOffline(photo)
+        try bringOriginalBack(photo)
+        try writeJPEG(to: URL(fileURLWithPath: other.path), width: 30, height: 30)
+        try foreignSidecar(photo, exposure: 3) // the switch would raise a conflict
+        let switching = Task { await doc.switchToOriginal() }
+        await doc.load(photo: other)
+        await switching.value
+        XCTAssertEqual(doc.currentURL?.path, other.path)
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertNil(doc.offlineConflict)
+        XCTAssertTrue(doc.postedFeedback.isEmpty)
+        XCTAssertEqual(doc.currentImage?.extent.size, CGSize(width: 30, height: 30))
+    }
+
+    func testEditsMadeDuringTheFlushAreFlushedBeforeTheReload() async throws {
+        let spool = env.spool
+        let fired = LockedFlag()
+        let model = doc!
+        let hooked = PendingEditFlusher(store: spool, probe: probe, access: access, beforeCompletion: {
+            guard fired.setOnce() else { return }
+            await MainActor.run { model.editState.contrast = 0.7 }
+        })
+        env.flusher = hooked
+        doc.smartPreviews = env
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        try bringOriginalBack(photo)
+        await doc.switchToOriginal()
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertEqual(doc.editState.contrast, 0.7, "the edit typed during the flush survived the reload")
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecar(of: photo)))
+        XCTAssertEqual(onDisk.contrast, 0.7, "and it was written to the file, not left behind in the spool")
+        XCTAssertEqual(onDisk.exposureEV, 1)
+        let remaining = try await spooledState(photo)
+        XCTAssertNil(remaining)
+    }
+
+    func testAnUnavailableOpenGivesTheLoadingFlagBack() async throws {
+        let photo = try await makePhoto(withPreview: false)
+        doc.markLoadingImageForTesting()
+        XCTAssertTrue(doc.isLoadingImage)
+        await doc.load(photo: photo)
+        XCTAssertFalse(doc.isLoadingImage)
+        XCTAssertFalse(doc.isLoadInFlight)
+    }
+
+    func testRetouchSpotsCannotBePlacedOnAPreview() async throws {
+        let photo = try await makePhoto()
+        await doc.load(photo: photo)
+        XCTAssertNil(doc.addRetouchSpot())
+        XCTAssertNil(doc.addRetouchSpot(atNormalized: (0.5, 0.5), radius: 0.02))
+        XCTAssertTrue(doc.editState.retouchSpots.isEmpty)
+        XCTAssertTrue(doc.retouchMessage?.contains("needs the original") == true)
+    }
+
+    func testPasteOnAPreviewIsSpooledAndReportedWrittenNotSkipped() async throws {
+        let photo = try await makePhoto()
+        await doc.load(photo: photo)
+        var source = EditState()
+        source.contrast = 0.5
+        let result = doc.pasteSettings(source, groups: Set(SyncGroup.allCases))
+        XCTAssertEqual(result, .written)
+        await doc.waitForOfflineSavesForTesting()
+        let spooled = try await spooledState(photo)
+        XCTAssertEqual(spooled?.contrast, 0.5)
+        XCTAssertEqual(folderAccess.requests, 0)
+    }
+
+    func testTheChipDoesNotPromiseWhatTheSpoolCannotKeep() {
+        let status = SidecarSaveStatusPresentation.make(for: .waitingForOriginal(edits: 2), sidecarFileName: "a.photoapp.json")
+        XCTAssertEqual(status?.title, "2 edits waiting for the original")
+        XCTAssertFalse(status?.help.contains("Nothing is lost") == true)
+    }
+
     // MARK: Pins
 
     func testTheModelNeverCallsTheSidecarWriterFromThePreviewBranch() throws {
@@ -417,4 +534,10 @@ final class SmartPreviewEditingTests: XCTestCase {
         let firstWrite = try XCTUnwrap(text.range(of: "folderAccess.resolveOrRequest(for: folder")?.lowerBound)
         XCTAssertLessThan(route, firstWrite, "the spool branch comes before any folder access or sidecar write in saveSidecarNow")
     }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func setOnce() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
 }

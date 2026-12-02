@@ -112,8 +112,10 @@ master, 8-bit HEIC.
 - Spool divergence: the spooled JSON is the whole state, not a delta, and the base fingerprint is taken once. If the user edits the
   same photo on another machine, the result is a conflict by design; there is no merge. A user who ignores a conflict leaves two
   versions; the spool entry stays until resolved.
-- Resolution-dependent effects: Clarity, Texture, Dehaze, Sharpen, Noise Reduction, Grain, Defringe and Glow use radii that are
-  fractions of the image size, so they look close but not identical at 2560 px; sharpening judgement on a preview is unreliable.
+- Resolution-dependent effects: Clarity, Texture, Dehaze, Sharpen, Grain, Defringe and Glow use radii that are fractions of the
+  image size, so they look close but not identical at 2560 px (the batch 3 audit measured how close). Noise Reduction is different:
+  it has NO extent term at all (`kNoiseReductionSpan`, D18), so it is the stage most likely to look different; sharpening judgement
+  on a preview is unreliable.
   The preview is also cropped/oriented identically only for edits stored as fractions.
 - RAW mismatch: the preview is a default-settings render at the build-time decoder version. RAW-native edits (exposure EV, WB
   eyedropper, NR) cannot be previewed faithfully; the original, once back, renders differently from what the user saw.
@@ -203,7 +205,9 @@ Built (in `ImageDocumentModel`, `Sources/UI`, `Sources/EditEngine`; no CatalogMo
 - Tests inject a stub `OriginalAvailabilityProbe`, a stub `PendingEditFolderAccess` and a recording `SidecarFolderAccessing` (asserts no
   panel request on a preview session): `SmartPreviewEditingTests`.
 
-### Pixel-scale audit (measured here, `SmartPreviewPixelScaleTests`)
+### Pixel-scale audit (`SmartPreviewPixelScaleTests`)
+The table below came from a temporary harness (a test that printed the numbers; it is NOT in the tree). The committed tests only pin
+upper bounds with roughly 2x headroom over those numbers, so they catch a large regression, not a small drift.
 Method: the pipeline on a half-size proxy (ProxyBuilder's clamp + Lanczos) vs the pipeline on the full image, halved; one 800 px
 band-limited synthetic fixture, effect alone at a strong setting, 4 px border ignored. Stored geometry (retouch radius and source offset,
 brush radius, mask shapes, crop) is in extent fractions (code reading + tests); the brush radius has a pixel floor.
@@ -224,6 +228,33 @@ Reading: vignette and glow follow the extent (within the control's own noise); t
 radii, a whole-frame statistic, no extent term). Maxima sit on hard edges (a 3 px fringe, a ring). Not measured: grain (a random field;
 its cell size is a fraction of min extent with a 1 px floor), a real photo, a real scale of 0.2 to 0.45 (only 0.5 was measured; D18 shows
 divergence grows at smaller scales), Calibration, Point Color. The Editor banner carries the one-line note.
+
+### Review fixes (batch 3, second pass)
+- A load waits for the spool write queued by the outgoing photo's flush (`offlineSaveTail`) before reading the spool.
+- The banner always says "Edits saved with the original are not shown on this preview." (the baseline is never readable offline). The
+  conflict sheet text is chosen by the reconcile reason (`OfflineConflictText`): for `.baseUnknown` it says the offline edits started
+  from unedited settings, that Keep Offline REPLACES the earlier saved edits, and names `PendingEdits/Conflicts/` for the backup.
+- `switchToOriginal` / `resolveOfflineConflict` capture the edit key and the Photo (carried in `OfflineEditConflict`), check
+  `isStillOpenPreview` on entry and after every await, and never alert or reload for a different photo. After a successful flush the
+  state must equal the flushed snapshot with nothing pending, else the flush runs again (3 tries); the next spool write is then based
+  on the fingerprint of the file that pass wrote (`offlineBaseOverride`). Residual window: edits typed while the original is being
+  reloaded (after the last check) are saved by the load's own flush into the spool, not the file.
+- `load(photo:)`'s `.unavailable` branch clears `isLoadingImage` and re-runs the RAW re-decode if one was cancelled by the token bump.
+- Retouch spot placement (`addRetouchSpot` both forms) refuses on a preview. Paste on a preview returns `.written` (never `.skipped` for
+  a declined offline folder); the spool write is queued and serialised, and a later spool failure shows in the chip.
+- The history survives a RAW switch: the only allowed difference after the reload is the backfilled `rawDecoderVersionPin`, which is
+  applied to the kept history. NOT tested (no RAW fixture; the reload would need a real RAW decode).
+- The chip no longer says "Nothing is lost if you quit": the spool write is asynchronous after the ~1 s debounce and there is no
+  terminate flush (the original path has none either).
+- The startup volume (`/`) is exempt from the per-volume probe saturation rule (`FileSystemOriginalAvailabilityProbe`), so concurrent
+  probes can no longer answer `.timedOut` for a reachable internal-disk photo and open it from its preview. External and network
+  volumes keep the limit (a test pins both).
+
+### REQUIRED before release (not built): snapshot the sidecar at preview build time
+Today a preview of a photo that already had saved edits opens WITHOUT them and spools with an unknown base, so every such photo ends in
+a conflict at reconnect where Keep Offline replaces the earlier edits. Required fix: when a Smart Preview is built (the original and its
+folder are reachable) store the sidecar bytes next to it (or in the `smart_preview` row), open the preview from that state, and use its
+fingerprint as the spool's base. Until then the banner and the conflict text are the only protection.
 
 ### Not verified (needs the app)
 - Everything on screen: banner layout, chip text, disabled tooltips, the conflict sheet, the Switch button, alert wording.

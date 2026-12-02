@@ -13,6 +13,9 @@ struct SmartPreviewBanner: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text("Editing a Smart Preview. The original is offline.")
                         .font(Theme.Font.body(.medium)).foregroundStyle(Theme.textPrimary)
+                    Text(SmartPreviewFeatureGate.baselineNote)
+                        .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(SmartPreviewFeatureGate.resolutionNote)
                         .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -57,7 +60,7 @@ struct SmartPreviewConflictSheet: View {
             },
             content: {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
-                    Text("You edited this photo while its drive was disconnected, and the saved edits next to the photo are different now. Nothing has been changed yet. Choose which version to keep.")
+                    Text(OfflineConflictText.explanation(for: conflict.reasonCase))
                         .font(.caption).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Picker("", selection: $choice) {
@@ -66,7 +69,7 @@ struct SmartPreviewConflictSheet: View {
                     }
                     .pickerStyle(.radioGroup)
                     .labelsHidden()
-                    Text("Keeping the offline edits first copies the saved version into a backup folder. Keeping the saved version discards the offline edits.")
+                    Text(OfflineConflictText.backupNote(for: conflict.reasonCase))
                         .font(.caption).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

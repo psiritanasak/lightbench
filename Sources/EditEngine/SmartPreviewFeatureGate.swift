@@ -92,6 +92,10 @@ enum SmartPreviewFeatureGate {
         reason(for: feature, source: source, isRaw: isRaw) == nil
     }
 
+    /// Shown while a preview is open: edits saved beside the original cannot be read while it is offline (see the notes: the
+    /// snapshot-at-build-time follow-up is required before release).
+    static let baselineNote = "Edits saved with the original are not shown on this preview."
+
     /// The one-line note shown in the Editor while a preview is open (resolution-dependent effects).
     static let resolutionNote = "Edited on a preview: fine detail (sharpening, noise reduction, grain) may differ on the original."
 }

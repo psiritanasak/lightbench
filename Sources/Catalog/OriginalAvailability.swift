@@ -116,14 +116,17 @@ struct FileSystemOriginalAvailabilityProbe: OriginalAvailabilityProbe {
 
     func availability(ofFileAtPath path: String, timeout: TimeInterval) async -> OriginalAvailability {
         let volume = Self.volumeKey(forPath: path)
-        guard tracker.tryBegin(volume: volume, limit: perVolumeLimit) else { return .unreachable(.timedOut) }
+        // The startup volume ("/") is never throttled: an internal disk does not hang the way a dead network mount does, and a
+        // saturated answer there would put a reachable photo on its Smart Preview. Only external / network volumes are counted.
+        let counted = volume != "/"
+        guard !counted || tracker.tryBegin(volume: volume, limit: perVolumeLimit) else { return .unreachable(.timedOut) }
         let tracker = self.tracker
         let probe = self.blockingProbe
         return await withCheckedContinuation { continuation in
             let once = OnceResumer(continuation)
             let thread = Thread {
                 let answer = probe(path)
-                tracker.end(volume: volume)
+                if counted { tracker.end(volume: volume) }
                 once.resume(answer)
             }
             thread.name = "PhotoApp.availability-probe"

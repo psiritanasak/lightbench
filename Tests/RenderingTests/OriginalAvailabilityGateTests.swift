@@ -107,6 +107,15 @@ final class OriginalAvailabilityGateTests: XCTestCase {
         XCTAssertEqual(answer, .unreachable(.volumeOffline))
     }
 
+    /// The startup volume is never throttled: saturation there would put a reachable internal-disk photo on its preview.
+    func testTheStartupVolumeIsExemptFromTheSaturationRule() async {
+        let probe = FileSystemOriginalAvailabilityProbe(timeout: 1, perVolumeLimit: 0, tracker: AvailabilityProbeTracker(), blockingProbe: { _ in .reachable })
+        let internalDisk = await probe.availability(ofFileAtPath: "/Users/someone/Pictures/a.nef")
+        XCTAssertEqual(internalDisk, .reachable)
+        let external = await probe.availability(ofFileAtPath: "/Volumes/Ext/a.nef")
+        XCTAssertEqual(external, .unreachable(.timedOut), "an external volume still obeys the limit")
+    }
+
     func testRealProbeHonoursThePerCallTimeout() async {
         let probe = FileSystemOriginalAvailabilityProbe(timeout: 0.05, perVolumeLimit: 4, tracker: AvailabilityProbeTracker(), blockingProbe: { _ in
             Thread.sleep(forTimeInterval: 0.4)

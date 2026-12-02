@@ -55,15 +55,44 @@ struct SmartPreviewEnvironment: Sendable {
     }
 }
 
-/// A conflict the user must decide: the sidecar on disk changed (or could not be read) while the offline edits waited.
+/// A conflict the user must decide: the sidecar on disk changed (or could not be read) while the offline edits waited. Carries the
+/// photo it was raised for, so an answer is never applied to whatever is open by then.
 struct OfflineEditConflict: Identifiable, Equatable {
     var id: String { editKey }
     let editKey: String
-    let photoName: String
-    /// What the reconcile rules found (`PendingEditReconcile.ConflictReason.message`).
-    let reason: String
+    let photo: Photo
+    let reasonCase: PendingEditReconcile.ConflictReason
     /// The spooled payload the user was shown: a newer edit makes the answer `.superseded` instead of applying it.
     let payloadFile: String?
+
+    var photoName: String { photo.filename }
+    var reason: String { reasonCase.message }
+}
+
+/// The words of the conflict sheet, chosen by what the reconcile rules found. Pure.
+enum OfflineConflictText {
+    static let backupLocation = "PendingEdits/Conflicts/ (in this app's Application Support folder)"
+
+    static func explanation(for reason: PendingEditReconcile.ConflictReason) -> String {
+        switch reason {
+        case .baseUnknown:
+            return "This photo already had saved edits next to the original, but they could not be read while its drive was offline, so your offline edits started from unedited settings. "
+                + "Keep Offline REPLACES those earlier saved edits with the offline ones; Keep Saved discards the offline edits."
+        case .diskChanged:
+            return "You edited this photo while its drive was disconnected, and the saved edits next to the photo changed in the meantime. Nothing has been changed yet. Choose which version to keep."
+        case .diskRemoved:
+            return "You edited this photo while its drive was disconnected, and the saved edits next to the photo have since been removed. Keep Offline writes the offline edits back; Keep Saved leaves the photo without saved edits and discards the offline ones."
+        case .diskUnreadable:
+            return "The saved edits next to this photo cannot be read. Keep Offline replaces that file with the offline edits; Keep Saved discards the offline edits and leaves the file as it is."
+        }
+    }
+
+    /// What Keep Offline does to the file it replaces (always the same promise: a backup first).
+    static func backupNote(for reason: PendingEditReconcile.ConflictReason) -> String {
+        reason == .diskRemoved
+            ? "There is no saved file to back up."
+            : "Before replacing the saved edits, a copy is kept in \(backupLocation)."
+    }
 }
 
 /// The two answers to an `OfflineEditConflict`.

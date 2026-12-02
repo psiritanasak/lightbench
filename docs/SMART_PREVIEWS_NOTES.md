@@ -1,7 +1,8 @@
 # Smart Previews (offline editing): batches 1, 2 and 4
 
-Status: engine and pure layers only. No Editor integration, no UI, no build triggers. Nothing here is called by the app yet
-except the three engine gates (Export, Enhance, Merge), which are live.
+Status: engine and pure layers (batches 1, 2, 4) plus the Editor integration (batch 3, last section). Build triggers, Preferences,
+badges and the launch / mount flusher (batch 5) are not here. Live in the app: the three engine gates (Export, Enhance, Merge) and,
+once `document.smartPreviews` is set (ContentView does it when the catalog opens), the Editor path.
 
 ## Decisions this follows (user, 2026-12-01)
 
@@ -148,3 +149,101 @@ Known gaps, not fixed
 - `keepOffline` does not re-check that the disk sidecar still matches the version the user was shown; the verified backup in
   `PendingEdits/Conflicts/` makes it recoverable.
 - `AsyncMutex` waiters are not cancellable: a cancelled task still waits its turn.
+
+## Batch 3: Editor integration (built; NOT checked on screen)
+
+Built (in `ImageDocumentModel`, `Sources/UI`, `Sources/EditEngine`; no CatalogModel / Preferences / grid / PhotoActionMenu / PhotoAppApp changes)
+- `EditorSourceKind` (`.original` / `.smartPreview`) and `ImageDocumentModel.sourceKind` (published). `load(photo:)` asks
+  `SmartPreviewEnvironment.resolve(photo:)` BEFORE any decode: `OriginalAvailabilityGuard.resolve` (retry rule) off-main, then, only when
+  the original is unreachable, the catalog preview row + `SmartPreviewStore.isIntact`, then `EditorSource.resolve`. `.original` takes the
+  old path, `.smartPreview` loads the HEIC (plain `CIImage`; an `orientationBaked` preview is not rotated again, an unbaked one gets the
+  file's own orientation through `RawDecoder.exifOrientation`), `.unavailable` shows its message as the open error. The generation token
+  is bumped before the probe so a newer load supersedes a waiting one. `load(from:)` (Open..., drops) never touches the feature.
+- On a preview: no RAW materialize / version pin / `confirmedOrientation` (`currentRawOrientationIsUp` false, no decoder support), no
+  sidecar read, no EXIF / depth file reads; `redecodeForRawNativeChange` and the RAW eyedropper fast path are off (`sourceKind ==
+  .original` guards); `reloadCurrentPhotoFromSidecar` does nothing. RAW-native values stay in the edit state.
+- Save routing: `saveSidecarNow` takes its snapshot as before, then, when `sourceKind == .smartPreview`, goes to
+  `PendingEditStore.enqueue` through a serial task chain (`SidecarStore.encodedData` bytes, `_history` included) and returns BEFORE any
+  folder access, D81 read or panel. D81 ownership is not used on a preview (nothing is read from or written to the sidecar). The base
+  fingerprint is always nil: the sidecar is unreachable, so it is unknown. Consequence (reconcile rules): if the photo already has an edit
+  file at reconnect the user gets the conflict choice; if it has none it is written without asking.
+- Reopening a preview photo restores its spooled state and `_history` (`SidecarStore.historyArchive(fromData:)` was lifted out of
+  `readHistory`). KNOWN GAP: edits saved earlier beside the (now offline) original are NOT visible on the preview, because the sidecar
+  cannot be read; the preview opens at the spooled state or at untouched settings. Follow-up for the build step (batch 5/6): snapshot the
+  sidecar bytes when the preview is built and use them as the offline baseline and as the base fingerprint.
+- Chip: `SidecarSaveStatus.waitingForOriginal(edits:)` shows "N edits waiting for the original" with a "Check Again" action
+  (`.checkOriginal`). N = undo steps since the preview opened (min 1), or the restored history position.
+- `SmartPreviewFeatureGate` (pure, `Sources/EditEngine`): ONE table `rules` over `SmartPreviewFeature` (RAW-native controls and the RAW WB
+  eyedropper: RAW photos only; retouch placement, Detect Dust, Subject / Depth masks, Protect skin, Auto Straighten / Upright / Auto
+  Crop, Enhance, Export, Merge: always). `ImageDocumentModel.featureReason(_:)` is the one query. Wired to: the RAW section (disabled,
+  reason above it, Reset RAW off), Pick White Balance, Place Spots / Add Spot / Detect Dust, the Subject and Depth tiles, Protect skin,
+  the Auto buttons and Upright, the rail's Enhance. The model entry points (autoStraighten, autoCrop, autoUpright, detectDust,
+  selectSubject, generateDepth, setProtectSkin) also refuse with the reason. Export / Merge are in the table for completeness; their
+  engines already refuse and the Editor has no control for them.
+- Hot swap: while a preview is open the model polls the injected probe (`pollInterval`, 5 s by eye; no `NSWorkspace` mount observer was
+  added) and sets `originalAvailableToSwitch`. `SmartPreviewBanner` (above the rating bar) says "Editing a Smart Preview. The original is
+  offline.", shows the resolution note and, only when the original answers, "Original available - Switch". Nothing swaps silently.
+  `switchToOriginal()` flushes the pending edit into the spool, runs `flusher.reconcile`, and on `.flushed` / `.alreadyApplied` /
+  `.noPending` reloads the original and puts the in-memory undo history back (when the state equals the history's end). `.conflict` opens
+  `SmartPreviewConflictSheet` (SheetScaffold, medium, radio choice, NO default button, Apply enabled once chosen); `keepOffline` /
+  `keepDisk` go through `flusher.resolve(shownPayloadFile:)`. Dismissing keeps the preview open and the spool untouched. Offline /
+  needs-reconnect / failed outcomes post an error alert (the user asked for the switch and it did not happen) and stay on the preview.
+  The sheet is counted in `AlertSitesTests` (11 sheets), listed in `ContentView.anySheetPresented` and in `SheetScaffoldTests.sheetFiles`.
+- Export nit: `ExportModel` now calls `OriginalAvailabilityGuard.require` BEFORE `PhotoExporter.loadEditState` (source-pinned).
+
+### Seams (for batch 5 or tests)
+- `ImageDocumentModel.smartPreviews: SmartPreviewEnvironment?` (nil = feature off, every photo opens as before). `SmartPreviewEnvironment`
+  (`Sources/UI/SmartPreviewEditing.swift`) holds `database`, `store`, `spool`, `flusher`, `probe`, `retryTimeout`, `pollInterval`.
+  `SmartPreviewEnvironment.standard(database:flusher:isCatalogFolderActive:)` builds the real stores and, when no `flusher` is passed, a
+  private `PendingEditFlusher` (non-prompting `SidecarPendingEditAccess`). ContentView's `SmartPreviewWiringModifier` fills the property
+  in when the catalog database exists and ONLY if nothing set it first, so batch 5 can assign its own environment (with the launch
+  flusher it owns); the model reads the property at each load / switch.
+- The preview-record lookup is inside `SmartPreviewEnvironment.resolve` (database + store); no protocol was added. Replace it by
+  passing another database / store in the struct.
+- Tests inject a stub `OriginalAvailabilityProbe`, a stub `PendingEditFolderAccess` and a recording `SidecarFolderAccessing` (asserts no
+  panel request on a preview session): `SmartPreviewEditingTests`.
+
+### Pixel-scale audit (measured here, `SmartPreviewPixelScaleTests`)
+Method: the pipeline on a half-size proxy (ProxyBuilder's clamp + Lanczos) vs the pipeline on the full image, halved; one 800 px
+band-limited synthetic fixture, effect alone at a strong setting, 4 px border ignored. Stored geometry (retouch radius and source offset,
+brush radius, mask shapes, crop) is in extent fractions (code reading + tests); the brush radius has a pixel floor.
+
+    stage                  max abs   mean abs
+    control (exp+contr)     0.03485   0.00027
+    vignette                0.00168   0.00013
+    glow (style)            0.01723   0.00012
+    defringe                0.31317   0.00027
+    texture                 0.08984   0.00066
+    clarity                 0.10703   0.00063
+    sharpness               0.10392   0.00227
+    dehaze                  0.30273   0.00341
+    noise reduction         0.12808   0.00392
+
+Reading: vignette and glow follow the extent (within the control's own noise); texture, clarity and defringe are within about one
+8-bit level on average; sharpness, dehaze and noise reduction diverge by about 2 to 4 levels on average (D18's mechanisms: quantised pixel
+radii, a whole-frame statistic, no extent term). Maxima sit on hard edges (a 3 px fringe, a ring). Not measured: grain (a random field;
+its cell size is a fraction of min extent with a 1 px floor), a real photo, a real scale of 0.2 to 0.45 (only 0.5 was measured; D18 shows
+divergence grows at smaller scales), Calibration, Point Color. The Editor banner carries the one-line note.
+
+### Not verified (needs the app)
+- Everything on screen: banner layout, chip text, disabled tooltips, the conflict sheet, the Switch button, alert wording.
+- A real unmounted external drive (tests stub the probe); the 5 s poll; the first-probe latency on every load (one off-main availability
+  call, not timed). A hung network mount: a `.timedOut` retry can take 2 s + 10 s before a preview or an error is chosen.
+- A real RAW preview opening (no RAW fixture: the RAW tests use a `.NEF` name over a JPEG preview).
+- Sandbox: the flush needs a security-scoped grant for the photo's folder; `SidecarPendingEditAccess` only resolves existing bookmarks.
+- Edge: if the flush succeeds but the original then fails to reload, the spool is already empty and the preview stays open; the next
+  edit spools with an unknown base, which reads as a conflict against the file the flush just wrote.
+
+### On-screen checklist
+1. Unmount (or rename the folder of) a photo that has a Smart Preview; open it from the grid: the banner shows, Edit sliders work, the RAW
+   section (RAW photo) and Auto / Upright / Spots / Subject / Depth / Dust / Protect skin / Enhance are greyed with a "needs the original" tooltip.
+2. Move a slider: the chip says "1 edit waiting for the original"; quit and relaunch with the drive still off: the photo reopens with the edits.
+3. A photo with NO Smart Preview and an offline drive: the open error says it has no preview.
+4. A photo whose file is simply missing on a mounted drive: "Locate the file" message, no preview editing.
+5. Reconnect the drive: within about 5 s "Original available - Switch" appears; nothing changes until clicked; click: the original opens,
+   edits are kept, Undo still steps back, the `.photoapp.json` holds the edits, the chip clears.
+6. Change the photo's `.photoapp.json` by hand (or on another machine) before switching: the conflict sheet opens, Apply is disabled until a
+   choice is made, Esc leaves everything as it was; Keep Saved loads the disk edits; Keep Offline writes the offline edits and leaves a
+   backup in `PendingEdits/Conflicts/`.
+7. Deny the folder permission and switch: the alert says why, the preview stays, the edits stay queued.
+8. Compare preview and original with Sharpening / Noise Reduction / Dehaze on: expect small differences, as the banner says.

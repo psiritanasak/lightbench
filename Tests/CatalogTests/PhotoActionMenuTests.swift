@@ -61,7 +61,7 @@ final class PhotoActionMenuTests: XCTestCase {
         XCTAssertEqual(PhotoActionMenu.layout, [
             [.openInEditor], [.ratingMenu, .flagMenu, .labelMenu], [.collectionMenu], [.editKeywords, .editInfo],
             [.copySettings, .pasteSettings], [.stackMenu], [.createVirtualCopy], [.mergeMenu], [.metadataMenu],
-            [.renameFiles, .locate], [.removeFromLibrary, .moveToTrash]
+            [.buildSmartPreviews, .discardSmartPreviews], [.renameFiles, .locate], [.removeFromLibrary, .moveToTrash]
         ])
     }
 

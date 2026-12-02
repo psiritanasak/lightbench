@@ -300,6 +300,11 @@ struct PhotoAppApp: App {
                 Button(PhotoActionMenu.title(.createVirtualCopy)) { actions.perform(.run(.createVirtualCopy), clicked: nil) }
                     .keyboardShortcut("'", modifiers: .command)
                     .disabled(!PhotoActionMenu.isEnabled(.createVirtualCopy, target: actionTarget, context: actionContext))
+                // Smart Previews (offline editing): Library only, on the selected visible photos. Same model rules as the cell menu and the bar.
+                Button(PhotoActionMenu.title(.buildSmartPreviews)) { actions.perform(.run(.buildSmartPreviews), clicked: nil) }
+                    .disabled(!PhotoActionMenu.isEnabled(.buildSmartPreviews, target: actionTarget, context: actionContext))
+                Button(PhotoActionMenu.title(.discardSmartPreviews)) { actions.perform(.run(.discardSmartPreviews), clicked: nil) }
+                    .disabled(!PhotoActionMenu.isEnabled(.discardSmartPreviews, target: actionTarget, context: actionContext))
                 Divider()
                 // Batch rename: no default shortcut (matches Enhance). These only REQUEST — `ContentView`
                 // performs the request with its own selection and busy-state providers.
@@ -391,6 +396,15 @@ struct PhotoAppApp: App {
                 // Library-only; only REQUESTS (`RecentlyDeletedSheetModifier` drops it while another sheet is up). No default shortcut.
                 Button("Recently Deleted…") { catalog.recentlyDeletedRequested = true }
                     .disabled(cull.isActive || !showLibrary || catalog.toolSheetIsBusy || renameModel.isWorking || renameModel.isPresentingSheet || document.isLoadInFlight)
+                Divider()
+                // Offline editing: a pass that saves edits made on a Smart Preview once the drive is back (never asks for anything; a folder
+                // that needs permission is reported). Pause / Resume act on the Smart Preview build queue.
+                Button("Check for Offline Edits") { catalog.checkOfflineEditsNow() }
+                    .disabled(cull.isActive || catalog.smartPreviews.isCheckingOfflineEdits)
+                Button(catalog.smartPreviewsPaused ? "Resume Smart Previews" : "Pause Smart Previews") {
+                    if catalog.smartPreviewsPaused { catalog.resumeSmartPreviews() } else { catalog.pauseSmartPreviews() }
+                }
+                .disabled(!catalog.smartPreviewQueueBusy)
             }
         }
         Window("Keyboard Shortcuts", id: AboutAndHelpCommands.shortcutsWindowID) {
@@ -400,7 +414,11 @@ struct PhotoAppApp: App {
         .windowResizability(.contentSize)
         Settings {
             PreferencesView(model: preferences, showPhotosInSubfolders: $catalog.showPhotosInSubfolders, isBackupBusy: catalog.backupBusy, backUpNow: { await catalog.backUpNow() },
-                            backupsFolder: { catalog.backupsFolderURL })
+                            backupsFolder: { catalog.backupsFolderURL },
+                            smartPreviewBytes: { await catalog.smartPreviewBytesUsed() },
+                            smartPreviewsBusy: catalog.smartPreviewQueueBusy,
+                            deleteAllSmartPreviews: { await catalog.deleteAllSmartPreviews().message },
+                            applySmartPreviewCap: { await catalog.enforceSmartPreviewCap() })
                 .tint(Theme.controlTint)
         }
     }

@@ -30,6 +30,10 @@ enum LibraryFilterBarLayout {
     static let labelWidth: CGFloat = 110
     static let keywordWidth: CGFloat = 150
     static let personWidth: CGFloat = 140
+    /// The availability pop-up ("Any Availability" / "Has Smart Preview" / "Offline"). Measured (offscreen NSHostingView, `.fixedSize()`, a
+    /// menu-style Picker with hidden label, all options present): 162.0 pt, rounded up to the next 10 pt. It shows only while the catalog has
+    /// Smart Previews or offline photos (or the filter is on).
+    static let availabilityWidth: CGFloat = 170
 
     enum Mode: Equatable {
         case full
@@ -37,18 +41,19 @@ enum LibraryFilterBarLayout {
     }
 
     /// The full row's ideal width: 2 x padding + search + help slot + the pop-ups + Clear slot + one gap between each pair of children.
-    /// Children: search, help slot, a zero-width Spacer (it still takes a gap), Rating, Flag, Label, Keyword, [Person], Clear slot.
-    static func fullRowWidth(showsPeople: Bool) -> CGFloat {
+    /// Children: search, help slot, a zero-width Spacer (it still takes a gap), Rating, Flag, Label, Keyword, [Person], [Availability], Clear slot.
+    static func fullRowWidth(showsPeople: Bool, showsAvailability: Bool = false) -> CGFloat {
         var widths: [CGFloat] = [searchIdealWidth, iconSlot, 0, ratingWidth, flagWidth, labelWidth, keywordWidth]
         if showsPeople { widths.append(personWidth) }
+        if showsAvailability { widths.append(availabilityWidth) }
         widths.append(iconSlot)
         let gaps = CGFloat(widths.count - 1) * spacing
         return 2 * horizontalPadding + widths.reduce(0, +) + gaps
     }
 
     /// `.full` exactly when the width holds the full row, else `.collapsed`. Depends on nothing but the width and whether People exist.
-    static func mode(forWidth width: CGFloat, showsPeople: Bool) -> Mode {
-        width >= fullRowWidth(showsPeople: showsPeople) ? .full : .collapsed
+    static func mode(forWidth width: CGFloat, showsPeople: Bool, showsAvailability: Bool = false) -> Mode {
+        width >= fullRowWidth(showsPeople: showsPeople, showsAvailability: showsAvailability) ? .full : .collapsed
     }
 
     /// The Filters menu's title: "Filters", or "Filters (n)" while n > 0 filters inside it are active.

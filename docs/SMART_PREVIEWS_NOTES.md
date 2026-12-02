@@ -1,7 +1,7 @@
-# Smart Previews (offline editing): batches 1, 2 and 4
+# Smart Previews (offline editing): batches 1, 2, 4 and 5
 
-Status: engine and pure layers only. No Editor integration, no UI, no build triggers. Nothing here is called by the app yet
-except the three engine gates (Export, Enhance, Merge), which are live.
+Status: engine, pure layers and (batch 5) the build triggers, queue, badges, filter, preferences and the one offline-edit flusher.
+No Editor integration yet (batch 3, built in parallel): nothing opens a photo from a preview or spools an edit.
 
 ## Decisions this follows (user, 2026-12-01)
 
@@ -148,3 +148,103 @@ Known gaps, not fixed
 - `keepOffline` does not re-check that the disk sidecar still matches the version the user was shown; the verified backup in
   `PendingEdits/Conflicts/` makes it recoverable.
 - `AsyncMutex` waiters are not cancellable: a cancelled task still waits its turn.
+
+## Batch 5: build triggers, queue, badges, filter, preferences, flusher ownership
+
+Built (all in `CatalogModel` + extensions, Rendering queue, Preferences, grid and filmstrip cells, menus)
+- `Sources/Catalog/SmartPreviewPolicy.swift` (pure): `SmartPreviewSettings`, `SmartPreviewTarget` (one per owner: a copy shares its master's preview),
+  `SmartPreviewBuildPlan.decide`, `SmartPreviewQueueState` (state machine), `SmartPreviewEviction`, `SmartPreviewSnapshot` + `SmartPreviewBadge`,
+  `OfflineVolumeProbePlan`, `LibraryAvailabilityFilter`, `SmartPreviewGate`, `SpoolCleanupPolicy`, `OfflineEditsFeedback`, `SmartPreviewFeedback`.
+- `Sources/Rendering/SmartPreviewQueue.swift`: ONE worker (`.utility`), pause / resume / cancel; cancel drops what has not started and never
+  cancels the job in flight (a RAW render holds `RenderGate`). RAW builds still serialise through `RenderGate` inside `SmartPreviewBuilder`.
+- `Sources/UI/CatalogModel+SmartPreviews.swift`: `SmartPreviewsCenter` (queue, store, probe, the ONE `PendingEditStore` + `PendingEditFlusher`),
+  `startSmartPreviews(restoreReport:)` at launch (not under XCTest), `NSWorkspace` mount / unmount observers (1.5 s settle, by eye),
+  `runOfflineEditsPass(manual:)` (single-flight, never prompts, `post`s results), `refreshSmartPreviewSnapshot()`, `buildSmartPreviews(for:automatic:)`,
+  `discardSmartPreviews(for:)`, `enforceSmartPreviewCap`, `deleteAllSmartPreviews`, `smartPreviewsAfterImport(newerThan:)`.
+- Triggers: Photo > Build Smart Previews / Discard Smart Previews (also in the cell menu, the ellipsis menu and the selection bar's More menu:
+  they are `PhotoActionID.buildSmartPreviews` / `.discardSmartPreviews` in the ONE `PhotoActionMenu` model); build-on-import (Preference, OFF by
+  default) after folder import, tree import, drop, Copy Photos and watched-folder registration; Library > Check for Offline Edits; Library > Pause /
+  Resume Smart Previews; Cancel on the activity row (`ActivityItem.Kind.smartPreviews`, `ContentView`'s one `onCancel` line).
+- Preferences > Smart Previews section: build on import, long edge 2048 / 2560 / 3200 (applies to NEW previews only; an existing preview is never
+  rebuilt because the size changed: discard and build again), size cap (No limit, 1, 2, 5, 10, 20 GB; default 5 GB, by eye), disk used, Delete All
+  (confirmation dialog). The "high quality" enum case is NOT exposed (nothing builds it).
+- Badges: a small `SmartPreviewChip` overlay (grid cell bottom centre, filmstrip bottom leading, icon only there): Preview / Offline, and the
+  pending-edit state (Edits waiting / Reconnect folder / Edit conflict / Edit not saved). Overlays only, never a resize. The parents read the
+  snapshot and pass plain values to the cells (the cells' `catalog` is a non-observed `let`).
+- Filter: "Any Availability / Has Smart Preview / Offline" in `LibraryFilterState` (counts in `menuFilterCount`), a full-row pop-up that appears only
+  while a Smart Preview or an offline photo exists (or the filter is on; width 170: the real pop-up measured 162.0 pt offscreen, rounded up to the next 10), and a submenu in the collapsed Filters menu.
+  `LibraryFilterBarLayout.fullRowWidth/mode` take `showsAvailability` (default false, so existing numbers are unchanged). Not saved in a smart
+  collection (like sort); saving one clears it.
+
+Availability probing: ONE bounded probe per mounted volume root (`/Volumes/<name>`; the startup volume is never probed), concurrent only across
+distinct volumes, via `OriginalAvailabilityGuard.resolve` (the retry after a first timeout). A volume's answer applies to every photo on it.
+A dead mount therefore costs one probe (<= 4 threads, the tracker's per-volume limit), not one per photo. Known consequence: a single photo
+missing on a mounted volume is NOT "offline" (it keeps the old Missing marker); a volume whose representative file is fine marks all online.
+
+Menu gate (deviation from the brief, on purpose): the "offline targets" fact is `PhotoActionTarget.offlineCount`, not a `PhotoActionContext` field,
+because it is a property of the photos an action would act on (the context is app-wide busy state). The producer is the one snapshot
+(`SmartPreviewSnapshot.offlineCount(ids:)`), read in `PhotoActionTarget.selection / menuBar / forCell`. Rules (model only, `PhotoActionMenu`):
+Export disabled only when EVERY target photo is offline (a mixed batch exports the reachable ones; the rest surface as an alert through the
+engine, per "not written is an alert"); Merge HDR / Panorama disabled when ANY is offline; Build disabled when none is reachable or a rename /
+trash / merge / file tool runs; Discard disabled while the queue runs and for the open photo while it is offline. Enhance has no menu entry
+here (the Editor's toolbar button belongs to batch 3): its engine guard still refuses.
+
+Seams for batch 3 (the Editor)
+- `catalog.offlineEditsStore()` / `catalog.offlineEditsFlusher()`: THE store and flusher. Do not construct a second flusher (a test pins ONE
+  `PendingEditFlusher(` construction site in `Sources/UI/CatalogModel+SmartPreviews.swift` and none in CatalogModel / ContentView / PhotoAppApp).
+- After every `enqueue` or `resolve`: call `catalog.noteOfflineEditsChanged()` so the badges and pending states follow.
+- `catalog.smartPreviewSnapshot`: `offlinePhotoIDs`, `previewOwnerIDs`, `pending[editKey]`. `catalog.smartPreviews.probe` and `.store` are the
+  injectable probe and preview store (tests assign them).
+- `catalog.checkOfflineEditsNow()`: manual pass. Conflicts / needs-reconnect / failed writes post alert-class `.incomplete` feedback (deduplicated
+  per session for automatic passes by `OfflineEditsFeedback`; a manual pass reports everything); a saved set is a `.done` toast. The "Reconnect
+  folder" ACTION (the only place a panel may open) is NOT built here: the needs-reconnect alert only says what to do, and the chip says
+  "Reconnect folder". It belongs next to the Editor's conflict prompt (keepOffline / keepDisk), also batch 3 or later.
+
+Restored catalogs and the spool: `SpoolCleanupPolicy.shouldCleanOrphans` is false for ANY launch that carried a restore report (restored or
+failed), and under XCTest. The cleanup that does run MOVES orphan payloads to `PendingEdits/Quarantine/` (copy, then remove the original: a pin
+forbids `moveItem` in that file) and never deletes them; nothing prunes the quarantine. The cleanup runs after the first offline-edits pass, and
+the store's own 10-minute grace applies.
+
+Unverified (nothing below was run on a real drive or on screen)
+- No real unplug / mount: the mount observers, the 1.5 s settle and the volume probe against a real `/Volumes/X` that disappears are untested
+  (tests use a `/Volumes` name that cannot exist, which the real probe answers `.volumeOffline`).
+- No RAW build (no RAW fixture; the RAW path is only the shared decoder), no timing of a build, no memory figure for a batch build.
+- The chip's look and position, the Preferences section layout, the activity row with
+  Cancel, the Library-menu items and the Photo-menu items have not been seen on screen.
+- Build-on-import after a REAL Finder drop / watched-folder import (the hook is called from each registration path; the tests call the hook).
+- Eviction under real sizes; the cap is applied at launch, after each run and when the Preferences cap changes.
+- A Preferences > Smart Previews > Delete All while photos are offline removes their only stand-in (the dialog says so).
+
+On-screen checklist
+1. Import a folder with the preference OFF: no queue starts. Select 3 photos > Photo > Build Smart Previews: an activity row counts up, a "Built 3"
+   toast appears, each cell shows a "Preview" chip. Press it again: "already in the queue" or an "up to date" toast, no rebuild.
+2. Pause Smart Previews from the Library menu mid-run: the row says paused and nothing new starts; Resume continues; Cancel on the row stops after
+   the photo in flight and says how many were not started (a warning toast).
+3. Unplug a drive that holds catalogued photos: within about 2 s after the notification their cells show "Offline" (with "Preview" photos the
+   chip reads Offline with the preview glyph); Export on only those photos is greyed out, Merge is greyed with any of them selected, Build is greyed.
+4. Filter pop-up "Offline" shows exactly those photos; it appears in the full row only when something qualifies and in the Filters menu when narrow.
+5. Preferences > Smart Previews: turn build-on-import on and import a small folder; change size and cap; Delete All asks first and the disk-used
+   line returns to 0 bytes.
+6. Library > Check for Offline Edits with nothing spooled: "no offline edits" toast. With a spooled edit and a changed sidecar: an alert that
+   names the file and says both versions are kept; running it again from the menu shows it again, mounting a drive does not repeat it.
+7. Quit and relaunch after a Restore Catalog from Backup: nothing in `PendingEdits/` is moved or deleted.
+
+### Batch 5 review fixes
+- An offline original is never statted after the probe says so (`statOriginal` seam, test counts calls).
+- The cap uses a FRESH offline set (`computeSmartPreviewSnapshot`, the same bounded per-volume probe), never the published snapshot; with no fresh
+  snapshot it evicts nothing. `refreshSmartPreviewSnapshot` now returns whether it published.
+- The queue goes idle when nothing is left even if paused; an accepted enqueue after Cancel clears the stopped flag.
+- Store file removal and Delete All run in a detached utility task; direct snapshot edits bump `snapshotGeneration`.
+- Render tests: full row with the availability pop-up = 1076 pt (ran), collapsed row with 6 active filters = 494.5 pt (ran).
+
+### Batch 5 second review fixes
+- A refresh in flight when a direct owner edit happens re-applies the logged edit on top of its own result (`adjustLog`); it is never discarded
+  because of an edit. Only a NEWER refresh supersedes an older one.
+- Eviction re-reads the rows after the fresh-snapshot wait and deletes by (owner, cache key) (`deleteSmartPreviews(matching:)`), so a preview rebuilt
+  meanwhile is kept with its file.
+- Every file removal skips keys a current row references (read right before the removal; a failed read removes nothing). Discard, eviction,
+  garbage collection and Delete All run inside `withSmartPreviewMaintenance`: builds asked for meanwhile are deferred and queued afterwards; discard,
+  eviction and Delete All also refuse or skip while the queue runs.
+- `SmartPreviewStore.garbageCollect(referencedKeys:)` is wired: at launch after the cap, and after discard and eviction (only while no build runs;
+  recent `tmp/` files are kept by the store's own rule).
+- `cancel` removes the dropped jobs from `total`.

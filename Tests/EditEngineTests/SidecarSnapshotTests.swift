@@ -343,6 +343,64 @@ final class SidecarSnapshotTests: XCTestCase {
         XCTAssertEqual(wrongOwner, .unknown)
     }
 
+    func testTheFlusherHookRecordsTheBytesItWrote() async throws {
+        let photo = try await makePhoto()
+        let owner = try XCTUnwrap(SmartPreviewRecord.ownerID(of: photo))
+        _ = owner
+        let spool = PendingEditStore(directory: dir.appendingPathComponent("spool2"), database: db)
+        let flusher = PendingEditFlusher(store: spool, probe: probe, access: access, didWrite: catalog.flushedSidecarRecorder(store: store))
+        var state = EditState(); state.exposureEV = 0.42
+        let payload = try PendingEditStore.payload(state: state, historyObject: nil)
+        try await spool.enqueue(editKey: photo.editKey, photoId: photo.id, payload: payload, baseSidecarFingerprint: PendingEditFingerprint.none)
+        _ = await flusher.reconcile(editKey: photo.editKey)
+        let written = try Data(contentsOf: sidecar(of: photo))
+        for _ in 0..<100 {
+            if try await snapshot(photo)?.fingerprint == PendingEditFingerprint.of(written) { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let row = try await need(photo)
+        XCTAssertEqual(row.fingerprint, PendingEditFingerprint.of(written))
+    }
+
+    func testARenamedPhotosBaselineIsPrunedAndAKeptOneIsNot() async throws {
+        let moved = try await makePhoto(name: "A.jpg")
+        let kept = try await makePhoto(name: "B.jpg")
+        _ = try writeSidecar(for: moved)
+        _ = try writeSidecar(for: kept)
+        _ = await capture(moved)
+        _ = await capture(kept)
+        let movedID = try XCTUnwrap(moved.id)
+        let newPath = folder.appendingPathComponent("Renamed.jpg").path
+        try await db.dbQueue.write { database in
+            try database.execute(sql: "UPDATE photo SET path = ?, filename = ? WHERE id = ?", arguments: [newPath, "Renamed.jpg", movedID])
+        }
+        let removed = try await db.pruneSidecarSnapshots()
+        XCTAssertEqual(removed, 1)
+        let gone = try await snapshot(moved)
+        XCTAssertNil(gone)
+        let still = try await snapshot(kept)
+        XCTAssertNotNil(still)
+    }
+
+    func testThePassAsksAnOfflineVolumeOnlyOnce() async throws {
+        let ids = try await db.dbQueue.write { database -> [Int64] in
+            try ["a", "b", "c"].map { name in
+                var row = Photo(path: "/Volumes/GoneDriveForTests/\(name).jpg", filename: "\(name).jpg", importedAt: Date())
+                try row.insert(database)
+                return try XCTUnwrap(row.id)
+            }
+        }
+        for id in ids {
+            try await db.saveSmartPreview(SmartPreviewRecord(
+                photoId: id, cacheKey: "k\(id)", fileSize: 1, mtime: 1, pixelWidth: 8, pixelHeight: 8, longEdge: 2560,
+                formatVersion: SmartPreviewRecord.currentFormatVersion, decoderVersion: "imageio", colorSpace: "displayP3",
+                bytes: 1, orientationBaked: true, builtAt: Date()))
+        }
+        goOffline()
+        await catalog.refreshSidecarSnapshots()
+        XCTAssertEqual(probe.asks, 1, "the first offline answer skips the rest of that volume for the pass")
+    }
+
     // MARK: Editor
 
     private func foreign(_ photo: Photo, exposure: Double) throws {

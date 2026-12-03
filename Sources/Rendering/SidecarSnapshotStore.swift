@@ -50,7 +50,9 @@ struct SidecarSnapshotStore: Sendable {
 
         func next() -> Int { lock.withLock { counter += 1; return counter } }
 
-        /// True (and remembered) unless a newer stamp was already applied for `key`.
+        /// True (and remembered) unless a newer stamp was already applied for `key`. The stamp is remembered when it is ACCEPTED, before the
+        /// caller's database / file write: if that write then throws, an older capture is refused too and the baseline stays as it was.
+        /// That is deliberate and safe (a stale or missing baseline ends in a conflict prompt at reconnect, never in a silent overwrite).
         func accept(_ key: String, stamp: Int) -> Bool {
             lock.withLock {
                 if let last = applied[key], last > stamp { return false }

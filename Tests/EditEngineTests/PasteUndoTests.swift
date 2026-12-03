@@ -65,6 +65,20 @@ final class PasteUndoTests: XCTestCase {
         XCTAssertEqual(Set(touched), [a, c])
     }
 
+    /// The Smart Preview baseline follows Undo Paste: `onBytes` gets the exact bytes each restored edit file now holds.
+    func testRestoreReportsTheExactBytesItWrote() throws {
+        let dir = try tempFolder()
+        let a = dir.appendingPathComponent("a.jpg")
+        try SidecarStore.write(state(0.5), forPhotoAt: a)
+        let snap = PasteUndoSnapshot(entries: [entry(prior: .decoded(state(0.1)), written: state(0.5), path: a.path)], date: Date())
+        var reported: [(URL, Data)] = []
+        _ = PasteSettingsModel.restore(snap, openEditKey: nil, openFolder: { _ in {} }, onSidecarWritten: { _ in }, onBytes: { url, _, data in reported.append((url, data)) })
+        XCTAssertEqual(reported.count, 1)
+        XCTAssertEqual(reported.first?.0, a)
+        let onDisk = try Data(contentsOf: try XCTUnwrap(SidecarStore.versionedSidecarURL(for: a, versionKey: nil)))
+        XCTAssertEqual(reported.first?.1, onDisk)
+    }
+
     func testRestoreSkipsTheOpenPhotoAndInaccessibleFolders() throws {
         let dir = try tempFolder()
         let a = dir.appendingPathComponent("a.jpg")

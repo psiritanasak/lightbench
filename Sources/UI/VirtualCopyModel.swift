@@ -37,7 +37,7 @@ final class VirtualCopyModel {
         var problems: [String] = []
         for source in photos {
             do {
-                try await createOne(from: source, database: database, liveState: openVersion.flatMap { $0.editKey == source.editKey ? $0.state : nil })
+                try await createOne(from: source, database: database, catalog: catalog, liveState: openVersion.flatMap { $0.editKey == source.editKey ? $0.state : nil })
                 created += 1
             } catch {
                 let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -53,7 +53,7 @@ final class VirtualCopyModel {
         return Feedback(kind: FeedbackClassifier.batch(written: created, notWritten: problems.count), title: title, message: message)
     }
 
-    private func createOne(from source: Photo, database: CatalogDatabase, liveState: EditState?) async throws {
+    private func createOne(from source: Photo, database: CatalogDatabase, catalog: CatalogModel, liveState: EditState?) async throws {
         let photoURL = URL(fileURLWithPath: source.path)
         guard FileManager.default.fileExists(atPath: photoURL.path) else { throw VirtualCopyFiles.Failure.fileMissing }
         let folder = photoURL.deletingLastPathComponent()
@@ -74,12 +74,14 @@ final class VirtualCopyModel {
             guard let key = VirtualCopyFiles.newVersionKey(forPhotoAt: photoURL, random: randomKey) else {
                 throw CatalogDatabaseError(message: "no free version name could be chosen")
             }
-            let written = try VirtualCopyFiles.writeVersionSidecar(from: source, versionKey: key, liveState: liveState)
+            let written = try VirtualCopyFiles.writeVersionSidecarWithBytes(from: source, versionKey: key, liveState: liveState)
             do {
                 _ = try await database.createVirtualCopy(of: source, versionKey: key)
+                // The copy now has a row: keep its edit file as its offline baseline when the master has a Smart Preview.
+                if let written { catalog.noteSidecarWritten(url: photoURL, versionKey: key, bytes: written.bytes) }
                 return
             } catch {
-                if let written { try? FileManager.default.removeItem(at: written) } // our own file, written a moment ago
+                if let written { try? FileManager.default.removeItem(at: written.url) } // our own file, written a moment ago
                 let taken = (error as? DatabaseError)?.extendedResultCode == .SQLITE_CONSTRAINT_UNIQUE
                 if !taken || attempt == 7 { throw error }
             }

@@ -13,8 +13,13 @@ final class AwayDriveEditingTests: XCTestCase {
     }
 
     private final class FlusherAccess: PendingEditFolderAccess, @unchecked Sendable {
-        func beginAccess(toFolder folder: URL) async -> PendingEditFolderGrant { PendingEditFolderGrant(isGranted: true, end: {}) }
+        var denied = false
+        func beginAccess(toFolder folder: URL) async -> PendingEditFolderGrant {
+            denied ? .denied : PendingEditFolderGrant(isGranted: true, end: {})
+        }
     }
+    private var flusherAccess: FlusherAccess!
+    private var denyFlusherAccess: Bool { get { flusherAccess.denied } set { flusherAccess.denied = newValue } }
 
     /// Grants a scoped URL for the test folder, or reports the drive as away, like the real `SidecarFolderAccess` does.
     private final class Access: SidecarFolderAccessing {
@@ -47,9 +52,10 @@ final class AwayDriveEditingTests: XCTestCase {
         db = try CatalogDatabase(inMemory: true)
         let spool = PendingEditStore(directory: dir.appendingPathComponent("spool"), database: db)
         let probe = Probe()
+        flusherAccess = FlusherAccess()
         env = SmartPreviewEnvironment(
             database: db, store: SmartPreviewStore(directory: dir.appendingPathComponent("store")), spool: spool,
-            flusher: PendingEditFlusher(store: spool, probe: probe, access: FlusherAccess()), probe: probe,
+            flusher: PendingEditFlusher(store: spool, probe: probe, access: flusherAccess), probe: probe,
             retryTimeout: 0.01, pollInterval: .milliseconds(20))
         doc = ImageDocumentModel(folderAccess: access)
         doc.smartPreviews = env
@@ -403,7 +409,7 @@ final class AwayDriveEditingTests: XCTestCase {
         let before = try await row(photo)
         await doc.load(photo: photo)
         XCTAssertEqual(doc.editState.exposureEV, 1.7, "the edit file on disk is shown")
-        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits, "the chip tells the user at once")
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict), "the chip tells the user at once")
         doc.editState.exposureEV = 2.5
         doc.flushPendingSidecarSave()
         XCTAssertEqual(try Data(contentsOf: sidecarURL(photo)), theirs, "the edit file is not overwritten")
@@ -411,7 +417,7 @@ final class AwayDriveEditingTests: XCTestCase {
         XCTAssertEqual(after?.payloadFile, before?.payloadFile, "the waiting row is untouched")
         XCTAssertEqual(after?.status, .conflict)
         XCTAssertNotNil(doc.sidecarSaveErrorMessage, "one alert on the user's first edit")
-        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict))
     }
 
     func testABlockedSessionNeverQueuesANewRowWhenTheDriveGoesAway() async throws {
@@ -424,7 +430,7 @@ final class AwayDriveEditingTests: XCTestCase {
         await editAndSave(2.5)
         let after = try await row(photo)
         XCTAssertEqual(after?.payloadFile, before?.payloadFile, "a row this session did not queue is never replaced")
-        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict))
     }
 
     func testAnOrdinaryOpenWithoutARowIsUnchanged() async throws {
@@ -443,12 +449,145 @@ final class AwayDriveEditingTests: XCTestCase {
         try writeSidecar(photo, exposure: 1.7)
         try await queueRow(photo, exposure: 0.9, base: "an-older-file")
         await doc.load(photo: photo)
-        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict))
         try await env.spool.remove(editKey: photo.editKey) // the user resolved it elsewhere
         await doc.load(photo: photo)
         XCTAssertEqual(doc.sidecarSaveStatus, .ok)
         await editAndSave(0.4)
         let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
         XCTAssertEqual(onDisk.exposureEV, 0.4)
+    }
+
+    private func diskExposure(_ photo: Photo) throws -> Double {
+        try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo))).exposureEV
+    }
+
+    func testReopeningTheSamePhotoFlushesTheSessionsOwnAwayRowAndIsNotBlocked() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        access.away = false // the drive is back, nothing retried yet
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.editState.exposureEV, 0.8)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        let remaining = try await row(photo)
+        XCTAssertNil(remaining)
+        XCTAssertEqual(try diskExposure(photo), 0.8)
+    }
+
+    func testAPendingEditAndTheSamePhotoReopenedWithTheDriveBackIsNotAConflict() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8) // a row queued
+        access.away = false
+        doc.editState.exposureEV = 1.0 // typed, still inside the debounce
+        await doc.load(photo: photo) // the flush saves it directly and supersedes the row; the settle must wait for that removal
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok, "not .refusedQueuedEdits / a conflict")
+        XCTAssertEqual(doc.editState.exposureEV, 1.0)
+        let remaining = try await row(photo)
+        XCTAssertNil(remaining)
+        XCTAssertEqual(try diskExposure(photo), 1.0)
+    }
+
+    func testTheChipsReloadUnblocksOnceTheRowIsGone() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 1.7)
+        try await queueRow(photo, exposure: 0.9, base: "an-older-file")
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict))
+        try await env.spool.remove(editKey: photo.editKey)
+        await doc.reloadCurrentPhotoFromSidecar()
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        await editAndSave(0.3)
+        XCTAssertEqual(try diskExposure(photo), 0.3)
+    }
+
+    // MARK: Ways out of a blocked original
+
+    private func openBlockedByConflict(_ photo: Photo) async throws {
+        try writeSidecar(photo, exposure: 1.7)
+        try await queueRow(photo, exposure: 0.9, base: "an-older-file")
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict))
+    }
+
+    func testResolvingAConflictByKeepingTheOfflineEditsWritesThemAndUnblocks() async throws {
+        let photo = try await makePhoto()
+        try await openBlockedByConflict(photo)
+        await doc.resolveQueuedEdits()
+        let conflict = try XCTUnwrap(doc.offlineConflict, "the existing keep-saved / keep-offline sheet opens")
+        XCTAssertEqual(conflict.editKey, photo.editKey)
+        await doc.resolveOfflineConflict(.keepOffline)
+        XCTAssertNil(doc.offlineConflict)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        XCTAssertEqual(doc.editState.exposureEV, 0.9)
+        XCTAssertEqual(try diskExposure(photo), 0.9)
+        let remaining = try await row(photo)
+        XCTAssertNil(remaining)
+        await editAndSave(0.4)
+        XCTAssertEqual(try diskExposure(photo), 0.4)
+    }
+
+    func testResolvingAConflictByKeepingTheSavedEditsDiscardsTheRowAndUnblocks() async throws {
+        let photo = try await makePhoto()
+        try await openBlockedByConflict(photo)
+        await doc.resolveQueuedEdits()
+        await doc.resolveOfflineConflict(.keepDisk)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        XCTAssertEqual(doc.editState.exposureEV, 1.7)
+        let remaining = try await row(photo)
+        XCTAssertNil(remaining)
+        await editAndSave(0.4)
+        XCTAssertEqual(try diskExposure(photo), 0.4)
+    }
+
+    func testAConflictAnswerForAPhotoThatIsNoLongerOpenIsIgnored() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        try await openBlockedByConflict(photo)
+        await doc.resolveQueuedEdits()
+        await doc.load(photo: other)
+        await doc.resolveOfflineConflict(.keepDisk)
+        let kept = try await row(photo)
+        XCTAssertNotNil(kept, "an answer is never applied after the photo was closed")
+    }
+
+    func testNeedsReconnectOffersTheGrantAndSettlesOnceGranted() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        try await queueRow(photo, exposure: 0.9, base: PendingEditFingerprint.of(original))
+        denyFlusherAccess = true
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.needsReconnect))
+        let before = access.requests
+        denyFlusherAccess = false // what the user's grant achieves
+        await doc.resolveQueuedEdits()
+        XCTAssertEqual(access.requests, before + 1, "the user-initiated action asks for the folder")
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        XCTAssertEqual(doc.editState.exposureEV, 0.9)
+        XCTAssertEqual(try diskExposure(photo), 0.9)
+    }
+
+    func testADamagedRowCanBeDiscardedAndTheSessionUnblocks() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        try await queueRow(photo, exposure: 0.9, base: PendingEditFingerprint.of(original))
+        let queuedRow = try await row(photo)
+        let queued = try XCTUnwrap(queuedRow)
+        let payload = dir.appendingPathComponent("spool").appendingPathComponent(queued.payloadFile)
+        try FileManager.default.removeItem(at: payload)
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.unusable))
+        await doc.discardQueuedEdits()
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        let remaining = try await row(photo)
+        XCTAssertNil(remaining)
+        XCTAssertEqual(doc.editState.exposureEV, 0.2, "the file on disk is untouched")
+        await editAndSave(0.4)
+        XCTAssertEqual(try diskExposure(photo), 0.4)
     }
 }

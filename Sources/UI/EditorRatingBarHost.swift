@@ -17,6 +17,7 @@ struct EditorRatingBarHost: View {
     var allKeywords: [Keyword] = []
 
     @State private var confirmReload = false
+    @State private var confirmQueued = false
 
     var body: some View {
         EditorRatingBar(
@@ -26,6 +27,15 @@ struct EditorRatingBarHost: View {
                 sidecarFileName: document.currentSidecarURL?.lastPathComponent ?? "its edit file"),
             onSaveAction: perform,
             keywords: keywords, onKeywords: onKeywords, allKeywords: allKeywords)
+            .confirmationDialog("Settle the waiting offline edits?", isPresented: $confirmQueued, titleVisibility: .visible) {
+                Button(document.queuedRowKind == .needsReconnect ? "Grant Access…" : "Try Again") { Task { await document.resolveQueuedEdits() } }
+                if document.queuedRowKind == .unusable {
+                    Button("Discard Waiting Edits", role: .destructive) { Task { await document.discardQueuedEdits() } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The photo is reloaded from its saved file: edits made since you opened it are discarded. Discarding the waiting edits cannot be undone.")
+            }
             .confirmationDialog("Reload edits from the saved file?", isPresented: $confirmReload, titleVisibility: .visible) {
                 Button("Reload", role: .destructive) { Task { await document.reloadCurrentPhotoFromSidecar() } }
                 Button("Cancel", role: .cancel) {}
@@ -44,6 +54,8 @@ struct EditorRatingBarHost: View {
             document.grantAccessAndRetrySidecarSave()
         case .tryAgain:
             document.retrySidecarSave()
+        case .settleQueued:
+            if document.queuedRowKind == .conflict { Task { await document.resolveQueuedEdits() } } else { confirmQueued = true }
         case .checkOriginal:
             Task { await document.checkForOriginalNow() }
         }

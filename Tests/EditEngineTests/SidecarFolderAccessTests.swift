@@ -143,6 +143,29 @@ final class SidecarFolderAccessTests: XCTestCase {
         XCTAssertFalse(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/Gone/DCIM", mounts: table))
     }
 
+    /// A mount nested under a plain /Volumes folder (Time Machine snapshots mount inside `.timemachine`) is a mounted volume.
+    func testAMountNestedUnderTheVolumeFolderCounts() {
+        let table = [ProbeVolume.Mount(mountPoint: "/Volumes/.timemachine/ABC123/2026-12-03-101010.backup", isLocal: false)]
+        XCTAssertTrue(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/.timemachine/ABC123/2026-12-03-101010.backup/Photos", mounts: table))
+    }
+
+    /// An unreadable (empty) mount table fails open: a real table always contains "/".
+    func testAnEmptyMountTableFailsOpen() {
+        XCTAssertTrue(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/Anything/Photos", mounts: []))
+    }
+
+    /// XMP, Trash and Paste name the drive that was not connected instead of a bare "skipped".
+    func testBatchSummariesNameTheDriveThatWasNotConnected() {
+        var xmp = XMPModel.Result(kind: .write)
+        xmp.awayDrives = ["Card", "NAS"]
+        XCTAssertTrue(XMPModel.summary(xmp).contains("drive not connected: Card, NAS"))
+        var trash = TrashModel.Result()
+        trash.awayDrives = ["Card"]
+        XCTAssertTrue(TrashModel.summary(trash).contains("drive not connected: Card"))
+        XCTAssertTrue(PasteSettingsModel.summary(written: 1, unchanged: 0, skipped: 2, failed: 0, awayDrives: ["Card"]).contains("drive not connected: Card"))
+        XCTAssertFalse(PasteSettingsModel.summary(written: 1, unchanged: 0, skipped: 0, failed: 0).contains("not connected"))
+    }
+
     /// A leftover EMPTY folder under /Volumes (an unclean eject) is not a mounted volume: it exists on disk but is not in the mount table.
     func testALeftoverEmptyFolderIsNotAMountedVolume() {
         // The rule is "in the mount table", not "exists on disk": a table that lacks the name says not mounted whatever is on disk.

@@ -116,13 +116,21 @@ final class SidecarFolderAccess: SidecarFolderAccessing {
         isMounted(folderPath)
     }
 
-    /// Whether the volume a folder lives on is mounted right now: the startup volume always is; a folder under `/Volumes/<name>` is only
-    /// when `<name>` is a real mount point in the kernel's mount table (a leftover EMPTY folder of that name after an unclean eject is not,
-    /// and a symlink such as `/Volumes/Macintosh HD` counts through what it points to). The mount table is read without touching any
-    /// mounted file system, so a hung share cannot block this. `mounts` is injectable for tests.
+    /// Whether the volume a folder lives on is mounted right now: the startup volume always is; a folder under `/Volumes/<name>` is when
+    /// a mount sits at `/Volumes/<name>` or anywhere beneath it (Time Machine snapshots mount inside plain folders), or when `<name>` is a
+    /// symlink that leads to a mount (`/Volumes/Macintosh HD` -> `/`). A leftover EMPTY folder of that name after an unclean eject is not
+    /// mounted. The mount table is matched FIRST and read without touching any mounted file system, so a hung share is never statted; only
+    /// when nothing matches is the name resolved as a symlink (a lookup on the startup volume). An unreadable (empty) table fails open:
+    /// a real table always contains "/". `mounts` is injectable for tests.
     nonisolated static func volumeIsMounted(forFolder path: String, mounts: [ProbeVolume.Mount] = ProbeVolume.currentMounts()) -> Bool {
         let key = FileSystemOriginalAvailabilityProbe.volumeKey(forPath: path)
-        if key == "/" { return true }
+        if key == "/" || mounts.isEmpty { return true }
+        let lowered = key.lowercased()
+        let matched = mounts.contains { mount in
+            let point = mount.mountPoint.lowercased()
+            return point == lowered || point.hasPrefix(lowered + "/")
+        }
+        if matched { return true }
         let real = URL(fileURLWithPath: key).resolvingSymlinksInPath().path
         if real == "/" { return true }
         return mounts.contains { $0.mountPoint.caseInsensitiveCompare(real) == .orderedSame }

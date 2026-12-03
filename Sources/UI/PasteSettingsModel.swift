@@ -326,14 +326,18 @@ final class PasteSettingsModel: ObservableObject {
         // path-constructed URL would silently fail.
         var grantedFolders: [String: URL] = [:]
         var skippedFolders: Set<String> = []
+        var awayDrives = Set<String>()
         for folder in plan.allFolders {
             switch folderAccess.resolveOrRequest(
                 for: URL(fileURLWithPath: folder), message: Self.sidecarFolderAccessMessage
             ) {
             case .granted(let url):
                 grantedFolders[folder] = url
-            case .declined, .failed:
+            case .declined:
                 skippedFolders.insert(folder)
+            case .failed(let error):
+                skippedFolders.insert(folder)
+                if let away = error as? SidecarFolderAccess.VolumeAwayError { awayDrives.insert(away.volumeName) }
             }
         }
 
@@ -415,7 +419,7 @@ final class PasteSettingsModel: ObservableObject {
 
         // A paste that wrote at least one batch target replaces the old snapshot (one level); one that wrote none leaves a valid undo alone.
         if !undoEntries.isEmpty { undoSnapshot = PasteUndoSnapshot(entries: undoEntries, date: Date()) }
-        feedback = Self.feedback(written: written, unchanged: unchanged, skipped: skipped, failed: failed)
+        feedback = Self.feedback(written: written, unchanged: unchanged, skipped: skipped, failed: failed, awayDrives: awayDrives.sorted())
     }
 
     // MARK: - Undo Paste
@@ -505,11 +509,11 @@ final class PasteSettingsModel: ObservableObject {
     nonisolated static let feedbackTitle = "Paste Settings"
 
     /// The result of a paste: any skipped or failed photo makes it an alert (`.incomplete`), so it cannot fade away; the message is `summary`.
-    nonisolated static func feedback(written: Int, unchanged: Int, skipped: Int, failed: Int) -> Feedback {
+    nonisolated static func feedback(written: Int, unchanged: Int, skipped: Int, failed: Int, awayDrives: [String] = []) -> Feedback {
         Feedback(
             kind: FeedbackClassifier.batch(written: written, unchanged: unchanged, notWritten: skipped + failed),
             title: feedbackTitle,
-            message: summary(written: written, unchanged: unchanged, skipped: skipped, failed: failed)
+            message: summary(written: written, unchanged: unchanged, skipped: skipped, failed: failed, awayDrives: awayDrives)
         )
     }
 
@@ -522,12 +526,13 @@ final class PasteSettingsModel: ObservableObject {
     /// codebase's own established precedent for `@MainActor`/file-I/O
     /// code — this is the proportionate slice of it that CAN be pulled out
     /// cheaply, not a claim that the whole batch loop is covered.
-    nonisolated static func summary(written: Int, unchanged: Int, skipped: Int, failed: Int) -> String {
+    nonisolated static func summary(written: Int, unchanged: Int, skipped: Int, failed: Int, awayDrives: [String] = []) -> String {
         var parts: [String] = []
         if written > 0 { parts.append("Pasted onto \(written) photo\(written == 1 ? "" : "s")") }
         if unchanged > 0 { parts.append("\(unchanged) already matched") }
         if skipped > 0 { parts.append("\(skipped) skipped") }
         if failed > 0 { parts.append("\(failed) failed") }
+        if !awayDrives.isEmpty { parts.append("drive not connected: " + awayDrives.joined(separator: ", ")) }
         return parts.isEmpty ? "No photos to paste onto." : parts.joined(separator: ", ") + "."
     }
 }

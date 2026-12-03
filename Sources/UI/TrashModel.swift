@@ -42,6 +42,8 @@ final class TrashModel: ObservableObject {
         var notAttempted = 0
         var skipped: [TrashPlan.Skipped] = []
         var noAccess = 0
+        /// Names of drives that were not connected (their photos are part of `noAccess`).
+        var awayDrives: [String] = []
         /// Photos that were no longer rejected when the run started (a flag changed while a prompt was up).
         var noLongerRejected = 0
         /// The files are in the Trash but the Library rows could not be removed.
@@ -125,13 +127,17 @@ final class TrashModel: ObservableObject {
 
         // 1. Folder access: one prompt per distinct folder not yet granted (moving a file needs write access to its folder).
         var scopes: [String: URL] = [:]
+        var awayDrives = Set<String>()
         let folders = XMPModel.distinctFolders(of: request.photos)
         for folder in folders {
             switch folderAccess.resolveOrRequest(
                 for: folder, message: "Allow access to “\(folder.lastPathComponent)” so its photos can be moved to the Trash."
             ) {
             case .declined: continue
-            case .failed(let error): statusMessage = error.localizedDescription; return
+            case .failed(let error):
+                // A drive that is not connected only skips ITS photos; anything else stops the run.
+                guard let away = error as? SidecarFolderAccess.VolumeAwayError else { statusMessage = error.localizedDescription; return }
+                awayDrives.insert(away.volumeName)
             case .granted(let granted):
                 if granted.coversAccess(to: folder) { scopes[folder.standardizedFileURL.path] = granted }
             }
@@ -140,6 +146,7 @@ final class TrashModel: ObservableObject {
         if let reason = refusal(providers, catalog) { statusMessage = reason; return }
 
         var result = Result()
+        result.awayDrives = awayDrives.sorted()
         let fresh = await catalog.freshPhotos(ids: request.photos.compactMap(\.id))
         let stillTargets = Self.targets(request.kind, from: fresh)
         result.noLongerRejected = request.kind == .rejected ? fresh.count - stillTargets.count : 0
@@ -260,6 +267,7 @@ final class TrashModel: ObservableObject {
         if let stopped = r.stoppedBecause { parts.append("stopped early (\(stopped)) with \(photos(r.notAttempted)) left untouched") }
         if r.noLongerRejected > 0 { parts.append("\(photos(r.noLongerRejected)) skipped because they are no longer rejected") }
         if r.noAccess > 0 { parts.append("\(photos(r.noAccess)) skipped (folder access not granted)") }
+        if !r.awayDrives.isEmpty { parts.append("drive not connected: " + r.awayDrives.joined(separator: ", ")) }
         if !r.failed.isEmpty { parts.append("\(photos(r.failed.count)) could not be moved and stay in the Library (\(r.failed.first?.message ?? "unknown error"))") }
         if r.companionsFailed > 0 { parts.append("\(r.companionsFailed) edit / XMP file\(r.companionsFailed == 1 ? "" : "s") could not be moved") }
         if let error = r.catalogError { parts.append("the files are in the Trash but the Library could not be updated (\(error)), so the photos stay in the Library and show as missing; choose Put Back in the Finder to return them") }

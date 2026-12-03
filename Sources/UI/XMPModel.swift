@@ -33,6 +33,8 @@ final class XMPModel: ObservableObject {
         var failed = 0
         /// Photos in folders the user did not grant access to.
         var noAccess = 0
+        /// Names of drives that were not connected (their photos are part of `noAccess`).
+        var awayDrives: [String] = []
     }
 
     @Published var pending: Request? { didSet { publishBusy() } }
@@ -101,6 +103,7 @@ final class XMPModel: ObservableObject {
         // 1. Folder access: one prompt per distinct folder not yet granted.
         var scopes: [String: URL] = [:]       // folder path -> granted scope
         var declinedFolders = Set<String>()
+        var awayDrives = Set<String>()
         let folders = Self.distinctFolders(of: request.photos)
         for folder in folders {
             switch folderAccess.resolveOrRequest(
@@ -108,7 +111,11 @@ final class XMPModel: ObservableObject {
                 message: "Allow access to “\(folder.lastPathComponent)” so XMP sidecars can be \(request.kind == .write ? "written" : "read") there."
             ) {
             case .declined: declinedFolders.insert(folder.standardizedFileURL.path)
-            case .failed(let error): statusMessage = error.localizedDescription; return
+            case .failed(let error):
+                // A drive that is not connected only skips ITS photos; anything else stops the run.
+                guard let away = error as? SidecarFolderAccess.VolumeAwayError else { statusMessage = error.localizedDescription; return }
+                declinedFolders.insert(folder.standardizedFileURL.path)
+                awayDrives.insert(away.volumeName)
             case .granted(let granted):
                 if granted.coversAccess(to: folder) { scopes[folder.standardizedFileURL.path] = granted } else { declinedFolders.insert(folder.standardizedFileURL.path) }
             }
@@ -117,6 +124,7 @@ final class XMPModel: ObservableObject {
         guard !catalog.isRenameInProgress else { statusMessage = CatalogModel.renameInProgressMessage; return }
 
         var result = Result(kind: request.kind)
+        result.awayDrives = awayDrives.sorted()
         // Fresh rows: the ones in `request` predate the folder prompt(s), during which the grid stayed interactive.
         let fresh = await catalog.freshPhotos(ids: request.photos.compactMap(\.id))
         let reachable = fresh.filter { scopes[Self.folderPath(of: $0)] != nil }
@@ -308,6 +316,7 @@ final class XMPModel: ObservableObject {
         if r.unreadable > 0 { parts.append("\(photos(r.unreadable)) have an .xmp that couldn't be read (left untouched)") }
         if r.failed > 0 { parts.append("\(photos(r.failed)) failed") }
         if r.noAccess > 0 { parts.append("\(photos(r.noAccess)) skipped (folder access not granted)") }
+        if !r.awayDrives.isEmpty { parts.append("drive not connected: " + r.awayDrives.joined(separator: ", ")) }
         return parts.joined(separator: "; ") + "."
     }
 }

@@ -207,4 +207,89 @@ final class AwayDriveEditingTests: XCTestCase {
         let kept = try await row(photo)
         XCTAssertNotNil(kept, "only rows queued by this session's away saves are superseded")
     }
+
+    // MARK: Rows this session did not queue, the background pass, closing the session
+
+    /// An original load never looks at the spool, so a row an earlier session left can be there. An away save must not replace it.
+    func testAnAwaySaveNeverReplacesARowAnotherSessionQueued() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        var theirs = EditState()
+        theirs.exposureEV = 3
+        try await env.spool.enqueue(
+            editKey: photo.editKey, photoId: photo.id, payload: try PendingEditStore.payload(state: theirs, historyObject: nil),
+            baseSidecarFingerprint: "their-base")
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        let kept = try await row(photo)
+        XCTAssertEqual(kept?.baseSidecarFingerprint, "their-base")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 3, "the earlier session's edits are untouched")
+        XCTAssertTrue(doc.awayQueuedEditKeys.isEmpty, "this session claimed nothing")
+        guard case .writeFailed = doc.sidecarSaveStatus else { return XCTFail("the chip says the new edits are not kept") }
+        XCTAssertNotNil(doc.sidecarSaveErrorMessage)
+    }
+
+    func testASecondAwaySaveReplacesTheRowThisSessionQueued() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        await editAndSave(0.9)
+        let queued = try await row(photo)
+        XCTAssertEqual(queued?.baseSidecarFingerprint, PendingEditFingerprint.of(original), "the base stays the file the session loaded")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 0.9)
+        XCTAssertNil(doc.sidecarSaveErrorMessage)
+    }
+
+    /// The catalog's background pass must leave the open session's queued rows alone: the session saves them itself (and a flush of
+    /// "no edit file at load" would make the Editor's next save look like it meets a foreign file).
+    func testTheBackgroundPassSkipsTheOpenSessionsQueuedRows() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        access.away = false
+        let keys = doc.awayQueuedEditKeys
+        let outcomes = await env.flusher.reconcileAll(skippingProvider: { keys })
+        XCTAssertNil(outcomes[photo.editKey], "skipped")
+        let still = try await row(photo)
+        XCTAssertNotNil(still)
+        XCTAssertEqual(try Data(contentsOf: sidecarURL(photo)), original, "the file was not written behind the Editor's back")
+    }
+
+    func testRetryingWhenTheVolumeMountsSavesDirectlyAndSupersedes() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        access.away = false
+        await doc.retryAwayEditsIfReachable()
+        await doc.waitForOfflineSavesForTesting()
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.8)
+        let after = try await row(photo)
+        XCTAssertNil(after)
+        XCTAssertTrue(doc.awayQueuedEditKeys.isEmpty)
+    }
+
+    func testClosingTheSessionWithQueuedEditsAsksForAPass() async throws {
+        var requests = 0
+        env.requestFlushPass = { requests += 1 }
+        doc.smartPreviews = env
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        await doc.load(photo: photo)
+        await doc.load(photo: other) // nothing queued: no request
+        XCTAssertEqual(requests, 0)
+        access.away = true
+        await editAndSave(0.8)
+        await doc.load(photo: photo) // leaving `other` with edits queued
+        XCTAssertEqual(requests, 1)
+    }
 }

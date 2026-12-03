@@ -133,7 +133,22 @@ struct PendingEditStore: Sendable {
     func enqueue(
         editKey: String, photoId: Int64?, payload: Data, baseSidecarFingerprint: String?, now: Date = Date()
     ) async throws -> PendingEdit {
+        guard let row = try await enqueue(
+            editKey: editKey, photoId: photoId, payload: payload, baseSidecarFingerprint: baseSidecarFingerprint, now: now, accept: { _ in true }
+        ) else { throw CocoaError(.fileWriteUnknown) } // unreachable: `accept` always says yes
+        return row
+    }
+
+    /// `enqueue`, but only when `accept(existing row)` says so, decided INSIDE the store's lock before anything is written. nil = refused:
+    /// nothing was written, the existing row (and its payload) is exactly as it was. The Editor uses this when an open ORIGINAL's drive went
+    /// away: it may replace a row it queued itself, never a row some other session left (a conflict, a queued preview session's edits).
+    func enqueue(
+        editKey: String, photoId: Int64?, payload: Data, baseSidecarFingerprint: String?, now: Date = Date(),
+        accept: @Sendable (PendingEdit?) -> Bool
+    ) async throws -> PendingEdit? {
         try await mutex.withLock {
+            let current = try await database.pendingEdit(forKey: editKey)
+            guard accept(current) else { return nil }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let fileName = Self.payloadFileName(forEditKey: editKey, payload: payload)
             try payload.write(to: directory.appendingPathComponent(fileName), options: .atomic)

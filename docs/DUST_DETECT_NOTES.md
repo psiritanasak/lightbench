@@ -44,3 +44,19 @@ Every number is a convention picked on drawn synthetic fixtures (smooth gradient
 9. Auto Straighten / Upright / Auto Crop buttons stay disabled while dust is detecting (and the reverse).
 10. VoiceOver reads the button, the count line, Accept All Detected Dust, Clear Detected Dust.
 11. Large (24 MP+) photo: time from press to rings.
+
+
+## On-screen check, 2026-12-03 (throwaway Release build, SYNTHETIC images only: smooth sky gradient + noise + planted dark discs; no real photo)
+- 1 PASS at the default panel width (about 300 pt; 380 pt NOT tried): button, Sensitivity row, count line, Accept All / Clear Detected pair and caption fit, no shift.
+- 2 PASS for the rings (6 of 6 and 12 of 12 planted marks found, amber rings on the right places); the "Detecting..." state was NOT observed (detection finished before the first capture, under about 0.35 s even at 24 MP).
+- 3 PASS: rings appear live and as a superset (faint-spot image: 2 at 40%, 3 at 69%, 6 at 96%; the first 2 stayed), reset icon shows off-default, a REAL double-click on the label resets to 40% (two quick synthetic clicks did not; the icon works too). Rings disappearing when the slider goes back down was not re-tested.
+- 4 PARTIAL: at 332% zoom the ring follows the picture and clips at the pane edge. Pan NOT tested. Whether rings let a Place Spots click through is NOT confirmed (one click on a ring did not add a spot, a click on empty sky did; the ring click may have been mis-aimed).
+- 5 PASS (export NOT checked): Accept All made "Spot 1-6 - Heal", the marks were healed in the picture, ONE undo removed all six, and after Redo the saved history is ['Opened', 'Detect Dust'] with 6 retouchSpots in the sidecar.
+- 6 PARTIAL: adding a spot clears the rings and the Sensitivity row; a photo switch clears the detection (checked on the Retouch tab afterwards). Undo/redo and Straighten/Crop changes NOT tested.
+- 7 PARTIAL: Detect Dust, Place Spots and Add Spot are disabled after Rotate Left with the amber hint "Reset crop, straighten, perspective, scale and flip to add or move spots. Existing spots still apply." (the hint does not mention ROTATION, a small wording gap); disabled at 50 spots (greyed behind the alert). No-photo case and the refusal alerts NOT seen.
+- 8 PASS: a photo with 46 existing spots shows "6 candidates (4 will fit)"; Accept All adds 4 and shows an alert "Spot Removal: Added 4 spots. 2 detected marks were skipped (no usable source, or the spot limit)." (an alert, not a toast, because something asked for was not done).
+- 9 NOT TESTED (detection is too quick to catch the disabled state).
+- 10 NOT TESTED (VoiceOver needs a person).
+- 11 PASS on a synthetic 6048x4032 (24.4 MP) JPEG (already decoded, no real RAW): rings and the full 12-candidate count were on screen in the first capture, 0.34 s after the press (this includes the automation's own click latency); Accept All of 12 spots also showed in the first capture, 0.33 s. NOT a real-photo or RAW timing.
+- Observation (existing behaviour, not Detect Dust): View > Next Photo then Previous Photo returned the panel to the Edit tab. The first spot placed in a new folder raised the folder-access panel, as for any first edit.
+- Still owed by hand: real sky photos with real dust (the thresholds were never tuned on photographs), items 4 (pan, click-through), 6 (undo/redo, straighten), 7 (no photo), 9, 10, a 380 pt panel.

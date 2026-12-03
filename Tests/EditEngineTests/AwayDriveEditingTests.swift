@@ -608,12 +608,17 @@ final class AwayDriveEditingTests: XCTestCase {
 
     func testTheConflictSheetWarnsAfterUndoThenADifferentEditEvenAtTheSameHistoryIndex() async throws {
         let photo = try await makePhoto()
-        try await openBlockedByConflict(photo)
-        doc.editState.exposureEV = 2.5
-        doc.flushPendingSidecarSave() // ends the burst: a history step (the save itself is refused)
+        await doc.load(photo: photo)
+        await editAndSave(0.3)
+        await editAndSave(0.6) // a persisted history of three entries
+        try await queueRow(photo, exposure: 0.9, base: "an-older-file")
+        await doc.load(photo: photo) // reopened over the waiting row: the persisted history is restored
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.conflict))
+        XCTAssertEqual(doc.currentHistoryIndex, 2, "the restored history cursor")
         doc.undo()
-        doc.editState.exposureEV = 3.5
-        await doc.resolveQueuedEdits() // finalizes: the history cursor is back where it was at opening
+        doc.editState.exposureEV = 3.5 // a different edit: the cursor is back at 2 although the state is not the opened one
+        await doc.resolveQueuedEdits() // finalizes the burst
+        XCTAssertEqual(doc.currentHistoryIndex, 2)
         XCTAssertEqual(doc.offlineConflict?.discardsOpenEdits, true)
     }
 

@@ -269,6 +269,9 @@ final class ImageDocumentModel: ObservableObject {
     /// folder that needs reconnecting, ...). The session shows the edit file on disk, but its own saves are refused: writing the file
     /// would fight the waiting row, and queuing would replace edits this session never saw. Reload (after the row is resolved) clears it.
     private var queuedRowBlock: QueuedRowBlock?
+    /// The edit state this blocked session opened with (what a reload would bring back): whether the user changed anything since is a
+    /// question about STATE, not about the history cursor (undo-then-edit returns to the same index; a capped history never moves it).
+    private var queuedRowOpenState: EditState?
     /// Why the open original is read-only because of waiting offline edits (nil = not blocked).
     var queuedRowKind: QueuedRowKind? { queuedRowBlock?.kind }
 
@@ -729,6 +732,7 @@ final class ImageDocumentModel: ObservableObject {
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
         queuedRowBlock = previewRecord == nil ? pendingRowBlock : nil
+        queuedRowOpenState = queuedRowBlock == nil ? nil : restoredState
         sidecarSaveStatus = queuedRowBlock.map { .refusedQueuedEdits($0.kind) } ?? (previewRecord == nil ? baselineSaveStatus() : .ok)
         // Commit point: the displayed photo changes here, so the EXIF strip must change with it (never B's pixels with A's EXIF).
         cameraInfo = nil
@@ -3193,7 +3197,10 @@ final class ImageDocumentModel: ObservableObject {
         case .failed(let detail):
             // Only a payload that is really missing or undecodable is "damaged" (and may be discarded); any other failure (a full disk,
             // a write that did not read back) leaves intact edits that must only be retried.
-            let intact = env.spool.payloadData(for: remaining).map { (try? JSONDecoder().decode(EditState.self, from: $0)) != nil } ?? false
+            let spool = env.spool
+            let intact = await Task.detached(priority: .userInitiated) {
+                spool.payloadData(for: remaining).map { (try? JSONDecoder().decode(EditState.self, from: $0)) != nil } ?? false
+            }.value
             block.kind = intact ? .failedToWrite(detail) : .unusable
         default: break
         }
@@ -3217,7 +3224,7 @@ final class ImageDocumentModel: ObservableObject {
         case .conflict:
             guard let reason = block.reason else { return }
             finalizePendingCommit()
-            let editedSinceOpening = history.currentIndex != historyIndexAtOpen
+            let editedSinceOpening = editState != queuedRowOpenState
             offlineConflict = OfflineEditConflict(
                 editKey: block.editKey, photo: block.photo, reasonCase: reason, payloadFile: block.payloadFile,
                 discardsOpenEdits: editedSinceOpening)

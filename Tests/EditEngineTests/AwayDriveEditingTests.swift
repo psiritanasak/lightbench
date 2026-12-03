@@ -606,6 +606,27 @@ final class AwayDriveEditingTests: XCTestCase {
         XCTAssertEqual(doc.queuedRowKind, .conflict)
     }
 
+    func testTheConflictSheetWarnsAfterUndoThenADifferentEditEvenAtTheSameHistoryIndex() async throws {
+        let photo = try await makePhoto()
+        try await openBlockedByConflict(photo)
+        doc.editState.exposureEV = 2.5
+        doc.flushPendingSidecarSave() // ends the burst: a history step (the save itself is refused)
+        doc.undo()
+        doc.editState.exposureEV = 3.5
+        await doc.resolveQueuedEdits() // finalizes: the history cursor is back where it was at opening
+        XCTAssertEqual(doc.offlineConflict?.discardsOpenEdits, true)
+    }
+
+    func testTheConflictSheetDoesNotWarnWhenTheEditWasUndoneBackToTheOpenedState() async throws {
+        let photo = try await makePhoto()
+        try await openBlockedByConflict(photo)
+        doc.editState.exposureEV = 2.5
+        doc.flushPendingSidecarSave()
+        doc.undo()
+        await doc.resolveQueuedEdits()
+        XCTAssertEqual(doc.offlineConflict?.discardsOpenEdits, false, "nothing differs from what a reload brings back")
+    }
+
     func testTheConflictSheetDoesNotWarnWhenNothingWasEdited() async throws {
         let photo = try await makePhoto()
         try await openBlockedByConflict(photo)
@@ -714,7 +735,7 @@ final class AwayDriveEditingTests: XCTestCase {
         }
         await doc.load(photo: other)
         await doc.waitForOfflineSavesForTesting()
-        XCTAssertGreaterThanOrEqual(passes, 2, "the chain moved during the wait, so the loop looked again")
+        XCTAssertEqual(passes, 2, "the chain moved during the wait, so the loop looked again, once")
         let exposure = try await spooledExposure(photo)
         XCTAssertEqual(exposure, 0.9, "the late edit was queued, not dropped by the commit clearing the keys")
     }

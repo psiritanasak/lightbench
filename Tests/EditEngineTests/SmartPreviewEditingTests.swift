@@ -700,6 +700,23 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sidecar(of: photo)), saved, "the saved edits were not replaced")
     }
 
+    /// A preview session's last edit is still inside the debounce when the drive returns and the same photo is reopened: the early flush
+    /// queues it on the spool chain, and the original's settle must wait for that write, or it loads the old file and the edit lands later.
+    func testReopeningAPreviewPhotoWithTheDriveBackLoadsItsLastEditAndIsNotBlocked() async throws {
+        let photo = try await makePhoto()
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sourceKind, .smartPreview)
+        doc.editState.exposureEV = 1 // typed, still inside the debounce
+        try bringOriginalBack(photo)
+        probe.current = .reachable
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertEqual(doc.editState.exposureEV, 1, "the late edit reached the file before it was read")
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        let remaining = try await env.spool.pendingEdit(forEditKey: photo.editKey)
+        XCTAssertNil(remaining)
+    }
+
     /// Second route: the background pass flushes the row BEFORE the Editor reads the spool, which then finds nothing.
     func testAPassThatFlushedBeforeTheEditorOpenedStillLeavesAConflictForDefaultsEdits() async throws {
         let photo = try await makePhoto()

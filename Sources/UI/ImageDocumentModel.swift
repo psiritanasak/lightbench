@@ -265,6 +265,26 @@ final class ImageDocumentModel: ObservableObject {
     private var awaySpooledKeys: Set<String> = []
     /// The payload file of the row this session last queued for each key in `awaySpooledKeys`: an away save may only replace THAT row.
     private var awaySpoolFiles: [String: String] = [:]
+    /// Set when this ORIGINAL session was opened while the spool still held a row for the photo that could not be settled (a conflict, a
+    /// folder that needs reconnecting, ...). The session shows the edit file on disk, but its own saves are refused: writing the file
+    /// would fight the waiting row, and queuing would replace edits this session never saw. Reload (after the row is resolved) clears it.
+    private var queuedRowBlock: QueuedRowBlock?
+    /// The edit state this blocked session opened with (what a reload would bring back): whether the user changed anything since is a
+    /// question about STATE, not about the history cursor (undo-then-edit returns to the same index; a capped history never moves it).
+    private var queuedRowOpenState: EditState?
+    /// Why the open original is read-only because of waiting offline edits (nil = not blocked).
+    var queuedRowKind: QueuedRowKind? { queuedRowBlock?.kind }
+
+    private struct QueuedRowBlock {
+        var editKey: String
+        var kind: QueuedRowKind
+        var photo: Photo
+        /// The row the block was built from: a discard only applies to this very payload.
+        var payloadFile: String?
+        var reason: PendingEditReconcile.ConflictReason?
+    }
+    /// A blocked-original resolution is running: a second chip click must not reopen the sheet or start another one.
+    private var isResolvingQueuedEdits = false
     /// The edit keys this session has queued (the catalog's background pass leaves them alone while this session is open).
     /// Keys whose row is being removed (a direct save superseded it): still off limits to the background pass until the removal finished,
     /// so a pass can never see the soon-to-vanish row as a conflict.
@@ -501,6 +521,7 @@ final class ImageDocumentModel: ObservableObject {
         // the bottom of this function.
         var spooledFingerprint: String?
         var openedFromBaseline = false
+        var pendingRowBlock: QueuedRowBlock? // original sessions only: a spool row for this photo survived the settle attempt
         var loadedSidecarBase: String? // original sessions only: the fingerprint of the edit file read at load
         let existingSidecarState: EditState?
         let persistedHistory: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?
@@ -528,6 +549,16 @@ final class ImageDocumentModel: ObservableObject {
                 spooledFingerprint = nil
             }
         } else {
+            // Offline edits still waiting in the spool for this photo (a Smart Preview session, or an original session whose drive went
+            // away) must reach the edit file BEFORE it is read, or this session would own an older file the row later fights with.
+            // First let this session's own queued spool writes land (a flush above may have queued some without leaving a key in
+            // `awaySpooledKeys`, e.g. a direct save that superseded a row, or a preview session's last edit), or the settle would see a
+            // half-written row. Free when idle. Remaining small window: edits typed during the decode after a preview -> original
+            // reopen of the SAME photo are spooled after this settle (the Switch path adopts them via `adoptEditsSpooledDuringReload`).
+            await offlineSaveTail?.value
+            guard myGeneration == loadGeneration else { return }
+            pendingRowBlock = await settlePendingRow(editKey: Photo.editKey(path: url.path, versionKey: versionKey), photo: photo ?? Self.syntheticPhoto(url))
+            guard myGeneration == loadGeneration else { return }
             let loadedSidecar = loadSidecarForSession(for: url, versionKey: versionKey)
             existingSidecarState = loadedSidecar.state
             loadedSidecarBase = loadedSidecar.baseFingerprint
@@ -700,7 +731,9 @@ final class ImageDocumentModel: ObservableObject {
         if closedWithQueuedAwayEdits { smartPreviews?.requestFlushPass() }
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
-        sidecarSaveStatus = previewRecord == nil ? baselineSaveStatus() : .ok
+        queuedRowBlock = previewRecord == nil ? pendingRowBlock : nil
+        queuedRowOpenState = queuedRowBlock == nil ? nil : restoredState
+        sidecarSaveStatus = queuedRowBlock.map { .refusedQueuedEdits($0.kind) } ?? (previewRecord == nil ? baselineSaveStatus() : .ok)
         // Commit point: the displayed photo changes here, so the EXIF strip must change with it (never B's pixels with A's EXIF).
         cameraInfo = nil
         if previewRecord == nil {
@@ -1011,8 +1044,28 @@ final class ImageDocumentModel: ObservableObject {
 
     /// The user's answer in the conflict sheet.
     func resolveOfflineConflict(_ choice: OfflineConflictChoice) async {
-        guard let conflict = offlineConflict, let env = smartPreviews, !isLoadInFlight, isStillOpenPreview(conflict.editKey) else { return }
+        guard let conflict = offlineConflict, let env = smartPreviews, !isLoadInFlight else { return }
+        let blockedOriginal = isBlockedOriginal(conflict.editKey)
+        guard blockedOriginal || isStillOpenPreview(conflict.editKey) else { return }
         offlineConflict = nil
+        if blockedOriginal {
+            guard !isResolvingQueuedEdits else { return }
+            isResolvingQueuedEdits = true
+            defer { isResolvingQueuedEdits = false }
+            // An original opened over a waiting row: apply the answer, then reload from the edit file (the block clears when the row is gone).
+            let outcome = await env.flusher.resolve(editKey: conflict.editKey, choice.resolution, shownPayloadFile: conflict.payloadFile)
+            env.didChange()
+            guard isBlockedOriginal(conflict.editKey) else { return }
+            switch outcome {
+            case .flushed, .alreadyApplied, .noPending, .discarded:
+                await reloadBlockedOriginal(editKey: conflict.editKey)
+            default:
+                // Still blocked (the row changed, or the write failed): reload anyway so the chip reflects the row as it is now.
+                await reloadBlockedOriginal(editKey: conflict.editKey)
+                post(.error("Couldn't apply your choice", "The waiting edits changed or could not be written. The photo was reloaded from its saved file; use the chip above it to try again."))
+            }
+            return
+        }
         isSwitchingToOriginal = true
         defer { isSwitchingToOriginal = false; env.didChange() }
         let outcome = await env.flusher.resolve(editKey: conflict.editKey, choice.resolution, shownPayloadFile: conflict.payloadFile)
@@ -3115,6 +3168,111 @@ final class ImageDocumentModel: ObservableObject {
         SidecarStore.sidecarURL(for: url)
     }
 
+    /// Opening an ORIGINAL: settles the offline edits the spool holds for `editKey` through the flusher (the one writer: it never
+    /// overwrites an edit file that changed since the row's base, and never raises a panel), so the edit file read next already contains
+    /// them. Returns nil when no row remains, else why the row is still there: the caller opens the file on disk but refuses this
+    /// session's saves until the user resolves it (`resolveQueuedEdits`). A spool READ error is treated as "a row may exist" (`.retry`),
+    /// never as "no row". One cheap spool read when there is no row; nothing at all without the Smart Preview environment.
+    private func settlePendingRow(editKey: String, photo: Photo) async -> QueuedRowBlock? {
+        guard let env = smartPreviews else { return nil }
+        let first: PendingEdit?
+        do { first = try await env.spool.pendingEdit(forEditKey: editKey) } catch {
+            return QueuedRowBlock(editKey: editKey, kind: .retry, photo: photo)
+        }
+        guard first != nil else { return nil }
+        var outcome = await env.flusher.reconcile(editKey: editKey)
+        // The row changed while it was being written (newer payload queued) or was replaced: one more look settles the newer one.
+        if outcome == .flushedNewerEditQueued || outcome == .superseded { outcome = await env.flusher.reconcile(editKey: editKey) }
+        let remaining: PendingEdit?
+        do { remaining = try await env.spool.pendingEdit(forEditKey: editKey) } catch {
+            env.didChange()
+            return QueuedRowBlock(editKey: editKey, kind: .retry, photo: photo)
+        }
+        env.didChange()
+        guard let remaining else { return nil }
+        var block = QueuedRowBlock(editKey: editKey, kind: .retry, photo: photo, payloadFile: remaining.payloadFile)
+        switch outcome {
+        case .conflict(let reason): block.kind = .conflict; block.reason = reason
+        case .needsReconnect: block.kind = .needsReconnect
+        case .failed(let detail):
+            // Only a payload that is really missing or undecodable is "damaged" (and may be discarded); any other failure (a full disk,
+            // a write that did not read back) leaves intact edits that must only be retried.
+            let spool = env.spool
+            let intact = await Task.detached(priority: .userInitiated) {
+                spool.payloadData(for: remaining).map { (try? JSONDecoder().decode(EditState.self, from: $0)) != nil } ?? false
+            }.value
+            block.kind = intact ? .failedToWrite(detail) : .unusable
+        default: break
+        }
+        return block
+    }
+
+    private static func syntheticPhoto(_ url: URL) -> Photo { Photo(path: url.path, filename: url.lastPathComponent, importedAt: Date()) }
+
+    private func isBlockedOriginal(_ editKey: String) -> Bool {
+        sourceKind == .original && currentEditKey == editKey && queuedRowBlock?.editKey == editKey && !isLoadInFlight
+    }
+
+    /// The chip's way out for an original opened while offline edits wait in the spool. A conflict opens the keep-saved / keep-offline
+    /// sheet; the others re-run the settle through a reload (a needs-reconnect one first asks for the folder with the user's own panel).
+    /// Every path ends in a reload of the original, so the block clears exactly when the row is gone.
+    func resolveQueuedEdits() async {
+        guard !isResolvingQueuedEdits, let block = queuedRowBlock, isBlockedOriginal(block.editKey), let url = currentURL else { return }
+        isResolvingQueuedEdits = true
+        defer { isResolvingQueuedEdits = false }
+        switch block.kind {
+        case .conflict:
+            guard let reason = block.reason else { return }
+            finalizePendingCommit()
+            let editedSinceOpening = editState != queuedRowOpenState
+            offlineConflict = OfflineEditConflict(
+                editKey: block.editKey, photo: block.photo, reasonCase: reason, payloadFile: block.payloadFile,
+                discardsOpenEdits: editedSinceOpening)
+        case .needsReconnect:
+            switch folderAccess.resolveOrRequest(for: url.deletingLastPathComponent(), message: Self.sidecarFolderAccessMessage) {
+            case .granted:
+                await reloadBlockedOriginal(editKey: block.editKey)
+                if queuedRowKind == .needsReconnect {
+                    post(.error("Still can't save the waiting edits", "Access was granted, but not to this photo's folder (or a folder that contains it). Choose the photo's own folder, or a parent of it."))
+                }
+            case .declined:
+                post(.error("Access not granted", "The waiting edits stay saved and will be written once this app can save into the photo's folder."))
+            case .failed(let error):
+                post(.error("Couldn't get access to the folder", error.localizedDescription))
+            }
+        case .unusable, .retry, .failedToWrite:
+            await reloadBlockedOriginal(editKey: block.editKey)
+        }
+    }
+
+    /// Throws away the waiting offline edits of the blocked photo (the user confirmed) and reloads it from its edit file. Only for edits
+    /// that are really missing or damaged (`.unusable`), and only the very row the block was built from: a row that changed since is kept.
+    func discardQueuedEdits() async {
+        guard !isResolvingQueuedEdits, let block = queuedRowBlock, block.kind == .unusable, isBlockedOriginal(block.editKey),
+              let env = smartPreviews else { return }
+        isResolvingQueuedEdits = true
+        defer { isResolvingQueuedEdits = false }
+        do {
+            guard let row = try await env.spool.pendingEdit(forEditKey: block.editKey), row.payloadFile == block.payloadFile,
+                  try await env.spool.discard(row) == .removed else {
+                post(.error("The waiting edits changed", "They were not discarded. The photo was reloaded; use the chip above it to try again."))
+                env.didChange()
+                await reloadBlockedOriginal(editKey: block.editKey)
+                return
+            }
+        } catch {
+            post(.error("Couldn't discard the waiting edits", error.localizedDescription))
+            return
+        }
+        env.didChange()
+        await reloadBlockedOriginal(editKey: block.editKey)
+    }
+
+    private func reloadBlockedOriginal(editKey: String) async {
+        guard isBlockedOriginal(editKey), let url = currentURL else { return }
+        await load(from: url, versionKey: currentVersionKey, photo: currentPhotoRow)
+    }
+
     /// Loads a photo's sidecar, if one exists AND we can currently reach
     /// it. Deliberately does NOT prompt for folder access — load must stay
     /// silent; only a real save attempt (via `saveSidecarNow`) may prompt.
@@ -3232,6 +3390,16 @@ final class ImageDocumentModel: ObservableObject {
         if sourceKind == .smartPreview {
             let historyObject = historyBelongsHere ? historyEncoder.jsonObject(for: HistoryArchive(historySnapshot)) : nil
             enqueueOfflineEdit(url: url, versionKey: versionKey, snapshot: snapshot, historyObject: historyObject)
+            return
+        }
+        // Opened while unsettled offline edits wait in the spool: neither a direct write nor a new row may touch them.
+        if let block = queuedRowBlock, block.editKey == editKey {
+            publishSaveStatus(.refusedQueuedEdits(block.kind), forPhotoAt: url, versionKey: versionKey)
+            if !suppressErrorMessage, refusedEditKey != editKey {
+                refusedEditKey = editKey
+                sidecarSaveErrorMessage = "Couldn't save edits: edits made while this photo's original was offline are still waiting to be saved and "
+                    + "need attention first. Your new edits are kept only in memory; use the chip above the photo to resolve the waiting edits (that reloads the photo)."
+            }
             return
         }
         let folder = url.deletingLastPathComponent()

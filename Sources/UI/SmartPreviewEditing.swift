@@ -72,6 +72,9 @@ struct OfflineEditConflict: Identifiable, Equatable {
     let reasonCase: PendingEditReconcile.ConflictReason
     /// The spooled payload the user was shown: a newer edit makes the answer `.superseded` instead of applying it.
     let payloadFile: String?
+    /// True for a conflict raised by an ORIGINAL opened over a waiting row when the user has edited since opening: both answers reload
+    /// the photo from its edit file, which drops those edits (the sheet says so).
+    var discardsOpenEdits = false
 
     var photoName: String { photo.filename }
     var reason: String { reasonCase.message }
@@ -103,6 +106,10 @@ enum OfflineConflictText {
         case .baseUnknown, .diskChanged: return "Before replacing the saved edits, a copy is kept in \(backupLocation)."
         }
     }
+}
+
+extension OfflineConflictText {
+    static let discardsOpenEditsNote = "Edits you made since opening this photo are discarded when you apply either choice."
 }
 
 /// The two answers to an `OfflineEditConflict`.

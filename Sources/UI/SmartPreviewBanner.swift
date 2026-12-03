@@ -74,6 +74,11 @@ struct SmartPreviewConflictSheet: View {
                     Text(OfflineConflictText.backupNote(for: conflict.reasonCase))
                         .font(Theme.Font.caption()).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if conflict.discardsOpenEdits {
+                        Text(OfflineConflictText.discardsOpenEditsNote)
+                            .font(Theme.Font.caption()).foregroundStyle(Theme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         )

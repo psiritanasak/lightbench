@@ -9,6 +9,9 @@ enum SidecarSaveStatus: Equatable {
     case refusedNotLoaded
     /// D81: the photo's edit file exists but cannot be read, so it is never overwritten.
     case refusedUnreadable
+    /// The photo was opened while edits made offline were still waiting in the spool and could not be applied automatically (the edit file
+    /// changed meanwhile, or the folder needs reconnecting). New edits stay in memory so neither set is lost.
+    case refusedQueuedEdits(QueuedRowKind)
     /// The user cancelled the folder-access panel this session.
     case folderDeclined
     /// The write itself failed (the message is the system's reason).
@@ -18,10 +21,26 @@ enum SidecarSaveStatus: Equatable {
     case waitingForOriginal(edits: Int)
 }
 
+/// Why the offline edits waiting for a photo could not be applied when its original was opened.
+enum QueuedRowKind: Equatable {
+    /// The edit file on disk changed (or cannot be read) since the edits were queued: the user chooses which version to keep.
+    case conflict
+    /// The folder needs the user's permission before the waiting edits can be written.
+    case needsReconnect
+    /// The waiting edits themselves are missing or damaged (checked, not assumed): they can be retried or discarded.
+    case unusable
+    /// The waiting edits are fine but writing them failed (the flusher's own message): try again; never offered for discarding.
+    case failedToWrite(String)
+    /// Anything transient (the spool could not be read, the original looked unreachable): try again.
+    case retry
+}
+
 /// What the Editor bar shows for a `SidecarSaveStatus`: the chip's title, its tooltip and the one action it offers. Pure.
 struct SidecarSaveStatusPresentation: Equatable {
     enum Action: Equatable {
         case reload, showInFinder, grantAccess, tryAgain
+        /// Offline edits are waiting for this photo and could not be applied: the host runs the way out that fits the kind.
+        case settleQueued
         /// Smart Preview: ask again whether the original is back.
         case checkOriginal
 
@@ -53,6 +72,32 @@ struct SidecarSaveStatusPresentation: Equatable {
                 help: "\(sidecarFileName) changed on disk after this photo was opened, so it was left untouched. "
                     + "Reload to bring in the saved edits (edits made since opening are discarded).",
                 action: .reload, actionTitle: "Reload")
+        case .refusedQueuedEdits(let kind):
+            let lead = "Edits made while this photo's original was offline are still waiting to be saved, and could not be applied automatically. "
+                + "Your new edits are not being saved so that neither set is lost. "
+            let tail = " Resolving this reloads \(sidecarFileName), which discards the edits made since you opened the photo."
+            switch kind {
+            case .conflict:
+                return SidecarSaveStatusPresentation(
+                    title: title, help: lead + "\(sidecarFileName) changed meanwhile: choose which version to keep." + tail,
+                    action: .settleQueued, actionTitle: "Choose Version…")
+            case .needsReconnect:
+                return SidecarSaveStatusPresentation(
+                    title: title, help: lead + "This app needs permission to save into the photo's folder." + tail,
+                    action: .settleQueued, actionTitle: "Grant Access…")
+            case .unusable:
+                return SidecarSaveStatusPresentation(
+                    title: title, help: lead + "They could not be written (missing or damaged). Try again, or discard them." + tail,
+                    action: .settleQueued, actionTitle: "Resolve…")
+            case .failedToWrite(let detail):
+                return SidecarSaveStatusPresentation(
+                    title: title, help: lead + "Saving them failed (\(detail)). They are intact. Try again." + tail,
+                    action: .settleQueued, actionTitle: "Try Again")
+            case .retry:
+                return SidecarSaveStatusPresentation(
+                    title: title, help: lead + "Try again in a moment." + tail,
+                    action: .settleQueued, actionTitle: "Try Again")
+            }
         case .refusedUnreadable:
             return SidecarSaveStatusPresentation(
                 title: title,

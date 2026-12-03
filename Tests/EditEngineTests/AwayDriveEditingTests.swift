@@ -485,6 +485,7 @@ final class AwayDriveEditingTests: XCTestCase {
         await editAndSave(0.8) // a row queued
         access.away = false
         doc.editState.exposureEV = 1.0 // typed, still inside the debounce
+        doc.appendToOfflineSaveTailForTesting { try? await Task.sleep(nanoseconds: 300_000_000) } // the row's removal is queued behind a slow write
         await doc.load(photo: photo) // the flush saves it directly and supersedes the row; the settle must wait for that removal
         XCTAssertEqual(doc.sidecarSaveStatus, .ok, "not .refusedQueuedEdits / a conflict")
         XCTAssertEqual(doc.editState.exposureEV, 1.0)

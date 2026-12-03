@@ -254,6 +254,8 @@ final class ImageDocumentModel: ObservableObject {
     /// The edit key whose save was already refused this load: the alert is shown ONCE; later saves for that key stay
     /// silent and skip the write (and the disk re-read). Cleared on every successful `load`.
     private var refusedEditKey: String?
+    /// The original's drive was unplugged while it was open and the user was already alerted (once per episode; a successful save or a load clears it).
+    private var driveAwayAlerted = false
     /// Whether the open photo's edits are reaching disk — the persistent counterpart of the once-per-load alert. Set wherever a
     /// save fails to land (both D81 refusals, silent or not; a declined folder; a write error) and cleared by the next successful
     /// write for the open photo or a load, which recomputes it for the NEW photo (`declinedFolders` outlives photo switches).
@@ -646,6 +648,7 @@ final class ImageDocumentModel: ObservableObject {
         offlineSessionBase = spooledFingerprint
         previewOpenedFromBaseline = openedFromBaseline
         refusedEditKey = nil
+        driveAwayAlerted = false
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
         sidecarSaveStatus = previewRecord == nil ? baselineSaveStatus() : .ok
@@ -3106,6 +3109,16 @@ final class ImageDocumentModel: ObservableObject {
             publishSaveStatus(.folderDeclined, forPhotoAt: url, versionKey: versionKey)
             return
         case .failed(let error):
+            if error is SidecarFolderAccess.VolumeAwayError {
+                // The original's drive was unplugged while it is open: every save lands here. The chip says so each time; the alert only once
+                // per episode and never for an automatic save. Deliberately not `declinedFolders`: the folder works again after reconnecting.
+                publishSaveStatus(.writeFailed(error.localizedDescription), forPhotoAt: url, versionKey: versionKey)
+                if !suppressErrorMessage, !driveAwayAlerted {
+                    driveAwayAlerted = true
+                    sidecarSaveErrorMessage = "Couldn't save edits: \(error.localizedDescription)"
+                }
+                return
+            }
             // Matches the original `requestFolderAccess`'s own behavior:
             // this surfaces UNCONDITIONALLY, not gated by
             // `suppressErrorMessage` — a genuine bookmark-creation failure
@@ -3164,6 +3177,7 @@ final class ImageDocumentModel: ObservableObject {
             }
             onSidecarBytesWritten?(url, versionKey, currentPhotoRow?.editKey == editKey ? currentPhotoRow : nil, written)
             if currentURL == url, currentVersionKey == versionKey { sidecarOwnedEditKey = editKey }
+            driveAwayAlerted = false
             publishSaveStatus(.ok, forPhotoAt: url, versionKey: versionKey)
             if let versionKey { onVersionSidecarSaved?(url, versionKey) } else { onSidecarSaved?(url) }
         } catch {

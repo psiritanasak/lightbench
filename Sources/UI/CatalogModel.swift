@@ -2599,7 +2599,8 @@ final class CatalogModel: ObservableObject {
         // Resolving is blocking file-system work: off the main actor, like launch. A folder whose volume root is not there is skipped
         // (nothing to resolve yet); `.withoutMounting` makes any other failure quick.
         let resolved = await Task.detached(priority: .utility) { () -> [String: ResolvedBookmark] in
-            let present = inactive.filter { FileManager.default.fileExists(atPath: FileSystemOriginalAvailabilityProbe.volumeKey(forPath: $0.key)) }
+            let mounts = ProbeVolume.currentMounts()
+            let present = inactive.filter { SidecarFolderAccess.volumeIsMounted(forFolder: $0.key, mounts: mounts) }
             return CatalogModel.resolveAll(present)
         }.value
         for root in inactive.keys { silentRecoveryTried.remove(root) } // a try made while the drive was away must not block the next one

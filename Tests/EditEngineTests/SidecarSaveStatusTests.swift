@@ -10,6 +10,8 @@ final class SidecarSaveStatusTests: XCTestCase {
     private final class Access: SidecarFolderAccessing {
         let scoped: URL
         var declinedPaths: Set<String> = []
+        /// Folders whose drive is not connected (`resolveOrRequest` fails with `VolumeAwayError`, as the real one does).
+        var awayPaths: Set<String> = []
         var declineCount = 0
         var duringPanel: (() -> Void)?
         var requestCount = 0
@@ -18,6 +20,7 @@ final class SidecarSaveStatusTests: XCTestCase {
         func resolveOrRequest(for folder: URL, message: String) -> SidecarFolderAccess.Outcome {
             duringPanel?()
             requestCount += 1
+            if awayPaths.contains(folder.path) { return .failed(SidecarFolderAccess.VolumeAwayError(volumeName: "Card", folderName: folder.lastPathComponent)) }
             if declinedPaths.contains(folder.path) { declineCount += 1; return .declined }
             return .granted(scoped)
         }
@@ -144,6 +147,32 @@ final class SidecarSaveStatusTests: XCTestCase {
     }
 
     // MARK: Declined folder
+
+    /// The original's drive is unplugged while it is open: the amber chip on every save, ONE alert per episode, never a remembered decline
+    /// (the folder works again after reconnecting), and a successful save starts a new episode.
+    func testAnUnpluggedDriveShowsTheChipEveryTimeAndAlertsOncePerEpisode() async {
+        access.awayPaths = [dir.path]
+        let m = model()
+        await m.load(from: photoA)
+        m.editState.exposureEV = 1
+        m.flushPendingSidecarSave()
+        XCTAssertEqual(m.sidecarSaveStatus, .writeFailed("\u{201C}Card\u{201D} isn\u{2019}t connected, so \u{201C}\(dir.lastPathComponent)\u{201D} can\u{2019}t be reached right now. Reconnect the drive and try again."))
+        XCTAssertNotNil(m.sidecarSaveErrorMessage, "the first failure alerts")
+        m.sidecarSaveErrorMessage = nil // the user dismissed it
+        m.editState.exposureEV = 2
+        m.flushPendingSidecarSave()
+        XCTAssertNil(m.sidecarSaveErrorMessage, "no second alert for the same episode")
+        XCTAssertEqual(access.requestCount, 2, "each save asks again: nothing is remembered as declined")
+        guard case .writeFailed = m.sidecarSaveStatus else { return XCTFail("the chip stays") }
+        access.awayPaths = []
+        m.editState.exposureEV = 3
+        m.flushPendingSidecarSave()
+        XCTAssertEqual(m.sidecarSaveStatus, .ok, "the drive is back: the save works")
+        access.awayPaths = [dir.path]
+        m.editState.exposureEV = 4
+        m.flushPendingSidecarSave()
+        XCTAssertNotNil(m.sidecarSaveErrorMessage, "a new episode alerts again")
+    }
 
     func testADeclinedFolderIsPublishedAndPersistsAcrossSaves() async {
         access.declinedPaths = [dir.path]

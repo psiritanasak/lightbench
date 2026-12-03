@@ -345,8 +345,7 @@ final class SidecarSnapshotTests: XCTestCase {
 
     func testTheFlusherHookRecordsTheBytesItWrote() async throws {
         let photo = try await makePhoto()
-        let owner = try XCTUnwrap(SmartPreviewRecord.ownerID(of: photo))
-        _ = owner
+        _ = try XCTUnwrap(SmartPreviewRecord.ownerID(of: photo))
         let spool = PendingEditStore(directory: dir.appendingPathComponent("spool2"), database: db)
         let flusher = PendingEditFlusher(store: spool, probe: probe, access: access, didWrite: catalog.flushedSidecarRecorder(store: store))
         var state = EditState(); state.exposureEV = 0.42

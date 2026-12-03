@@ -591,4 +591,56 @@ final class AwayDriveEditingTests: XCTestCase {
         await editAndSave(0.4)
         XCTAssertEqual(try diskExposure(photo), 0.4)
     }
+
+    // MARK: Round 2: warnings and safe discard
+
+    func testTheConflictSheetWarnsWhenTheUserEditedSinceOpening() async throws {
+        let photo = try await makePhoto()
+        try await openBlockedByConflict(photo)
+        doc.editState.exposureEV = 2.5 // in memory only: saves are refused
+        await doc.resolveQueuedEdits()
+        XCTAssertEqual(doc.offlineConflict?.discardsOpenEdits, true)
+        doc.dismissOfflineConflict()
+        XCTAssertEqual(doc.queuedRowKind, .conflict)
+    }
+
+    func testTheConflictSheetDoesNotWarnWhenNothingWasEdited() async throws {
+        let photo = try await makePhoto()
+        try await openBlockedByConflict(photo)
+        await doc.resolveQueuedEdits()
+        XCTAssertEqual(doc.offlineConflict?.discardsOpenEdits, false)
+    }
+
+    func testAWriteFailureKeepsTheEditsAndOffersNoDiscard() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        try await queueRow(photo, exposure: 0.9, base: PendingEditFingerprint.of(original))
+        let before = try await row(photo)
+        // A read-only folder: the flusher's atomic write cannot create its temp file, a failure with a perfectly good payload.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        await doc.load(photo: photo)
+        guard case .refusedQueuedEdits(.failedToWrite) = doc.sidecarSaveStatus else {
+            return XCTFail("a write failure is not 'damaged': \(doc.sidecarSaveStatus)")
+        }
+        await doc.discardQueuedEdits()
+        let after = try await row(photo)
+        XCTAssertEqual(after?.payloadFile, before?.payloadFile, "intact edits are never discarded")
+    }
+
+    func testADiscardNeverRemovesARowThatChangedSinceTheBlock() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        try await queueRow(photo, exposure: 0.9, base: PendingEditFingerprint.of(original))
+        let queuedRow = try await row(photo)
+        let queued = try XCTUnwrap(queuedRow)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("spool").appendingPathComponent(queued.payloadFile))
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits(.unusable))
+        try await queueRow(photo, exposure: 1.3, base: "a-newer-base") // another session replaced the row after the block was built
+        await doc.discardQueuedEdits()
+        // The newer row was not discarded: the reload settled it (the new payload inherits the row's valid base) into the edit file.
+        XCTAssertEqual(try diskExposure(photo), 1.3, "the newer edits survive")
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+    }
 }

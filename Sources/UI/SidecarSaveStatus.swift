@@ -27,8 +27,10 @@ enum QueuedRowKind: Equatable {
     case conflict
     /// The folder needs the user's permission before the waiting edits can be written.
     case needsReconnect
-    /// The waiting edits are missing or damaged (or could not be written): they can be retried or discarded.
+    /// The waiting edits themselves are missing or damaged (checked, not assumed): they can be retried or discarded.
     case unusable
+    /// The waiting edits are fine but writing them failed (the flusher's own message): try again; never offered for discarding.
+    case failedToWrite(String)
     /// Anything transient (the spool could not be read, the original looked unreachable): try again.
     case retry
 }
@@ -43,7 +45,7 @@ struct SidecarSaveStatusPresentation: Equatable {
         case checkOriginal
 
         /// Reload throws away the edits made since the photo was opened, so it is confirmed first.
-        var discardsEdits: Bool { self == .reload || self == .settleQueued }
+        var discardsEdits: Bool { self == .reload }
     }
 
     let title: String
@@ -87,6 +89,10 @@ struct SidecarSaveStatusPresentation: Equatable {
                 return SidecarSaveStatusPresentation(
                     title: title, help: lead + "They could not be written (missing or damaged). Try again, or discard them." + tail,
                     action: .settleQueued, actionTitle: "Resolve…")
+            case .failedToWrite(let detail):
+                return SidecarSaveStatusPresentation(
+                    title: title, help: lead + "Saving them failed (\(detail)). They are intact. Try again." + tail,
+                    action: .settleQueued, actionTitle: "Try Again")
             case .retry:
                 return SidecarSaveStatusPresentation(
                     title: title, help: lead + "Try again in a moment." + tail,

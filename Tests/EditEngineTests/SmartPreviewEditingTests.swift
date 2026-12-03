@@ -32,9 +32,14 @@ private final class StubAccess: PendingEditFolderAccess, @unchecked Sendable {
 private final class RecordingFolderAccess: SidecarFolderAccessing {
     var requests = 0
     var resolves = 0
-    func resolvedURL(for folder: URL) -> URL? { resolves += 1; return nil }
+    /// True = report the drive as away (what the real access does for an unmounted volume).
+    var driveAway = false
+    /// Runs on every resolve (the load resolves just before it reads the saved history): lets a test change the file in between.
+    var onResolve: (() -> Void)?
+    func resolvedURL(for folder: URL) -> URL? { resolves += 1; onResolve?(); return nil }
     func resolveOrRequest(for folder: URL, message: String) -> SidecarFolderAccess.Outcome {
         requests += 1
+        if driveAway { return .failed(SidecarFolderAccess.VolumeAwayError(volumeName: "Card", folderName: folder.lastPathComponent)) }
         return .declined
     }
 }
@@ -320,6 +325,33 @@ final class SmartPreviewEditingTests: XCTestCase {
         XCTAssertNil(remaining, "the spool entry is gone after a flush")
         XCTAssertEqual(doc.sidecarSaveStatus, .ok)
         XCTAssertFalse(doc.originalAvailableToSwitch)
+    }
+
+    /// The chip counts edits made since the last save that reached the file: the history kept across the Switch was flushed by it.
+    func testTheWaitingChipAfterASwitchCountsOnlyEditsMadeAfterIt() async throws {
+        let photo = try await makePhoto()
+        try await editOffline(photo, exposure: 1)
+        doc.editState.contrast = 0.4
+        doc.saveSidecarNowForTesting()
+        await doc.waitForOfflineSavesForTesting()
+        // The edit file loses its history key just before the load reads it (as an older file has none), so the load starts a
+        // fresh history and the kept one is swapped back over it: the case where the load's own index is the wrong yardstick.
+        let editFile = sidecar(of: photo)
+        folderAccess.onResolve = {
+            guard let data = try? Data(contentsOf: editFile),
+                  var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], object["_history"] != nil else { return }
+            object["_history"] = nil
+            if let stripped = try? JSONSerialization.data(withJSONObject: object) { try? stripped.write(to: editFile) }
+        }
+        try bringOriginalBack(photo)
+        await doc.switchToOriginal()
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertEqual(doc.historyEntries.count, 3, "the kept history was put back")
+        folderAccess.driveAway = true
+        doc.editState.contrast = 0.7
+        doc.flushPendingSidecarSave()
+        await doc.waitForOfflineSavesForTesting()
+        XCTAssertEqual(doc.sidecarSaveStatus, .waitingForOriginal(edits: 1), "one new edit, not the whole kept history")
     }
 
     func testSwitchWithNothingSpooledJustLoadsTheOriginal() async throws {

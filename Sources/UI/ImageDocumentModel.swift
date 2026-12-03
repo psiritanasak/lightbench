@@ -1076,6 +1076,7 @@ final class ImageDocumentModel: ObservableObject {
         }
         historyEncoder = HistoryArchive.Encoder()
         historyEditKey = currentEditKey
+        historyIndexAtOpen = history.currentIndex // the kept steps were flushed by the Switch: not "waiting" if the drive goes away
         refreshHistoryState()
         // The load's pin-backfill save wrote a fresh one-entry history; write again now that the kept one is back.
         if backfilledPin != keptState.rawDecoderVersionPin { saveSidecarNow(suppressErrorMessage: true) }

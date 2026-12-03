@@ -116,4 +116,97 @@ final class SidecarFolderAccessTests: XCTestCase {
         let remaining = defaults.dictionary(forKey: "PhotoApp.sidecarFolderBookmarks") as? [String: Data] ?? [:]
         XCTAssertNil(remaining[requestedFolder.path], "the mismatched entry must be dropped, so the NEXT call re-prompts instead of repeating the same silent failure")
     }
+
+    // MARK: Resolving a bookmark never mounts anything
+
+    /// A bookmark that fails to resolve because its VOLUME is not mounted is "the drive is away": it is kept, never forgotten.
+    func testABookmarkOnAnUnmountedVolumeIsNotForgotten() {
+        XCTAssertFalse(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Gone/Photos", volumeExists: { _ in false }))
+    }
+
+    func testABookmarkOnAMountedVolumeMayStillBeForgotten() {
+        var asked: [String] = []
+        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Card/DCIM", volumeExists: { asked.append($0); return true }))
+        XCTAssertEqual(asked, ["/Volumes/Card"], "the volume root is what is checked, not the folder")
+        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Users/me/Pictures", volumeExists: { $0 == "/" }), "the startup volume always exists")
+    }
+
+    /// Every bookmark resolution in the app passes `.withoutMounting` (a disk image or a NAS must never be mounted just to resolve a
+    /// saved permission), except Export's, which resolves a bookmark made a moment earlier from the panel's own folder.
+    func testEveryBookmarkResolutionIsWithoutMounting() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var offenders: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" && url.lastPathComponent != "ExportModel.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            var from = text.startIndex
+            while let range = text.range(of: "resolvingBookmarkData", range: from..<text.endIndex) {
+                let window = text[range.lowerBound..<(text.index(range.lowerBound, offsetBy: 260, limitedBy: text.endIndex) ?? text.endIndex)]
+                if !window.contains("withoutMounting") { offenders.append(url.lastPathComponent) }
+                from = range.upperBound
+            }
+        }
+        XCTAssertEqual(offenders, [], "a bookmark resolution without .withoutMounting can mount a disk image or reconnect a share")
+    }
+
+    /// A volume mounted later: an unresolvable bookmark (here garbage data) is kept, nothing becomes active, no panel is shown; the call
+    /// also exists in the mount handler.
+    @MainActor
+    func testReactivationKeepsAnUnresolvableBookmarkAndActivatesNothing() async throws {
+        let suite = "reactivate-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = CatalogModel(database: try CatalogDatabase(inMemory: true), defaults: defaults)
+        let root = "/Volumes/GoneForReactivationTest/Photos"
+        catalog.folderBookmarks = [root: Data([1, 2, 3])]
+        await catalog.reactivateInactiveFolders()
+        XCTAssertNotNil(catalog.folderBookmarks[root], "never deleted because a drive is away")
+        XCTAssertFalse(catalog.activeFolders.contains(root))
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/UI/CatalogModel+SmartPreviews.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("await self.reactivateInactiveFolders()"), "the mount handler re-activates folders first")
+    }
+
+    /// A bookmark of ANOTHER folder stored under a path (what a moved or renamed folder leaves behind) must never be activated by the
+    /// mount handler, and must stay stored.
+    @MainActor
+    func testReactivationNeverActivatesABookmarkThatDoesNotCoverItsFolder() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("reactivate-\(UUID().uuidString)")
+        let oldPlace = base.appendingPathComponent("Old"), newPlace = base.appendingPathComponent("New")
+        try FileManager.default.createDirectory(at: oldPlace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: newPlace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let bookmark = try newPlace.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let suite = "reactivate-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = CatalogModel(database: try CatalogDatabase(inMemory: true), defaults: defaults)
+        catalog.folderBookmarks = [oldPlace.path: bookmark]
+        await catalog.reactivateInactiveFolders()
+        XCTAssertFalse(catalog.activeFolders.contains(oldPlace.path), "the bookmark resolves to the other folder: it grants nothing here")
+        XCTAssertEqual(catalog.folderBookmarks[oldPlace.path], bookmark, "and it is not overwritten or deleted")
+    }
+
+    /// The on-demand recovery (`ensureAccessActive` -> silent/prompting reacquire) has the same rule: a bookmark that resolves to
+    /// another folder is never activated for this one nor stored over.
+    @MainActor
+    func testRecoveryNeverActivatesABookmarkThatDoesNotCoverItsFolder() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("recover-\(UUID().uuidString)")
+        let oldPlace = base.appendingPathComponent("Old"), newPlace = base.appendingPathComponent("New")
+        try FileManager.default.createDirectory(at: oldPlace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: newPlace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let bookmark = try newPlace.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let suite = "recover-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = CatalogModel(database: try CatalogDatabase(inMemory: true), defaults: defaults)
+        catalog.folderBookmarks = [oldPlace.path: bookmark]
+        catalog.readabilityProbe = { _ in .sandboxDenied }
+        catalog.folderReGrantPrompt = { _ in nil } // the user declines: nothing else may grant access
+        await catalog.ensureAccessActive(forPhotoAt: oldPlace.appendingPathComponent("a.jpg").path)
+        XCTAssertFalse(catalog.activeFolders.contains(oldPlace.path))
+        XCTAssertEqual(catalog.folderBookmarks[oldPlace.path], bookmark)
+    }
 }

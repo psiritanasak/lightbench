@@ -2547,7 +2547,9 @@ final class CatalogModel: ObservableObject {
                 options: [.withSecurityScope, .withoutMounting],
                 relativeTo: nil,
                 bookmarkDataIsStale: &isStale
-            ), resolved.startAccessingSecurityScopedResource() {
+            ), resolved.coversAccess(to: URL(fileURLWithPath: root)), resolved.startAccessingSecurityScopedResource() {
+                // `coversAccess`: a bookmark of a moved or renamed folder resolves to the NEW location, which grants nothing at `root`
+                // (launch skips it for the same reason); it must never be marked active or overwrite the stored bookmark.
                 activeFolders.insert(root)
                 // Reviewer-caught (round 1): `isStale` being true but the
                 // resolve+start still succeeding is routine (e.g. after a
@@ -2586,6 +2588,25 @@ final class CatalogModel: ObservableObject {
         requestThumbnailsAgain(under: root)
         if grantedURL.path != root { requestThumbnailsAgain(under: grantedURL.path) } // a parent grant may cover other spinning roots too
         return true
+    }
+
+    /// A volume was mounted: folders whose saved permission exists but never became active (launch resolves bookmarks WITHOUT mounting
+    /// anything, so a drive that was away at launch left them inactive) are started now, silently, and their cells reload. Never shows a
+    /// panel and never deletes a bookmark; a folder whose volume is still away just stays as it was.
+    func reactivateInactiveFolders() async {
+        let inactive = folderBookmarks.filter { !activeFolders.contains($0.key) }
+        guard !inactive.isEmpty else { return }
+        // Resolving is blocking file-system work: off the main actor, like launch. A folder whose volume root is not there is skipped
+        // (nothing to resolve yet); `.withoutMounting` makes any other failure quick.
+        let resolved = await Task.detached(priority: .utility) { () -> [String: ResolvedBookmark] in
+            let present = inactive.filter { FileManager.default.fileExists(atPath: FileSystemOriginalAvailabilityProbe.volumeKey(forPath: $0.key)) }
+            return CatalogModel.resolveAll(present)
+        }.value
+        for root in inactive.keys { silentRecoveryTried.remove(root) } // a try made while the drive was away must not block the next one
+        let before = activeFolders
+        // The same rules as launch: a bookmark that no longer covers its folder, or will not start, is left alone (and kept).
+        activateKnownFolders(resolved: resolved.filter { !activeFolders.contains($0.key) })
+        for root in activeFolders.subtracting(before) { requestThumbnailsAgain(under: root) }
     }
 
     /// Access to `root` was just restored: the grid and filmstrip cells under it that already failed a decode (and are showing a spinner) are
@@ -2676,7 +2697,9 @@ final class CatalogModel: ObservableObject {
 
     nonisolated static func resolveBookmark(_ data: Data) -> ResolvedBookmark? {
         var isStale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+        // `.withoutMounting`: launch must never mount a disk image or reconnect a network share (the folder's bookmark is KEPT and
+        // retried when a photo from it is opened, see `activateKnownFolders`).
+        guard let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
             return nil
         }
         return ResolvedBookmark(url: url, isStale: isStale)

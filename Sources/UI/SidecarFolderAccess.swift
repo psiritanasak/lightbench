@@ -89,13 +89,31 @@ final class SidecarFolderAccess: SidecarFolderAccessing {
     func resolvedURL(for folder: URL, forgetOnFailure: Bool) -> URL? {
         guard let data = folderBookmarks[folder.path] else { return nil }
         var isStale = false
-        guard let resolved = try? URL(
-            resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale
-        ), !isStale, resolved.coversAccess(to: folder) else {
+        // `.withoutMounting`: resolving a bookmark must never mount a disk image or reconnect a network share (a NAS that is off
+        // would otherwise be dialled at every launch, with a sign-in prompt). An unmounted volume simply fails to resolve.
+        let resolved: URL
+        do {
+            resolved = try URL(
+                resolvingBookmarkData: data, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &isStale)
+        } catch {
+            if forgetOnFailure, Self.forgetsBookmark(whenResolveFails: folder.path) { folderBookmarks.removeValue(forKey: folder.path) }
+            return nil
+        }
+        guard !isStale, resolved.coversAccess(to: folder) else {
             if forgetOnFailure { folderBookmarks.removeValue(forKey: folder.path) }
             return nil
         }
         return resolved
+    }
+
+    /// Whether a bookmark that FAILED to resolve may be forgotten (self-healing for a bad bookmark): not when the folder lives on a
+    /// volume that is not mounted right now, because that is "the drive is away", not "the permission is gone". `volumeExists` is
+    /// injectable for tests; the startup volume ("/") always exists.
+    nonisolated static func forgetsBookmark(
+        whenResolveFails folderPath: String,
+        volumeExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> Bool {
+        volumeExists(FileSystemOriginalAvailabilityProbe.volumeKey(forPath: folderPath))
     }
 
     /// Resolves an existing bookmark for `folder`, or shows a directory-

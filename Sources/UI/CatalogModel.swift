@@ -2676,7 +2676,9 @@ final class CatalogModel: ObservableObject {
 
     nonisolated static func resolveBookmark(_ data: Data) -> ResolvedBookmark? {
         var isStale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+        // `.withoutMounting`: launch must never mount a disk image or reconnect a network share (the folder's bookmark is KEPT and
+        // retried when a photo from it is opened, see `activateKnownFolders`).
+        guard let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
             return nil
         }
         return ResolvedBookmark(url: url, isStale: isStale)

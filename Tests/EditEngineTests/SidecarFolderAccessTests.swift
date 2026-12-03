@@ -116,4 +116,37 @@ final class SidecarFolderAccessTests: XCTestCase {
         let remaining = defaults.dictionary(forKey: "PhotoApp.sidecarFolderBookmarks") as? [String: Data] ?? [:]
         XCTAssertNil(remaining[requestedFolder.path], "the mismatched entry must be dropped, so the NEXT call re-prompts instead of repeating the same silent failure")
     }
+
+    // MARK: Resolving a bookmark never mounts anything
+
+    /// A bookmark that fails to resolve because its VOLUME is not mounted is "the drive is away": it is kept, never forgotten.
+    func testABookmarkOnAnUnmountedVolumeIsNotForgotten() {
+        XCTAssertFalse(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Gone/Photos", volumeExists: { _ in false }))
+    }
+
+    func testABookmarkOnAMountedVolumeMayStillBeForgotten() {
+        var asked: [String] = []
+        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Card/DCIM", volumeExists: { asked.append($0); return true }))
+        XCTAssertEqual(asked, ["/Volumes/Card"], "the volume root is what is checked, not the folder")
+        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Users/me/Pictures", volumeExists: { $0 == "/" }), "the startup volume always exists")
+    }
+
+    /// Every bookmark resolution in the app passes `.withoutMounting` (a disk image or a NAS must never be mounted just to resolve a
+    /// saved permission), except Export's, which resolves a bookmark made a moment earlier from the panel's own folder.
+    func testEveryBookmarkResolutionIsWithoutMounting() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var offenders: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" && url.lastPathComponent != "ExportModel.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            var from = text.startIndex
+            while let range = text.range(of: "resolvingBookmarkData", range: from..<text.endIndex) {
+                let window = text[range.lowerBound..<(text.index(range.lowerBound, offsetBy: 260, limitedBy: text.endIndex) ?? text.endIndex)]
+                if !window.contains("withoutMounting") { offenders.append(url.lastPathComponent) }
+                from = range.upperBound
+            }
+        }
+        XCTAssertEqual(offenders, [], "a bookmark resolution without .withoutMounting can mount a disk image or reconnect a share")
+    }
 }

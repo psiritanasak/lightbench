@@ -633,7 +633,8 @@ final class SmartPreviewEditingTests: XCTestCase {
         await doc.switchToOriginal()
         let outcomes = await background
         // Counts real WRITES of the edit file, not completions: when the background pass flushes first, the Editor's own flush may queue the
-        // identical payload again and the Switch pass then completes it as `alreadyApplied` (no write). Measured: counting completions failed
+        // identical payload again and the Switch pass then completes it as `alreadyApplied` (no write). That re-queue comes from the test seam
+        // `saveSidecarNowForTesting`, which leaves the debounced save armed (in production the work item clears itself when it fires). Measured: counting completions failed
         // about 2 in 14 fresh-process runs with both completions carrying the same payload fingerprint.
         XCTAssertEqual(writes.count, 1, "one instance, one gate: the key was written exactly once")
         XCTAssertEqual(doc.sourceKind, .original)

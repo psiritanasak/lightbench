@@ -1,0 +1,210 @@
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+@testable import PhotoApp
+
+/// An ORIGINAL session (the file is open, not a Smart Preview) whose drive is unplugged: the edits go to the same durable spool a preview
+/// session uses, based on the edit file the session loaded, and a later successful direct save supersedes them.
+@MainActor
+final class AwayDriveEditingTests: XCTestCase {
+    private final class Probe: OriginalAvailabilityProbe, @unchecked Sendable {
+        func availability(ofFileAtPath path: String) async -> OriginalAvailability { .reachable }
+    }
+
+    private final class FlusherAccess: PendingEditFolderAccess, @unchecked Sendable {
+        func beginAccess(toFolder folder: URL) async -> PendingEditFolderGrant { PendingEditFolderGrant(isGranted: true, end: {}) }
+    }
+
+    /// Grants a scoped URL for the test folder, or reports the drive as away, like the real `SidecarFolderAccess` does.
+    private final class Access: SidecarFolderAccessing {
+        let scoped: URL
+        var away = false
+        init(_ scoped: URL) { self.scoped = scoped }
+        func resolvedURL(for folder: URL) -> URL? { away ? nil : scoped }
+        func resolveOrRequest(for folder: URL, message: String) -> SidecarFolderAccess.Outcome {
+            away ? .failed(SidecarFolderAccess.VolumeAwayError(volumeName: "Card", folderName: folder.lastPathComponent)) : .granted(scoped)
+        }
+    }
+
+    private var dir: URL!
+    private var db: CatalogDatabase!
+    private var env: SmartPreviewEnvironment!
+    private var access: Access!
+    private var doc: ImageDocumentModel!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("away-edit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let bookmark = try dir.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        var stale = false
+        let scoped = try URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
+        access = Access(scoped)
+        db = try CatalogDatabase(inMemory: true)
+        let spool = PendingEditStore(directory: dir.appendingPathComponent("spool"), database: db)
+        let probe = Probe()
+        env = SmartPreviewEnvironment(
+            database: db, store: SmartPreviewStore(directory: dir.appendingPathComponent("store")), spool: spool,
+            flusher: PendingEditFlusher(store: spool, probe: probe, access: FlusherAccess()), probe: probe,
+            retryTimeout: 0.01, pollInterval: .milliseconds(20))
+        doc = ImageDocumentModel(folderAccess: access)
+        doc.smartPreviews = env
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    // MARK: Fixtures
+
+    private func makePhoto(name: String = "IMG_1.jpg") async throws -> Photo {
+        let url = dir.appendingPathComponent(name)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 0.4, green: 0.5, blue: 0.6, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return try await db.dbQueue.write { database -> Photo in
+            var row = Photo(path: url.path, filename: name, importedAt: Date())
+            try row.insert(database)
+            return row
+        }
+    }
+
+    private func sidecarURL(_ photo: Photo) -> URL { SidecarStore.sidecarURL(for: URL(fileURLWithPath: photo.path)) }
+
+    /// Writes an edit file as a normal save would and returns its exact bytes.
+    @discardableResult
+    private func writeSidecar(_ photo: Photo, exposure: Double) throws -> Data {
+        var state = EditState()
+        state.exposureEV = exposure
+        return try SidecarStore.write(state, forPhotoAt: URL(fileURLWithPath: photo.path))
+    }
+
+    private func row(_ photo: Photo) async throws -> PendingEdit? { try await env.spool.pendingEdit(forEditKey: photo.editKey) }
+
+    private func spooledExposure(_ photo: Photo) async throws -> Double? {
+        guard let row = try await row(photo), let data = env.spool.payloadData(for: row) else { return nil }
+        return try JSONDecoder().decode(EditState.self, from: data).exposureEV
+    }
+
+    private func editAndSave(_ exposure: Double) async {
+        doc.editState.exposureEV = exposure
+        doc.flushPendingSidecarSave()
+        await doc.waitForOfflineSavesForTesting()
+    }
+
+    // MARK: Routing
+
+    func testAnAwaySaveQueuesTheEditsAgainstTheEditFileTheSessionLoaded() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sourceKind, .original)
+        access.away = true
+        await editAndSave(0.8)
+        let queued = try await row(photo)
+        XCTAssertEqual(queued?.baseSidecarFingerprint, PendingEditFingerprint.of(original), "the base is the file this session loaded")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 0.8)
+        XCTAssertEqual(doc.sidecarSaveStatus, .waitingForOriginal(edits: 1))
+        XCTAssertNil(doc.sidecarSaveErrorMessage, "the edits are safe: nothing to alert about")
+        XCTAssertEqual(try Data(contentsOf: sidecarURL(photo)), original, "the edit file on the unreachable drive is never touched")
+    }
+
+    func testAPhotoWithNoEditFileQueuesAgainstTheNoneBase() async throws {
+        let photo = try await makePhoto()
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.5)
+        let queued = try await row(photo)
+        XCTAssertEqual(queued?.baseSidecarFingerprint, PendingEditFingerprint.none)
+    }
+
+    func testAnUnreadableEditFileAtLoadIsNeverQueuedAgainst() async throws {
+        let photo = try await makePhoto()
+        try Data("{ not json".utf8).write(to: sidecarURL(photo))
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.5)
+        let queued = try await row(photo)
+        XCTAssertNil(queued, "no known base: nothing may be queued against that file")
+        guard case .writeFailed = doc.sidecarSaveStatus else { return XCTFail("the amber chip says the edits are not saved") }
+    }
+
+    // MARK: Reconnecting
+
+    func testTheFlusherWritesTheQueuedEditsWhenNothingChangedOnDisk() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        let outcome = await env.flusher.reconcile(editKey: photo.editKey)
+        XCTAssertEqual(outcome, .flushed)
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.8)
+    }
+
+    func testAFileChangedMeanwhileIsAConflictNeverOverwritten() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        let theirs = try writeSidecar(photo, exposure: 1.7) // changed on another machine
+        let outcome = await env.flusher.reconcile(editKey: photo.editKey)
+        guard case .conflict = outcome else { return XCTFail("expected a conflict, got \(outcome)") }
+        XCTAssertEqual(try Data(contentsOf: sidecarURL(photo)), theirs)
+    }
+
+    func testALaterDirectSaveSupersedesTheQueuedRow() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        let queued = try await row(photo)
+        XCTAssertNotNil(queued)
+        access.away = false // the drive is back; the next save writes directly
+        await editAndSave(0.9)
+        let after = try await row(photo)
+        XCTAssertNil(after, "the file now holds the latest state: the older queued payload must never be replayed over it")
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.9)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+    }
+
+    func testCheckAgainSavesDirectlyOnceTheDriveIsBack() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        access.away = false
+        await doc.checkForOriginalNow()
+        await doc.waitForOfflineSavesForTesting()
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.8)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        let after = try await row(photo)
+        XCTAssertNil(after)
+    }
+
+    func testARowThisSessionDidNotQueueIsKept() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        var other = EditState()
+        other.exposureEV = 3
+        try await env.spool.enqueue(
+            editKey: photo.editKey, photoId: photo.id, payload: try PendingEditStore.payload(state: other, historyObject: nil),
+            baseSidecarFingerprint: "someone-else")
+        await editAndSave(0.4) // a normal direct save: the drive is fine
+        let kept = try await row(photo)
+        XCTAssertNotNil(kept, "only rows queued by this session's away saves are superseded")
+    }
+}

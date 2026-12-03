@@ -622,8 +622,8 @@ final class SmartPreviewEditingTests: XCTestCase {
 
     func testTheEditorSwitchAndABackgroundPassNeverFlushTheSameKeyTwice() async throws {
         let spool = env.spool
-        let counter = FlushCounter()
-        env.flusher = PendingEditFlusher(store: spool, probe: probe, access: access, beforeCompletion: { counter.bump() })
+        let writes = FlushCounter()
+        env.flusher = PendingEditFlusher(store: spool, probe: probe, access: access, afterSidecarWrite: { writes.bump() })
         doc.smartPreviews = env
         let photo = try await makePhoto()
         try await editOffline(photo, exposure: 1)
@@ -632,7 +632,10 @@ final class SmartPreviewEditingTests: XCTestCase {
         async let background = flusher.reconcileAll()
         await doc.switchToOriginal()
         let outcomes = await background
-        XCTAssertEqual(counter.count, 1, "one instance, one gate: the key was written exactly once")
+        // Counts real WRITES of the edit file, not completions: when the background pass flushes first, the Editor's own flush may queue the
+        // identical payload again and the Switch pass then completes it as `alreadyApplied` (no write). Measured: counting completions failed
+        // about 2 in 14 fresh-process runs with both completions carrying the same payload fingerprint.
+        XCTAssertEqual(writes.count, 1, "one instance, one gate: the key was written exactly once")
         XCTAssertEqual(doc.sourceKind, .original)
         XCTAssertTrue(doc.postedFeedback.isEmpty)
         XCTAssertFalse(outcomes.values.contains { if case .conflict = $0 { return true } else { return false } })

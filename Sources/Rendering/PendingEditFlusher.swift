@@ -54,15 +54,19 @@ actor PendingEditFlusher {
     /// Called (synchronously, from the flusher's own context) with the edit key and the EXACT bytes the sidecar now holds, after a
     /// verified write or an already-applied check, before the spool entry is completed. The Smart Preview baseline follows these.
     private let didWrite: (@Sendable (String, Data) -> Void)?
+    /// Test hook: runs after the sidecar file was actually written and read back (not for an already-applied check).
+    private let afterSidecarWrite: (@Sendable () -> Void)?
 
     init(
         store: PendingEditStore, probe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe(),
         access: any PendingEditFolderAccess,
         diskReader: @escaping @Sendable (URL) -> PendingEditFingerprint.Disk = { PendingEditFlusher.readDisk($0) },
         beforeCompletion: (@Sendable () async -> Void)? = nil,
-        didWrite: (@Sendable (String, Data) -> Void)? = nil
+        didWrite: (@Sendable (String, Data) -> Void)? = nil,
+        afterSidecarWrite: (@Sendable () -> Void)? = nil
     ) {
         self.didWrite = didWrite
+        self.afterSidecarWrite = afterSidecarWrite
         self.store = store
         self.probe = probe
         self.access = access
@@ -212,6 +216,7 @@ actor PendingEditFlusher {
         } catch {
             return await fail(row, "Couldn't write the edit file: \(error.localizedDescription)")
         }
+        afterSidecarWrite?()
         return await complete(row, bytes: payload, whenDone: .flushed)
     }
 

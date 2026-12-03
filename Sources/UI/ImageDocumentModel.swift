@@ -662,16 +662,23 @@ final class ImageDocumentModel: ObservableObject {
         // The away-drive case needs more than a flush: an original session's away save is only QUEUED on `offlineSaveTail`, and the
         // commit below clears `awaySpooledKeys`, which makes a queued save that has not had its turn drop itself (its stale-enqueue
         // guard). So wait for the chain here, and look again afterwards: the wait is a suspension point where the user can edit once
-        // more. The loop ends only on a pass that leaves nothing pending, and the commit follows with no suspension in between.
-        // (Condition on `sidecarSaveWorkItem` alone: it is set by every edit, and `flushPendingSidecarSave` clears it.)
+        // more, and a save can start BY ITSELF during it (the debounced work item clears `sidecarSaveWorkItem` before it saves, and
+        // `retryAwayEditsIfReachable` saves directly), appending a new link past the task being awaited. So the loop repeats while
+        // work is pending OR the chain moved during the wait. The commit follows the last pass with no suspension in between.
+        // With a steady stream of edits the switch waits until the user stops (or a newer load wins the generation check); with no
+        // away keys the loop never waits, so it cannot spin.
+        var chainSettled: Bool
         repeat {
             loadCommitProbeForTesting?()
             flushPendingSidecarSave()
+            chainSettled = true
             if !awaySpooledKeys.isEmpty {
-                await offlineSaveTail?.value
+                let awaited = offlineSaveTail
+                await awaited?.value
                 guard myGeneration == loadGeneration else { return }
+                chainSettled = offlineSaveTail == awaited
             }
-        } while sidecarSaveWorkItem != nil
+        } while sidecarSaveWorkItem != nil || !chainSettled
         currentImage = resolvedImage
         currentFileName = url.lastPathComponent
         currentURL = url

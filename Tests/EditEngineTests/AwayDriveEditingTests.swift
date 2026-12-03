@@ -8,6 +8,8 @@ import XCTest
 /// session uses, based on the edit file the session loaded, and a later successful direct save supersedes them.
 @MainActor
 final class AwayDriveEditingTests: XCTestCase {
+    private final class GateFlag: @unchecked Sendable { var isOpen = false }
+
     private final class Probe: OriginalAvailabilityProbe, @unchecked Sendable {
         func availability(ofFileAtPath path: String) async -> OriginalAvailability { .reachable }
     }
@@ -434,6 +436,41 @@ final class AwayDriveEditingTests: XCTestCase {
         await doc.load(photo: other)
         await doc.waitForOfflineSavesForTesting()
         XCTAssertEqual(passes, 2, "the edit during the wait forced a second pass; a pass that left nothing pending ended the loop")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 0.9)
+    }
+
+    /// A save that starts BY ITSELF during the wait (the debounced work item fires after it cleared `sidecarSaveWorkItem`) appends a
+    /// new link past the task being awaited: the load must notice the chain moved and wait for that link too.
+    func testADebouncedSaveFiringInsideTheWaitIsQueuedToo() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        nonisolated(unsafe) let model = doc!
+        // The predecessor only starts once the load reached its final loop (the probe opens the gate), so the debounce cannot fire early.
+        let gate = GateFlag()
+        doc.appendToOfflineSaveTailForTesting {
+            while !gate.isOpen { try? await Task.sleep(nanoseconds: 5_000_000) }
+            await MainActor.run {
+                model.editState.exposureEV = 0.9 // schedules the debounced save
+                // A slow link behind the awaited task: the debounced save lands AFTER it, so it is certainly still waiting for its
+                // turn when the awaited task finishes and the load resumes.
+                model.appendToOfflineSaveTailForTesting { try? await Task.sleep(nanoseconds: 600_000_000) }
+            }
+            try? await Task.sleep(nanoseconds: 1_300_000_000) // longer than the debounce: it fires inside the wait
+        }
+        var passes = 0
+        doc.loadCommitProbeForTesting = { [doc] in
+            passes += 1
+            if passes == 1 {
+                doc?.editState.exposureEV = 0.8
+                gate.isOpen = true
+            }
+        }
+        await doc.load(photo: other)
+        await doc.waitForOfflineSavesForTesting()
         let exposure = try await spooledExposure(photo)
         XCTAssertEqual(exposure, 0.9)
     }

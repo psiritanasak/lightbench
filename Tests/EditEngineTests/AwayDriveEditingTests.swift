@@ -369,4 +369,72 @@ final class AwayDriveEditingTests: XCTestCase {
         let exposure = try await spooledExposure(photo)
         XCTAssertEqual(exposure, 0.8)
     }
+    // MARK: Edits made to the outgoing photo while a switch is loading
+
+    /// The UI does not stop edits during a load (the Adjust sidebar stays live until `currentImage == nil`; `isLoadInFlight` only gates
+    /// menu items), so an edit between the load's first flush and its commit must still reach the OUTGOING photo's own edit file.
+    func testAnEditDuringTheSwitchIsSavedToTheOutgoingPhotoNotTheIncomingOne() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        var fired = false
+        doc.loadCommitProbeForTesting = { [doc] in
+            guard !fired else { return }
+            fired = true
+            doc?.editState.exposureEV = 0.7
+        }
+        await doc.load(photo: other)
+        XCTAssertTrue(fired)
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.7, "the late edit reached the outgoing photo's file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecarURL(other).path), "never written to the incoming photo")
+        XCTAssertEqual(doc.editState.exposureEV, 0, "the incoming photo shows its own state")
+    }
+
+    func testAnEditDuringTheSwitchIsQueuedForTheOutgoingPhotoWhenItsDriveIsAway() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        var fired = false
+        doc.loadCommitProbeForTesting = { [doc] in
+            guard !fired else { return }
+            fired = true
+            doc?.editState.exposureEV = 0.8
+        }
+        await doc.load(photo: other)
+        await doc.waitForOfflineSavesForTesting()
+        XCTAssertTrue(fired)
+        let queued = try await row(photo)
+        XCTAssertNotNil(queued, "the late edit was queued, not dropped by the key clearing")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 0.8)
+    }
+
+    /// The wait for the spool chain is itself a suspension point: an edit that arrives during it is saved too.
+    func testAnEditDuringTheWaitForTheSpoolChainIsQueuedToo() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        // The slow predecessor edits the photo (on the main actor) while the load is parked waiting for the chain.
+        nonisolated(unsafe) let model = doc!
+        doc.appendToOfflineSaveTailForTesting {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            await MainActor.run { model.editState.exposureEV = 0.9 }
+        }
+        var passes = 0
+        doc.loadCommitProbeForTesting = { [doc] in
+            passes += 1
+            if passes == 1 { doc?.editState.exposureEV = 0.8 }
+        }
+        await doc.load(photo: other)
+        await doc.waitForOfflineSavesForTesting()
+        XCTAssertEqual(passes, 2, "the edit during the wait forced a second pass; a pass that left nothing pending ended the loop")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 0.9)
+    }
 }

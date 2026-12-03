@@ -659,7 +659,19 @@ final class ImageDocumentModel: ObservableObject {
         // drag captured between the two flushes — narrow enough, and this
         // flush still saves it correctly to disk, so only the in-memory
         // `editState` would transiently lag, not the sidecar.)
-        flushPendingSidecarSave()
+        // The away-drive case needs more than a flush: an original session's away save is only QUEUED on `offlineSaveTail`, and the
+        // commit below clears `awaySpooledKeys`, which makes a queued save that has not had its turn drop itself (its stale-enqueue
+        // guard). So wait for the chain here, and look again afterwards: the wait is a suspension point where the user can edit once
+        // more. The loop ends only on a pass that leaves nothing pending, and the commit follows with no suspension in between.
+        // (Condition on `sidecarSaveWorkItem` alone: it is set by every edit, and `flushPendingSidecarSave` clears it.)
+        repeat {
+            loadCommitProbeForTesting?()
+            flushPendingSidecarSave()
+            if !awaySpooledKeys.isEmpty {
+                await offlineSaveTail?.value
+                guard myGeneration == loadGeneration else { return }
+            }
+        } while sidecarSaveWorkItem != nil
         currentImage = resolvedImage
         currentFileName = url.lastPathComponent
         currentURL = url
@@ -758,6 +770,9 @@ final class ImageDocumentModel: ObservableObject {
 
     /// Test seam: pretends a RAW re-decode is running.
     func markLoadingImageForTesting() { isLoadingImage = true }
+    /// Test seam: runs synchronously at the start of each pass of `load(from:)`'s final flush loop (just before the commit), i.e. at
+    /// the moment a user edit of the OUTGOING photo can still arrive.
+    var loadCommitProbeForTesting: (() -> Void)?
     /// Test seam: waits until every spool write requested so far has finished.
     func waitForOfflineSavesForTesting() async { await offlineSaveTail?.value }
     /// Test seam: puts `work` on the spool write chain (so a later spool write has to wait for it).

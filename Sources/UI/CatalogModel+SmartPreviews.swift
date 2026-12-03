@@ -21,9 +21,13 @@ final class SmartPreviewsCenter {
     var probe: any OriginalAvailabilityProbe = FileSystemOriginalAvailabilityProbe()
     var offlineStore: PendingEditStore?
     var flusher: PendingEditFlusher?
-    /// The edit key the Editor has open on a Smart Preview (nil if none), asked at the start of each pass: that key is the Editor's.
+    /// The edit keys the Editor owns right now, asked at the start of each pass (never flushed by it): the one it has open on a Smart Preview,
+    /// and the ones an open original session queued while its drive was away.
     /// Installed by `SmartPreviewWiringModifier`.
-    var openPreviewEditKey: @MainActor () -> String? = { nil }
+    var openSessionEditKeys: @MainActor () -> Set<String> = { [] }
+    /// Runs after a volume was mounted or unmounted (once folders are re-activated, before the offline-edits pass): the Editor retries the
+    /// direct save of edits it queued for an original whose drive was away.
+    var afterVolumeChange: (@MainActor () -> Void)?
     var passTask: Task<Void, Never>?
     var noteDebounce: Task<Void, Never>?
     var rerunRequested = false
@@ -118,6 +122,7 @@ extension CatalogModel {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             await self.reactivateInactiveFolders() // before anything reads the drive: launch no longer mounts or activates it
+            center.afterVolumeChange?()
             await self.refreshSmartPreviewSnapshot()
             await self.runOfflineEditsPass(manual: false)
             await self.refreshSidecarSnapshots()
@@ -165,7 +170,7 @@ extension CatalogModel {
                 center.rerunRequested = false
                 center.manualRerunRequested = false
                 let outcomes = await flusher.reconcileAll(skippingProvider: {
-                    await MainActor.run { center.openPreviewEditKey().map { Set([$0]) } ?? [] }
+                    await MainActor.run { center.openSessionEditKeys() }
                 })
                 guard let self else { return }
                 let report = OfflineEditsFeedback.make(outcomes: outcomes, alreadyAnnounced: center.announced, manual: manualPass)

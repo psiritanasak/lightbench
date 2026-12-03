@@ -100,12 +100,18 @@ struct SmartPreviewWiringModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.task(id: catalog.isLoaded) {
             // The catalog's one store and one flusher; the background pass skips the key the Editor has open on a preview.
-            catalog.smartPreviews.openPreviewEditKey = { [document] in document.sourceKind == .smartPreview ? document.currentEditKey : nil }
+            catalog.smartPreviews.openSessionEditKeys = { [document] in
+                var keys = document.awayQueuedEditKeys
+                if document.sourceKind == .smartPreview, let key = document.currentEditKey { keys.insert(key) }
+                return keys
+            }
+            catalog.smartPreviews.afterVolumeChange = { [document] in Task { await document.retryAwayEditsIfReachable() } }
             guard document.smartPreviews == nil, let database = catalog.database,
                   let spool = catalog.offlineEditsStore(), let flusher = catalog.offlineEditsFlusher() else { return }
             document.smartPreviews = .standard(
                 database: database, store: catalog.smartPreviews.store, spool: spool, flusher: flusher,
-                probe: catalog.smartPreviews.probe, snapshots: catalog.sidecarSnapshotStore(), didChange: { [weak catalog] in catalog?.noteOfflineEditsChanged() })
+                probe: catalog.smartPreviews.probe, snapshots: catalog.sidecarSnapshotStore(), didChange: { [weak catalog] in catalog?.noteOfflineEditsChanged() },
+                requestFlushPass: { [weak catalog] in Task { await catalog?.runOfflineEditsPass(manual: false) } })
         }
     }
 }

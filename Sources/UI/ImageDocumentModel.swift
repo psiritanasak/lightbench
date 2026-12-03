@@ -256,6 +256,20 @@ final class ImageDocumentModel: ObservableObject {
     private var refusedEditKey: String?
     /// The original's drive was unplugged while it was open and the user was already alerted (once per episode; a successful save or a load clears it).
     private var driveAwayAlerted = false
+    /// The fingerprint of the edit file this ORIGINAL session's state is based on (set at load, refreshed by every successful direct write;
+    /// nil = unknown, or a preview session). It is the base of the edits queued in the spool when the original's drive goes away, so the
+    /// flusher can tell "nothing changed on disk" from a conflict. `PendingEditFingerprint.none` = the photo had no edit file.
+    private var sidecarBase: (editKey: String, fingerprint: String)?
+    /// Edit keys this session queued in the spool because the original's drive went away. A later successful direct save of the key
+    /// supersedes (removes) the row, so the flusher can never replay an older payload over the Editor's newer file.
+    private var awaySpooledKeys: Set<String> = []
+    /// The payload file of the row this session last queued for each key in `awaySpooledKeys`: an away save may only replace THAT row.
+    private var awaySpoolFiles: [String: String] = [:]
+    /// The edit keys this session has queued (the catalog's background pass leaves them alone while this session is open).
+    /// Keys whose row is being removed (a direct save superseded it): still off limits to the background pass until the removal finished,
+    /// so a pass can never see the soon-to-vanish row as a conflict.
+    private var awaySupersedingKeys: Set<String> = []
+    var awayQueuedEditKeys: Set<String> { awaySpooledKeys.union(awaySupersedingKeys) }
     /// Whether the open photo's edits are reaching disk — the persistent counterpart of the once-per-load alert. Set wherever a
     /// save fails to land (both D81 refusals, silent or not; a declined folder; a write error) and cleared by the next successful
     /// write for the open photo or a load, which recomputes it for the NEW photo (`declinedFolders` outlives photo switches).
@@ -476,11 +490,18 @@ final class ImageDocumentModel: ObservableObject {
         // better than dropping the outgoing photo's pending edits on a
         // bad file.
         flushPendingSidecarSave()
+        // The flush above may have queued away saves (an original whose drive is away): they must run BEFORE the commit below clears
+        // this session's queued keys, or a save that has not had its turn yet would find its key gone and queue nothing. Mirrors the preview path.
+        if !awaySpooledKeys.isEmpty {
+            await offlineSaveTail?.value
+            guard myGeneration == loadGeneration else { return }
+        }
         // `var`, not `let` — Phase 6 slice 7's decoder-version pin (below)
         // mutates this in place before it's committed to `editState` at
         // the bottom of this function.
         var spooledFingerprint: String?
         var openedFromBaseline = false
+        var loadedSidecarBase: String? // original sessions only: the fingerprint of the edit file read at load
         let existingSidecarState: EditState?
         let persistedHistory: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?
         if previewRecord != nil, let env = smartPreviews {
@@ -507,7 +528,9 @@ final class ImageDocumentModel: ObservableObject {
                 spooledFingerprint = nil
             }
         } else {
-            existingSidecarState = loadSidecarIfReachable(for: url, versionKey: versionKey)
+            let loadedSidecar = loadSidecarForSession(for: url, versionKey: versionKey)
+            existingSidecarState = loadedSidecar.state
+            loadedSidecarBase = loadedSidecar.baseFingerprint
             // The photo's persisted edit history (sidecar `_history`), if any and still consistent with its edits. Read OFF the
             // main thread (decoding re-serialises every entry — hundreds of ms with a big mask).
             persistedHistory = existingSidecarState == nil ? nil : await loadPersistedHistory(for: url, versionKey: versionKey)
@@ -649,6 +672,13 @@ final class ImageDocumentModel: ObservableObject {
         previewOpenedFromBaseline = openedFromBaseline
         refusedEditKey = nil
         driveAwayAlerted = false
+        sidecarBase = (previewRecord == nil) ? loadedSidecarBase.map { (Photo.editKey(path: url.path, versionKey: versionKey), $0) } : nil
+        // The photo being closed still had edits queued for an away drive: those rows were off limits to the background pass while this session
+        // was open. Ask for a pass now (it runs when its drive is back; nothing is lost if it is not).
+        let closedWithQueuedAwayEdits = !awaySpooledKeys.isEmpty
+        awaySpooledKeys = []
+        awaySpoolFiles = [:]
+        if closedWithQueuedAwayEdits { smartPreviews?.requestFlushPass() }
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
         sidecarSaveStatus = previewRecord == nil ? baselineSaveStatus() : .ok
@@ -681,6 +711,7 @@ final class ImageDocumentModel: ObservableObject {
         // Undo history is per-photo: the incoming photo's own persisted history when it is still consistent with its edits
         // (the decoder-pin backfill CHANGES the state, which makes the persisted history stale — dropped), else a fresh one.
         resetHistory(restoring: restoredState == existingSidecarState ? persistedHistory : nil)
+        historyIndexAtOpen = history.currentIndex // the chip counts edits since the last save that reached the file (an original session can queue edits too)
         if previewRecord != nil {
             historyIndexAtOpen = history.currentIndex
             // Edits already waiting from an earlier session are reported from the first moment.
@@ -729,6 +760,14 @@ final class ImageDocumentModel: ObservableObject {
     func markLoadingImageForTesting() { isLoadingImage = true }
     /// Test seam: waits until every spool write requested so far has finished.
     func waitForOfflineSavesForTesting() async { await offlineSaveTail?.value }
+    /// Test seam: puts `work` on the spool write chain (so a later spool write has to wait for it).
+    func appendToOfflineSaveTailForTesting(_ work: @escaping @Sendable () async -> Void) {
+        let previous = offlineSaveTail
+        offlineSaveTail = Task {
+            await previous?.value
+            await work()
+        }
+    }
 
     /// True while the open preview started from the copy of the edit file kept while the original was reachable (so the saved edits ARE
     /// shown). False for a preview with no baseline, for one that started from spooled offline edits, and for an original.
@@ -780,7 +819,7 @@ final class ImageDocumentModel: ObservableObject {
     /// was not read), so the reconcile rules treat an edit file that exists at reconnect and is not our own write as a conflict to
     /// resolve; a photo with no edit file there is written without asking.
     private func enqueueOfflineEdit(
-        url: URL, versionKey: String?, snapshot: EditState, historyObject: [String: Any]?
+        url: URL, versionKey: String?, snapshot: EditState, historyObject: [String: Any]?, baseOverride: String? = nil, awayRoute: Bool = false
     ) {
         let editKey = Photo.editKey(path: url.path, versionKey: versionKey)
         guard let env = smartPreviews else {
@@ -796,15 +835,32 @@ final class ImageDocumentModel: ObservableObject {
             return
         }
         let photoID = currentPhotoRow?.id
-        let base = offlineSessionBase
+        let base = baseOverride ?? offlineSessionBase
         let payloadFingerprint = PendingEditFingerprint.of(payload)
         let steps = max(1, history.currentIndex - historyIndexAtOpen)
         let previous = offlineSaveTail
         offlineSaveTail = Task { [weak self] in
             await previous?.value
+            // An away enqueue that a direct save superseded (or a refusal / load cleared) while it waited its turn must do nothing at all:
+            // no row, no status, no alert.
+            if awayRoute, self?.awaySpooledKeys.contains(editKey) != true { return }
             do {
-                try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base)
-                if self?.currentEditKey == editKey { self?.offlineSessionBase = payloadFingerprint }
+                if awayRoute {
+                    // Only a row THIS session queued may be replaced: an earlier session's row (a conflict, a preview session's queued edits, this
+                    // photo's own row from before a switch away and back) holds edits this session never saw.
+                    let owned = self?.awaySpoolFiles[editKey]
+                    guard let queued = try await env.spool.enqueue(
+                        editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base,
+                        accept: { $0 == nil || $0?.payloadFile == owned }
+                    ) else {
+                        self?.awayEnqueueRefused(url: url, versionKey: versionKey, editKey: editKey)
+                        return
+                    }
+                    self?.awaySpoolFiles[editKey] = queued.payloadFile
+                } else {
+                    try await env.spool.enqueue(editKey: editKey, photoId: photoID, payload: payload, baseSidecarFingerprint: base)
+                }
+                if self?.currentEditKey == editKey, self?.sourceKind == .smartPreview { self?.offlineSessionBase = payloadFingerprint }
                 self?.publishSaveStatus(.waitingForOriginal(edits: steps), forPhotoAt: url, versionKey: versionKey)
                 env.didChange()
             } catch {
@@ -833,8 +889,58 @@ final class ImageDocumentModel: ObservableObject {
         }
     }
 
-    /// "Check again": one immediate probe (with the guard's retry rule).
+    /// A direct save of `editKey` just succeeded: the file now holds this session's latest state, so a row this session queued while the
+    /// drive was away is obsolete. Removed AFTER the queued writes (the spool chain is ordered), and only for keys this session queued.
+    private func supersedeAwaySpooledEdits(editKey: String) {
+        guard awaySpooledKeys.remove(editKey) != nil, let env = smartPreviews else { return }
+        awaySpoolFiles[editKey] = nil
+        awaySupersedingKeys.insert(editKey)
+        let previous = offlineSaveTail
+        offlineSaveTail = Task { [weak self] in
+            await previous?.value
+            try? await env.spool.remove(editKey: editKey)
+            self?.awaySupersedingKeys.remove(editKey)
+            env.didChange()
+        }
+    }
+
+    /// The spool already holds a row for this photo that this session did not queue, so these edits cannot be queued without replacing
+    /// edits it never saw. They stay in memory; the chip and one alert say so. Nothing is written or removed.
+    private func awayEnqueueRefused(url: URL, versionKey: String?, editKey: String) {
+        awaySpooledKeys.remove(editKey)
+        awaySpoolFiles[editKey] = nil
+        let message = "\u{201C}\(url.lastPathComponent)\u{201D}\u{2019}s drive isn\u{2019}t connected, and edits made earlier are already waiting for it, so these new edits can\u{2019}t be kept. Reconnect the drive; the waiting edits are saved first."
+        publishSaveStatus(.writeFailed(message), forPhotoAt: url, versionKey: versionKey)
+        if !driveAwayAlerted {
+            driveAwayAlerted = true
+            sidecarSaveErrorMessage = "Couldn\u{2019}t save edits: " + message
+        }
+    }
+
+    /// An ORIGINAL session queued edits because its drive was away: once the original is reachable again they are saved directly (the whole
+    /// current state; the save supersedes the queued rows). `automatic` (a volume mounted) never asks the user for anything: no panel, no
+    /// alert, and it waits while a slider drag or a pending edit is in progress; "Check Again" (`automatic: false`) is the user's own request.
+    /// A no-op for anything but an original session with queued edits.
+    func retryAwayEditsIfReachable(automatic: Bool = true) async {
+        guard sourceKind == .original, let editKey = currentEditKey, awaySpooledKeys.contains(editKey),
+              let env = smartPreviews, let url = currentURL else { return }
+        let availability = await OriginalAvailabilityGuard.resolve(path: url.path, probe: env.probe, retryTimeout: env.retryTimeout)
+        guard sourceKind == .original, currentURL == url, availability.isReachable else { return }
+        guard automatic else { retrySidecarSave(); return }
+        // Only with folder access already in hand (a sidecar bookmark): otherwise the save would open a Grant Access panel nobody asked for.
+        guard targetedDrag == nil, !isBurstPending, sidecarSaveWorkItem == nil,
+              folderAccess.resolvedURL(for: url.deletingLastPathComponent()) != nil else { return }
+        finalizePendingCommit()
+        saveSidecarNow(suppressErrorMessage: true)
+    }
+
+    /// "Check again": one immediate probe (with the guard's retry rule). On an ORIGINAL session whose edits are queued because its drive was
+    /// away, a reachable original means the edits can be saved directly now.
     func checkForOriginalNow() async {
+        if sourceKind == .original {
+            await retryAwayEditsIfReachable(automatic: false)
+            return
+        }
         guard sourceKind == .smartPreview, let env = smartPreviews, let url = currentURL else { return }
         let availability = await OriginalAvailabilityGuard.resolve(path: url.path, probe: env.probe, retryTimeout: env.retryTimeout)
         guard sourceKind == .smartPreview, currentURL == url else { return }
@@ -2996,14 +3102,24 @@ final class ImageDocumentModel: ObservableObject {
     /// would silently clobber an existing sidecar it couldn't parse; see
     /// `SidecarStore.ReadResult`'s own doc comment.
     private func loadSidecarIfReachable(for url: URL, versionKey: String? = nil) -> EditState? {
+        loadSidecarForSession(for: url, versionKey: versionKey).state
+    }
+
+    /// `loadSidecarIfReachable`, also returning the fingerprint of the file's bytes: `PendingEditFingerprint.none` when the photo has no edit
+    /// file, nil when it has one that could not be read or decoded (then nothing may be queued against it).
+    private func loadSidecarForSession(for url: URL, versionKey: String? = nil) -> (state: EditState?, baseFingerprint: String?) {
         // D81: no sidecar-save bookmark does NOT mean unreachable — a folder imported by drop / Finder-open / Import only
         // has the catalog's bookmark, whose scope is already active for a catalog-driven load. Read silently, without
         // starting a scope: it succeeds when some scope covers the folder and fails harmlessly otherwise.
         let folderURL = folderAccess.resolvedURL(for: url.deletingLastPathComponent())
         let scoped = folderURL?.startAccessingSecurityScopedResource() ?? false
         defer { if scoped { folderURL?.stopAccessingSecurityScopedResource() } }
-        guard case .decoded(let state) = SidecarStore.read(forPhotoAt: url, versionKey: versionKey) else { return nil }
-        return state
+        let read = SidecarStore.readWithData(forPhotoAt: url, versionKey: versionKey)
+        switch read.result {
+        case .decoded(let state): return (state, read.data.map(PendingEditFingerprint.of))
+        case .missing: return (nil, PendingEditFingerprint.none)
+        case .undecodable: return (nil, nil)
+        }
     }
 
     /// `SidecarStore.readHistory` for `url`, run off the main thread (inside the folder's security scope when a sidecar
@@ -3110,8 +3226,17 @@ final class ImageDocumentModel: ObservableObject {
             return
         case .failed(let error):
             if error is SidecarFolderAccess.VolumeAwayError {
-                // The original's drive was unplugged while it is open: every save lands here. The chip says so each time; the alert only once
-                // per episode and never for an automatic save. Deliberately not `declinedFolders`: the folder works again after reconnecting.
+                // The original's drive was unplugged while it is open. When this session knows which edit file its state is based on, the
+                // edits go to the same durable spool a Smart Preview session uses (flushed when the drive returns; never overwrites a file
+                // that changed meanwhile): nothing to alert about. Deliberately not `declinedFolders`: the folder works again after reconnecting.
+                if smartPreviews != nil, let base = sidecarBase, base.editKey == editKey {
+                    let historyObject = historyBelongsHere ? historyEncoder.jsonObject(for: HistoryArchive(historySnapshot)) : nil
+                    awaySpooledKeys.insert(editKey)
+                    enqueueOfflineEdit(url: url, versionKey: versionKey, snapshot: snapshot, historyObject: historyObject, baseOverride: base.fingerprint, awayRoute: true)
+                    return
+                }
+                // No known base (an unreadable edit file, or nothing was read): the edits cannot be queued safely. The chip says so each time;
+                // the alert only once per episode and never for an automatic save.
                 publishSaveStatus(.writeFailed(error.localizedDescription), forPhotoAt: url, versionKey: versionKey)
                 if !suppressErrorMessage, !driveAwayAlerted {
                     driveAwayAlerted = true
@@ -3178,6 +3303,12 @@ final class ImageDocumentModel: ObservableObject {
             onSidecarBytesWritten?(url, versionKey, currentPhotoRow?.editKey == editKey ? currentPhotoRow : nil, written)
             if currentURL == url, currentVersionKey == versionKey { sidecarOwnedEditKey = editKey }
             driveAwayAlerted = false
+            // Guarded like the ownership line above: a late save of the OUTGOING photo (a folder-access panel was up) must not touch the new one.
+            if currentURL == url, currentVersionKey == versionKey {
+                sidecarBase = (editKey, PendingEditFingerprint.of(written))
+                historyIndexAtOpen = history.currentIndex
+                supersedeAwaySpooledEdits(editKey: editKey)
+            }
             publishSaveStatus(.ok, forPhotoAt: url, versionKey: versionKey)
             if let versionKey { onVersionSidecarSaved?(url, versionKey) } else { onSidecarSaved?(url) }
         } catch {

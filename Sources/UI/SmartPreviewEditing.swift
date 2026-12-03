@@ -20,6 +20,9 @@ struct SmartPreviewEnvironment: Sendable {
     var pollInterval: Duration = .seconds(5)
     /// Called after the Editor spooled an edit or resolved one, so the catalog's offline-edit snapshot / badges refresh.
     var didChange: @MainActor @Sendable () -> Void = {}
+    /// Asks the catalog for a background offline-edits pass (the Editor closed an original session that still had edits queued while its
+    /// drive was away: those rows were off limits to the pass while the session was open).
+    var requestFlushPass: @MainActor @Sendable () -> Void = {}
     /// The baselines of the edit files (`SidecarSnapshotStore`): a preview with no spooled edits opens from its snapshot. nil = none
     /// (every preview then opens at default settings with an unknown base, the behaviour before snapshots existed).
     var snapshots: SidecarSnapshotStore?
@@ -30,10 +33,11 @@ struct SmartPreviewEnvironment: Sendable {
     static func standard(
         database: CatalogDatabase, store: SmartPreviewStore, spool: PendingEditStore, flusher: PendingEditFlusher,
         probe: any OriginalAvailabilityProbe, snapshots: SidecarSnapshotStore? = nil,
-        didChange: @escaping @MainActor @Sendable () -> Void = {}
+        didChange: @escaping @MainActor @Sendable () -> Void = {},
+        requestFlushPass: @escaping @MainActor @Sendable () -> Void = {}
     ) -> SmartPreviewEnvironment {
         SmartPreviewEnvironment(
-            database: database, store: store, spool: spool, flusher: flusher, probe: probe, didChange: didChange, snapshots: snapshots)
+            database: database, store: store, spool: spool, flusher: flusher, probe: probe, didChange: didChange, requestFlushPass: requestFlushPass, snapshots: snapshots)
     }
 
     /// Where a photo's pixels come from right now. The availability probe runs first and off the main thread; the catalog and the

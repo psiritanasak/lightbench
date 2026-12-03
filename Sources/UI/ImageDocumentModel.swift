@@ -265,6 +265,10 @@ final class ImageDocumentModel: ObservableObject {
     private var awaySpooledKeys: Set<String> = []
     /// The payload file of the row this session last queued for each key in `awaySpooledKeys`: an away save may only replace THAT row.
     private var awaySpoolFiles: [String: String] = [:]
+    /// Set when this ORIGINAL session was opened while the spool still held a row for the photo that could not be settled (a conflict, a
+    /// folder that needs reconnecting, ...). The session shows the edit file on disk, but its own saves are refused: writing the file
+    /// would fight the waiting row, and queuing would replace edits this session never saw. Reload (after the row is resolved) clears it.
+    private var queuedRowBlockedEditKey: String?
     /// The edit keys this session has queued (the catalog's background pass leaves them alone while this session is open).
     /// Keys whose row is being removed (a direct save superseded it): still off limits to the background pass until the removal finished,
     /// so a pass can never see the soon-to-vanish row as a conflict.
@@ -501,6 +505,7 @@ final class ImageDocumentModel: ObservableObject {
         // the bottom of this function.
         var spooledFingerprint: String?
         var openedFromBaseline = false
+        var pendingRowStillBlocks = false // original sessions only: a spool row for this photo survived the settle attempt
         var loadedSidecarBase: String? // original sessions only: the fingerprint of the edit file read at load
         let existingSidecarState: EditState?
         let persistedHistory: (archive: HistoryArchive, encoder: HistoryArchive.Encoder)?
@@ -528,6 +533,10 @@ final class ImageDocumentModel: ObservableObject {
                 spooledFingerprint = nil
             }
         } else {
+            // Offline edits still waiting in the spool for this photo (a Smart Preview session, or an original session whose drive went
+            // away) must reach the edit file BEFORE it is read, or this session would own an older file the row later fights with.
+            pendingRowStillBlocks = await settlePendingRow(editKey: Photo.editKey(path: url.path, versionKey: versionKey))
+            guard myGeneration == loadGeneration else { return }
             let loadedSidecar = loadSidecarForSession(for: url, versionKey: versionKey)
             existingSidecarState = loadedSidecar.state
             loadedSidecarBase = loadedSidecar.baseFingerprint
@@ -681,7 +690,8 @@ final class ImageDocumentModel: ObservableObject {
         if closedWithQueuedAwayEdits { smartPreviews?.requestFlushPass() }
         // D81 ownership is about the sidecar on disk; a preview session never reads or writes it (its edits go to the spool).
         sidecarOwnedEditKey = (previewRecord != nil || existingSidecarState == nil) ? nil : Photo.editKey(path: url.path, versionKey: versionKey)
-        sidecarSaveStatus = previewRecord == nil ? baselineSaveStatus() : .ok
+        queuedRowBlockedEditKey = (previewRecord == nil && pendingRowStillBlocks) ? Photo.editKey(path: url.path, versionKey: versionKey) : nil
+        sidecarSaveStatus = queuedRowBlockedEditKey != nil ? .refusedQueuedEdits : (previewRecord == nil ? baselineSaveStatus() : .ok)
         // Commit point: the displayed photo changes here, so the EXIF strip must change with it (never B's pixels with A's EXIF).
         cameraInfo = nil
         if previewRecord == nil {
@@ -3092,6 +3102,21 @@ final class ImageDocumentModel: ObservableObject {
         SidecarStore.sidecarURL(for: url)
     }
 
+    /// Opening an ORIGINAL: settles the offline edits the spool holds for `editKey` through the flusher (the one writer: it never
+    /// overwrites an edit file that changed since the row's base, and never raises a panel), so the edit file read next already contains
+    /// them. Returns true when a row for the key still exists afterwards (conflict, needs reconnect, ...): the caller opens the file on
+    /// disk but refuses this session's saves. One cheap spool read when there is no row; nothing at all without the Smart Preview environment.
+    private func settlePendingRow(editKey: String) async -> Bool {
+        guard let env = smartPreviews else { return false }
+        guard (try? await env.spool.pendingEdit(forEditKey: editKey)) != nil else { return false }
+        var outcome = await env.flusher.reconcile(editKey: editKey)
+        // The row changed while it was being written (newer payload queued) or was replaced: one more look settles the newer one.
+        if outcome == .flushedNewerEditQueued || outcome == .superseded { outcome = await env.flusher.reconcile(editKey: editKey) }
+        let remaining = (try? await env.spool.pendingEdit(forEditKey: editKey)) != nil
+        env.didChange()
+        return remaining
+    }
+
     /// Loads a photo's sidecar, if one exists AND we can currently reach
     /// it. Deliberately does NOT prompt for folder access — load must stay
     /// silent; only a real save attempt (via `saveSidecarNow`) may prompt.
@@ -3209,6 +3234,16 @@ final class ImageDocumentModel: ObservableObject {
         if sourceKind == .smartPreview {
             let historyObject = historyBelongsHere ? historyEncoder.jsonObject(for: HistoryArchive(historySnapshot)) : nil
             enqueueOfflineEdit(url: url, versionKey: versionKey, snapshot: snapshot, historyObject: historyObject)
+            return
+        }
+        // Opened while unsettled offline edits wait in the spool: neither a direct write nor a new row may touch them.
+        if queuedRowBlockedEditKey == editKey {
+            publishSaveStatus(.refusedQueuedEdits, forPhotoAt: url, versionKey: versionKey)
+            if !suppressErrorMessage, refusedEditKey != editKey {
+                refusedEditKey = editKey
+                sidecarSaveErrorMessage = "Couldn't save edits: edits made while this photo's original was offline are still waiting to be saved and "
+                    + "need attention first. Your new edits are kept only in memory; resolve the waiting edits, then reopen the photo."
+            }
             return
         }
         let folder = url.deletingLastPathComponent()

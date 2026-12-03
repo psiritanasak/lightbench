@@ -214,16 +214,16 @@ final class AwayDriveEditingTests: XCTestCase {
 
     // MARK: Rows this session did not queue, the background pass, closing the session
 
-    /// An original load never looks at the spool, so a row an earlier session left can be there. An away save must not replace it.
+    /// A row that appears AFTER the load (another process queued it) can still be there when an away save runs. It must not be replaced.
     func testAnAwaySaveNeverReplacesARowAnotherSessionQueued() async throws {
         let photo = try await makePhoto()
         try writeSidecar(photo, exposure: 0.2)
         var theirs = EditState()
         theirs.exposureEV = 3
+        await doc.load(photo: photo)
         try await env.spool.enqueue(
             editKey: photo.editKey, photoId: photo.id, payload: try PendingEditStore.payload(state: theirs, historyObject: nil),
             baseSidecarFingerprint: "their-base")
-        await doc.load(photo: photo)
         access.away = true
         await editAndSave(0.8)
         let kept = try await row(photo)
@@ -368,5 +368,87 @@ final class AwayDriveEditingTests: XCTestCase {
         XCTAssertNotNil(queued, "the outgoing photo's last edits were queued, not dropped")
         let exposure = try await spooledExposure(photo)
         XCTAssertEqual(exposure, 0.8)
+    }
+
+    // MARK: Opening an original while a row waits in the spool
+
+    private func queueRow(_ photo: Photo, exposure: Double, base: String) async throws {
+        var state = EditState()
+        state.exposureEV = exposure
+        try await env.spool.enqueue(
+            editKey: photo.editKey, photoId: photo.id, payload: try PendingEditStore.payload(state: state, historyObject: nil),
+            baseSidecarFingerprint: base)
+    }
+
+    func testOpeningAnOriginalSettlesAWaitingRowAndLoadsItsEdits() async throws {
+        let photo = try await makePhoto()
+        let original = try writeSidecar(photo, exposure: 0.2)
+        try await queueRow(photo, exposure: 0.9, base: PendingEditFingerprint.of(original))
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sourceKind, .original)
+        XCTAssertEqual(doc.editState.exposureEV, 0.9, "the queued edits were written first, then loaded")
+        let remaining = try await row(photo)
+        XCTAssertNil(remaining)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        doc.editState.exposureEV = 1.1
+        doc.flushPendingSidecarSave()
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 1.1, "later saves work normally")
+    }
+
+    func testAConflictedRowOpensTheDiskFileButRefusesSavesAndKeepsTheRow() async throws {
+        let photo = try await makePhoto()
+        let theirs = try writeSidecar(photo, exposure: 1.7)
+        try await queueRow(photo, exposure: 0.9, base: "an-older-file")
+        let before = try await row(photo)
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.editState.exposureEV, 1.7, "the edit file on disk is shown")
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits, "the chip tells the user at once")
+        doc.editState.exposureEV = 2.5
+        doc.flushPendingSidecarSave()
+        XCTAssertEqual(try Data(contentsOf: sidecarURL(photo)), theirs, "the edit file is not overwritten")
+        let after = try await row(photo)
+        XCTAssertEqual(after?.payloadFile, before?.payloadFile, "the waiting row is untouched")
+        XCTAssertEqual(after?.status, .conflict)
+        XCTAssertNotNil(doc.sidecarSaveErrorMessage, "one alert on the user's first edit")
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits)
+    }
+
+    func testABlockedSessionNeverQueuesANewRowWhenTheDriveGoesAway() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 1.7)
+        try await queueRow(photo, exposure: 0.9, base: "an-older-file")
+        let before = try await row(photo)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(2.5)
+        let after = try await row(photo)
+        XCTAssertEqual(after?.payloadFile, before?.payloadFile, "a row this session did not queue is never replaced")
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits)
+    }
+
+    func testAnOrdinaryOpenWithoutARowIsUnchanged() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.editState.exposureEV, 0.2)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        await editAndSave(0.6)
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.6)
+    }
+
+    func testReopeningAfterTheRowIsResolvedUnblocksSaves() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 1.7)
+        try await queueRow(photo, exposure: 0.9, base: "an-older-file")
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .refusedQueuedEdits)
+        try await env.spool.remove(editKey: photo.editKey) // the user resolved it elsewhere
+        await doc.load(photo: photo)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        await editAndSave(0.4)
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.4)
     }
 }

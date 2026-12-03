@@ -9,6 +9,9 @@ enum SidecarSaveStatus: Equatable {
     case refusedNotLoaded
     /// D81: the photo's edit file exists but cannot be read, so it is never overwritten.
     case refusedUnreadable
+    /// The photo was opened while edits made offline were still waiting in the spool and could not be applied automatically (the edit file
+    /// changed meanwhile, or the folder needs reconnecting). New edits stay in memory so neither set is lost.
+    case refusedQueuedEdits
     /// The user cancelled the folder-access panel this session.
     case folderDeclined
     /// The write itself failed (the message is the system's reason).
@@ -52,6 +55,13 @@ struct SidecarSaveStatusPresentation: Equatable {
                 title: title,
                 help: "\(sidecarFileName) changed on disk after this photo was opened, so it was left untouched. "
                     + "Reload to bring in the saved edits (edits made since opening are discarded).",
+                action: .reload, actionTitle: "Reload")
+        case .refusedQueuedEdits:
+            return SidecarSaveStatusPresentation(
+                title: title,
+                help: "Edits made while this photo's original was offline are still waiting to be saved, and could not be applied automatically "
+                    + "(\(sidecarFileName) changed meanwhile, or its folder needs reconnecting). Your new edits are not being saved so that neither "
+                    + "set is lost. Resolve the waiting edits, then reload.",
                 action: .reload, actionTitle: "Reload")
         case .refusedUnreadable:
             return SidecarSaveStatusPresentation(

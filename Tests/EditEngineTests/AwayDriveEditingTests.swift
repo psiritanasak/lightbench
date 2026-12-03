@@ -690,48 +690,59 @@ final class AwayDriveEditingTests: XCTestCase {
         XCTAssertEqual(exposure, 0.8)
     }
 
-    /// The wait for the spool chain is itself a suspension point: an edit that arrives during it is saved too. (The load now also waits for
-    /// the chain before reading the spool, so the slow predecessor's edit lands during that early wait; the final loop must still queue it.)
-    func testAnEditDuringTheWaitForTheSpoolChainIsQueuedToo() async throws {
+    /// The final loop of `load(from:)` (after the settle's own wait): the wait for the spool chain is itself a suspension point. The probe
+    /// runs at the start of each pass, AFTER the settle wait, so it can park a slow link on the chain first. An edit that is saved
+    /// directly while the load waits appends a NEW link past the awaited task: the loop must see the chain moved and run a second pass.
+    func testASaveStartedDuringTheFinalLoopWaitIsQueuedToo() async throws {
         let photo = try await makePhoto()
         let other = try await makePhoto(name: "IMG_2.jpg")
         try writeSidecar(photo, exposure: 0.2)
         await doc.load(photo: photo)
         access.away = true
-        // The slow predecessor edits the photo (on the main actor) while the load is parked waiting for the chain.
+        await editAndSave(0.5) // a row is queued: the load's final loop waits for the chain from now on
         nonisolated(unsafe) let model = doc!
-        doc.appendToOfflineSaveTailForTesting {
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            await MainActor.run { model.editState.exposureEV = 0.9 }
+        var passes = 0
+        doc.loadCommitProbeForTesting = {
+            passes += 1
+            guard passes == 1 else { return }
+            model.appendToOfflineSaveTailForTesting { try? await Task.sleep(nanoseconds: 300_000_000) }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                model.editState.exposureEV = 0.9
+                model.flushPendingSidecarSave() // saved while the load waits: a new link behind the awaited task
+            }
         }
         await doc.load(photo: other)
         await doc.waitForOfflineSavesForTesting()
+        XCTAssertGreaterThanOrEqual(passes, 2, "the chain moved during the wait, so the loop looked again")
         let exposure = try await spooledExposure(photo)
-        XCTAssertEqual(exposure, 0.9)
+        XCTAssertEqual(exposure, 0.9, "the late edit was queued, not dropped by the commit clearing the keys")
     }
 
     /// A save that starts BY ITSELF during the wait (the debounced work item fires after it cleared `sidecarSaveWorkItem`) appends a
-    /// new link past the task being awaited: the load must notice the chain moved and wait for that link too.
-    func testADebouncedSaveFiringInsideTheWaitIsQueuedToo() async throws {
+    /// new link past the task being awaited: the load must notice the chain moved even though no save is pending any more.
+    func testADebouncedSaveFiringInsideTheFinalLoopWaitIsQueuedToo() async throws {
         let photo = try await makePhoto()
         let other = try await makePhoto(name: "IMG_2.jpg")
         try writeSidecar(photo, exposure: 0.2)
         await doc.load(photo: photo)
         access.away = true
+        await editAndSave(0.5)
         nonisolated(unsafe) let model = doc!
-        // The predecessor starts at once: the load now also waits for the chain BEFORE its settle step, so a predecessor gated on the final
-        // loop would never run. The debounced save therefore fires inside that early wait and appends its link past the awaited task;
-        // the final loop must still notice the chain moved and wait for that link.
-        doc.appendToOfflineSaveTailForTesting {
-            await MainActor.run {
+        var passes = 0
+        doc.loadCommitProbeForTesting = {
+            passes += 1
+            guard passes == 1 else { return }
+            // A slow link longer than the 1 s debounce: the edit's own debounced save fires inside the wait and lands behind it.
+            model.appendToOfflineSaveTailForTesting { try? await Task.sleep(nanoseconds: 1_600_000_000) }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 50_000_000)
                 model.editState.exposureEV = 0.9 // schedules the debounced save
-                // A slow link behind the awaited task: the debounced save lands AFTER it.
-                model.appendToOfflineSaveTailForTesting { try? await Task.sleep(nanoseconds: 600_000_000) }
             }
-            try? await Task.sleep(nanoseconds: 1_300_000_000) // longer than the debounce: it fires inside the wait
         }
         await doc.load(photo: other)
         await doc.waitForOfflineSavesForTesting()
+        XCTAssertGreaterThanOrEqual(passes, 2)
         let exposure = try await spooledExposure(photo)
         XCTAssertEqual(exposure, 0.9)
     }

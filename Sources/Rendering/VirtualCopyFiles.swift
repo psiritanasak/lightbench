@@ -41,6 +41,13 @@ enum VirtualCopyFiles {
     /// `liveState`: the source version's CURRENT in-memory edits when it is the one open in the Editor. They win over the file on disk, which
     /// may be older (a pending save, a declined folder or a failed write would otherwise silently give the copy stale edits).
     static func writeVersionSidecar(from source: Photo, versionKey: String, liveState: EditState? = nil) throws -> URL? {
+        try writeVersionSidecarWithBytes(from: source, versionKey: versionKey, liveState: liveState)?.url
+    }
+
+    /// The same, also returning the EXACT bytes written (the Smart Preview baseline records them without re-reading the file).
+    static func writeVersionSidecarWithBytes(
+        from source: Photo, versionKey: String, liveState: EditState? = nil
+    ) throws -> (url: URL, bytes: Data)? {
         let photoURL = URL(fileURLWithPath: source.path)
         guard FileManager.default.fileExists(atPath: photoURL.path) else { throw Failure.fileMissing }
         guard let target = SidecarStore.versionedSidecarURL(for: photoURL, versionKey: versionKey) else { throw Failure.versionFileExists }
@@ -50,8 +57,7 @@ enum VirtualCopyFiles {
         // written over the file that the copy's source keeps using.
         if onDisk == .undecodable { throw Failure.sourceEditsUnreadable }
         if let liveState {
-            try SidecarStore.write(liveState, forPhotoAt: photoURL, versionKey: versionKey)
-            return target
+            return (target, try SidecarStore.write(liveState, forPhotoAt: photoURL, versionKey: versionKey))
         }
         switch onDisk {
         case .missing:
@@ -59,8 +65,7 @@ enum VirtualCopyFiles {
         case .undecodable:
             throw Failure.sourceEditsUnreadable
         case .decoded(let state):
-            try SidecarStore.write(state, forPhotoAt: photoURL, versionKey: versionKey)
-            return target
+            return (target, try SidecarStore.write(state, forPhotoAt: photoURL, versionKey: versionKey))
         }
     }
 }

@@ -764,7 +764,9 @@ final class ImageDocumentModel: ObservableObject {
         case .absent:
             return (nil, nil, PendingEditFingerprint.none)
         case .present(let bytes, let fingerprint):
-            guard let state = try? JSONDecoder().decode(EditState.self, from: bytes) else { return nil }
+            // Decoded off the main actor: a large mask PNG inside the edit file must not stall the UI.
+            let state = await Task.detached(priority: .userInitiated) { try? JSONDecoder().decode(EditState.self, from: bytes) }.value
+            guard let state else { return nil }
             return (state, await decodedHistory(fromPayload: bytes), fingerprint)
         }
     }

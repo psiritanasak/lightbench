@@ -350,4 +350,23 @@ final class AwayDriveEditingTests: XCTestCase {
         let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
         XCTAssertEqual(onDisk.exposureEV, 0.9)
     }
+
+    /// Leaving a photo whose away save is still waiting for its turn on the spool chain must not lose that save: the load waits for it
+    /// before clearing the session's queued keys.
+    func testSwitchingPhotosWaitsForTheOutgoingAwaySaveToQueue() async throws {
+        let photo = try await makePhoto()
+        let other = try await makePhoto(name: "IMG_2.jpg")
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        doc.appendToOfflineSaveTailForTesting { try? await Task.sleep(nanoseconds: 300_000_000) } // a slow earlier spool write
+        doc.editState.exposureEV = 0.8
+        doc.flushPendingSidecarSave() // the away enqueue now waits behind the slow write
+        await doc.load(photo: other) // must wait for it, then clear the keys
+        await doc.waitForOfflineSavesForTesting()
+        let queued = try await row(photo)
+        XCTAssertNotNil(queued, "the outgoing photo's last edits were queued, not dropped")
+        let exposure = try await spooledExposure(photo)
+        XCTAssertEqual(exposure, 0.8)
+    }
 }

@@ -490,6 +490,12 @@ final class ImageDocumentModel: ObservableObject {
         // better than dropping the outgoing photo's pending edits on a
         // bad file.
         flushPendingSidecarSave()
+        // The flush above may have queued away saves (an original whose drive is away): they must run BEFORE the commit below clears
+        // this session's queued keys, or a save that has not had its turn yet would find its key gone and queue nothing. Mirrors the preview path.
+        if !awaySpooledKeys.isEmpty {
+            await offlineSaveTail?.value
+            guard myGeneration == loadGeneration else { return }
+        }
         // `var`, not `let` — Phase 6 slice 7's decoder-version pin (below)
         // mutates this in place before it's committed to `editState` at
         // the bottom of this function.
@@ -754,6 +760,14 @@ final class ImageDocumentModel: ObservableObject {
     func markLoadingImageForTesting() { isLoadingImage = true }
     /// Test seam: waits until every spool write requested so far has finished.
     func waitForOfflineSavesForTesting() async { await offlineSaveTail?.value }
+    /// Test seam: puts `work` on the spool write chain (so a later spool write has to wait for it).
+    func appendToOfflineSaveTailForTesting(_ work: @escaping @Sendable () async -> Void) {
+        let previous = offlineSaveTail
+        offlineSaveTail = Task {
+            await previous?.value
+            await work()
+        }
+    }
 
     /// True while the open preview started from the copy of the edit file kept while the original was reachable (so the saved edits ARE
     /// shown). False for a preview with no baseline, for one that started from spooled offline edits, and for an original.

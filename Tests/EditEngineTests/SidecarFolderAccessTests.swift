@@ -121,14 +121,52 @@ final class SidecarFolderAccessTests: XCTestCase {
 
     /// A bookmark that fails to resolve because its VOLUME is not mounted is "the drive is away": it is kept, never forgotten.
     func testABookmarkOnAnUnmountedVolumeIsNotForgotten() {
-        XCTAssertFalse(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Gone/Photos", volumeExists: { _ in false }))
+        XCTAssertFalse(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Gone/Photos", isMounted: { _ in false }))
     }
 
     func testABookmarkOnAMountedVolumeMayStillBeForgotten() {
         var asked: [String] = []
-        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Card/DCIM", volumeExists: { asked.append($0); return true }))
-        XCTAssertEqual(asked, ["/Volumes/Card"], "the volume root is what is checked, not the folder")
-        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Users/me/Pictures", volumeExists: { $0 == "/" }), "the startup volume always exists")
+        XCTAssertTrue(SidecarFolderAccess.forgetsBookmark(whenResolveFails: "/Volumes/Card/DCIM", isMounted: { asked.append($0); return true }))
+        XCTAssertEqual(asked, ["/Volumes/Card/DCIM"])
+    }
+
+    // MARK: Is a folder's volume mounted? (the kernel mount table, never a stat of the volume)
+
+    func testTheStartupVolumeIsAlwaysMounted() {
+        XCTAssertTrue(SidecarFolderAccess.volumeIsMounted(forFolder: "/Users/me/Pictures", mounts: []))
+    }
+
+    func testAVolumeIsMountedOnlyWhenItIsInTheMountTable() {
+        let table = [ProbeVolume.Mount(mountPoint: "/Volumes/Card", isLocal: true)]
+        XCTAssertTrue(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/Card/DCIM/100", mounts: table))
+        XCTAssertTrue(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/CARD/DCIM", mounts: table), "volume names compare without case")
+        XCTAssertFalse(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/Gone/DCIM", mounts: table))
+    }
+
+    /// A leftover EMPTY folder under /Volumes (an unclean eject) is not a mounted volume: it exists on disk but is not in the mount table.
+    func testALeftoverEmptyFolderIsNotAMountedVolume() {
+        // The rule is "in the mount table", not "exists on disk": a table that lacks the name says not mounted whatever is on disk.
+        let name = "LeftoverForTest-\(UUID().uuidString)"
+        XCTAssertFalse(SidecarFolderAccess.volumeIsMounted(forFolder: "/Volumes/\(name)/Photos", mounts: [ProbeVolume.Mount(mountPoint: "/Volumes/Other", isLocal: true)]))
+    }
+
+    /// A drive that is away gives a clear failure and NO panel (a panel could only point at a folder that does not exist); every caller
+    /// shows `error.localizedDescription` and none remembers it as a decline.
+    @MainActor
+    func testAnAwayDriveFailsWithAMessageAndShowsNoPanel() throws {
+        let suite = "away-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let access = SidecarFolderAccess(defaults: defaults)
+        let folder = URL(fileURLWithPath: "/Volumes/GoneDriveForAwayTest-\(UUID().uuidString)/Photos")
+        switch access.resolveOrRequest(for: folder, message: "unused") {
+        case .failed(let error):
+            let away = try XCTUnwrap(error as? SidecarFolderAccess.VolumeAwayError)
+            XCTAssertEqual(away.folderName, "Photos")
+            XCTAssertTrue(away.localizedDescription.contains("isn\u{2019}t connected"))
+        case .granted, .declined:
+            XCTFail("an away drive must be a failure, never a panel outcome")
+        }
     }
 
     /// Every bookmark resolution in the app passes `.withoutMounting` (a disk image or a NAS must never be mounted just to resolve a

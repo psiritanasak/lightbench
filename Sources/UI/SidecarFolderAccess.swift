@@ -107,13 +107,34 @@ final class SidecarFolderAccess: SidecarFolderAccessing {
     }
 
     /// Whether a bookmark that FAILED to resolve may be forgotten (self-healing for a bad bookmark): not when the folder lives on a
-    /// volume that is not mounted right now, because that is "the drive is away", not "the permission is gone". `volumeExists` is
-    /// injectable for tests; the startup volume ("/") always exists.
+    /// volume that is not mounted right now, because that is "the drive is away", not "the permission is gone". `isMounted` is
+    /// injectable for tests.
     nonisolated static func forgetsBookmark(
         whenResolveFails folderPath: String,
-        volumeExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        isMounted: (String) -> Bool = { volumeIsMounted(forFolder: $0) }
     ) -> Bool {
-        volumeExists(FileSystemOriginalAvailabilityProbe.volumeKey(forPath: folderPath))
+        isMounted(folderPath)
+    }
+
+    /// Whether the volume a folder lives on is mounted right now: the startup volume always is; a folder under `/Volumes/<name>` is only
+    /// when `<name>` is a real mount point in the kernel's mount table (a leftover EMPTY folder of that name after an unclean eject is not,
+    /// and a symlink such as `/Volumes/Macintosh HD` counts through what it points to). The mount table is read without touching any
+    /// mounted file system, so a hung share cannot block this. `mounts` is injectable for tests.
+    nonisolated static func volumeIsMounted(forFolder path: String, mounts: [ProbeVolume.Mount] = ProbeVolume.currentMounts()) -> Bool {
+        let key = FileSystemOriginalAvailabilityProbe.volumeKey(forPath: path)
+        if key == "/" { return true }
+        let real = URL(fileURLWithPath: key).resolvingSymlinksInPath().path
+        if real == "/" { return true }
+        return mounts.contains { $0.mountPoint.caseInsensitiveCompare(real) == .orderedSame }
+    }
+
+    /// A folder's drive is not connected: nothing can be granted or opened there until it is.
+    struct VolumeAwayError: LocalizedError, Equatable {
+        let volumeName: String
+        let folderName: String
+        var errorDescription: String? {
+            "\u{201C}\(volumeName)\u{201D} isn\u{2019}t connected, so \u{201C}\(folderName)\u{201D} can\u{2019}t be reached right now. Reconnect the drive and try again."
+        }
     }
 
     /// Resolves an existing bookmark for `folder`, or shows a directory-
@@ -127,6 +148,13 @@ final class SidecarFolderAccess: SidecarFolderAccessing {
     func resolveOrRequest(for folder: URL, message: String) -> Outcome {
         if let resolved = resolvedURL(for: folder) {
             return .granted(resolved)
+        }
+        // The folder's drive is away (a disk image that is not attached, a NAS that is off): a "Grant Access" panel could only point at a
+        // folder that does not exist, and a saved permission must be kept for when the drive returns. Reported as a failure (every caller
+        // shows the message and none remembers it as a decline), so nothing is lost and nothing blocks the folder after reconnecting.
+        if !Self.volumeIsMounted(forFolder: folder.path) {
+            let key = FileSystemOriginalAvailabilityProbe.volumeKey(forPath: folder.path)
+            return .failed(VolumeAwayError(volumeName: URL(fileURLWithPath: key).lastPathComponent, folderName: folder.lastPathComponent))
         }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true

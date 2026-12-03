@@ -2,7 +2,7 @@
 
 Everything in 1.4.0, plus the items below. Your original files are still never modified (the one deliberate exception is the explicit, confirmed "Move to Trash"), and nothing is uploaded.
 
-Requires macOS 14 or later. The app is built for Apple silicon and Intel; it has only been tested on an Apple silicon Mac.
+Requires macOS 14 or later and an **Apple silicon Mac** (this build contains only the arm64 code, checked with `lipo`; it will not run on an Intel Mac). It has only been tested on an Apple silicon Mac.
 
 ## Installing this build (unsigned)
 This download is **not notarized**, so macOS blocks the first launch.

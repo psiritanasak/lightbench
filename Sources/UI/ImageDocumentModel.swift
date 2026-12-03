@@ -687,7 +687,26 @@ final class ImageDocumentModel: ObservableObject {
         // drag captured between the two flushes — narrow enough, and this
         // flush still saves it correctly to disk, so only the in-memory
         // `editState` would transiently lag, not the sidecar.)
-        flushPendingSidecarSave()
+        // The away-drive case needs more than a flush: an original session's away save is only QUEUED on `offlineSaveTail`, and the
+        // commit below clears `awaySpooledKeys`, which makes a queued save that has not had its turn drop itself (its stale-enqueue
+        // guard). So wait for the chain here, and look again afterwards: the wait is a suspension point where the user can edit once
+        // more, and a save can start BY ITSELF during it (the debounced work item clears `sidecarSaveWorkItem` before it saves, and
+        // `retryAwayEditsIfReachable` saves directly), appending a new link past the task being awaited. So the loop repeats while
+        // work is pending OR the chain moved during the wait. The commit follows the last pass with no suspension in between.
+        // With a steady stream of edits the switch waits until the user stops (or a newer load wins the generation check); with no
+        // away keys the loop never waits, so it cannot spin.
+        var chainSettled: Bool
+        repeat {
+            loadCommitProbeForTesting?()
+            flushPendingSidecarSave()
+            chainSettled = true
+            if !awaySpooledKeys.isEmpty {
+                let awaited = offlineSaveTail
+                await awaited?.value
+                guard myGeneration == loadGeneration else { return }
+                chainSettled = offlineSaveTail == awaited
+            }
+        } while sidecarSaveWorkItem != nil || !chainSettled
         currentImage = resolvedImage
         currentFileName = url.lastPathComponent
         currentURL = url
@@ -787,6 +806,9 @@ final class ImageDocumentModel: ObservableObject {
 
     /// Test seam: pretends a RAW re-decode is running.
     func markLoadingImageForTesting() { isLoadingImage = true }
+    /// Test seam: runs synchronously at the start of each pass of `load(from:)`'s final flush loop (just before the commit), i.e. at
+    /// the moment a user edit of the OUTGOING photo can still arrive.
+    var loadCommitProbeForTesting: (() -> Void)?
     /// Test seam: waits until every spool write requested so far has finished.
     func waitForOfflineSavesForTesting() async { await offlineSaveTail?.value }
     /// Test seam: puts `work` on the spool write chain (so a later spool write has to wait for it).
@@ -1103,6 +1125,7 @@ final class ImageDocumentModel: ObservableObject {
         }
         historyEncoder = HistoryArchive.Encoder()
         historyEditKey = currentEditKey
+        historyIndexAtOpen = history.currentIndex // the kept steps were flushed by the Switch: not "waiting" if the drive goes away
         refreshHistoryState()
         // The load's pin-backfill save wrote a fresh one-entry history; write again now that the kept one is back.
         if backfilledPin != keptState.rawDecoderVersionPin { saveSidecarNow(suppressErrorMessage: true) }

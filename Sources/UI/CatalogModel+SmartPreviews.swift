@@ -117,6 +117,7 @@ extension CatalogModel {
             let delay = self?.smartPreviews.volumeSettleDelay ?? 1.5
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
+            await self.reactivateInactiveFolders() // before anything reads the drive: launch no longer mounts or activates it
             await self.refreshSmartPreviewSnapshot()
             await self.runOfflineEditsPass(manual: false)
             await self.refreshSidecarSnapshots()

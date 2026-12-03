@@ -2588,6 +2588,16 @@ final class CatalogModel: ObservableObject {
         return true
     }
 
+    /// A volume was mounted: folders whose saved permission exists but never became active (launch resolves bookmarks WITHOUT mounting
+    /// anything, so a drive that was away at launch left them inactive) are started now, silently, and their cells reload. Never shows a
+    /// panel and never deletes a bookmark; a folder whose volume is still away just stays as it was.
+    func reactivateInactiveFolders() async {
+        for root in folderBookmarks.keys.sorted() where !activeFolders.contains(root) {
+            silentRecoveryTried.remove(root) // a try made while the drive was away must not block this one
+            await reacquireAccess(forStaleRoot: root, allowPrompt: false)
+        }
+    }
+
     /// Access to `root` was just restored: the grid and filmstrip cells under it that already failed a decode (and are showing a spinner) are
     /// asked to request their thumbnails again (`thumbnailRevisions` is part of a cell's task identity). Found live 2026-10-20: after an
     /// Editor-open recovery the cells kept spinning until something else reloaded them.

@@ -149,4 +149,22 @@ final class SidecarFolderAccessTests: XCTestCase {
         }
         XCTAssertEqual(offenders, [], "a bookmark resolution without .withoutMounting can mount a disk image or reconnect a share")
     }
+
+    /// A volume mounted later: a folder whose permission exists but whose drive is still away stays inactive, keeps its bookmark and shows
+    /// no panel (the silent variant); the call also exists in the mount handler.
+    @MainActor
+    func testReactivationKeepsABookmarkWhoseVolumeIsStillAway() async throws {
+        let suite = "reactivate-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = CatalogModel(database: try CatalogDatabase(inMemory: true), defaults: defaults)
+        let root = "/Volumes/GoneForReactivationTest/Photos"
+        catalog.folderBookmarks = [root: Data([1, 2, 3])]
+        await catalog.reactivateInactiveFolders()
+        XCTAssertNotNil(catalog.folderBookmarks[root], "never deleted because a drive is away")
+        XCTAssertFalse(catalog.activeFolders.contains(root))
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/UI/CatalogModel+SmartPreviews.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("await self.reactivateInactiveFolders()"), "the mount handler re-activates folders first")
+    }
 }

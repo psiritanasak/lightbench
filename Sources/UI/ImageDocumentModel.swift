@@ -266,7 +266,10 @@ final class ImageDocumentModel: ObservableObject {
     /// The payload file of the row this session last queued for each key in `awaySpooledKeys`: an away save may only replace THAT row.
     private var awaySpoolFiles: [String: String] = [:]
     /// The edit keys this session has queued (the catalog's background pass leaves them alone while this session is open).
-    var awayQueuedEditKeys: Set<String> { awaySpooledKeys }
+    /// Keys whose row is being removed (a direct save superseded it): still off limits to the background pass until the removal finished,
+    /// so a pass can never see the soon-to-vanish row as a conflict.
+    private var awaySupersedingKeys: Set<String> = []
+    var awayQueuedEditKeys: Set<String> { awaySpooledKeys.union(awaySupersedingKeys) }
     /// Whether the open photo's edits are reaching disk — the persistent counterpart of the once-per-load alert. Set wherever a
     /// save fails to land (both D81 refusals, silent or not; a declined folder; a write error) and cleared by the next successful
     /// write for the open photo or a load, which recomputes it for the NEW photo (`declinedFolders` outlives photo switches).
@@ -824,6 +827,9 @@ final class ImageDocumentModel: ObservableObject {
         let previous = offlineSaveTail
         offlineSaveTail = Task { [weak self] in
             await previous?.value
+            // An away enqueue that a direct save superseded (or a refusal / load cleared) while it waited its turn must do nothing at all:
+            // no row, no status, no alert.
+            if awayRoute, self?.awaySpooledKeys.contains(editKey) != true { return }
             do {
                 if awayRoute {
                     // Only a row THIS session queued may be replaced: an earlier session's row (a conflict, a preview session's queued edits, this
@@ -874,10 +880,12 @@ final class ImageDocumentModel: ObservableObject {
     private func supersedeAwaySpooledEdits(editKey: String) {
         guard awaySpooledKeys.remove(editKey) != nil, let env = smartPreviews else { return }
         awaySpoolFiles[editKey] = nil
+        awaySupersedingKeys.insert(editKey)
         let previous = offlineSaveTail
-        offlineSaveTail = Task {
+        offlineSaveTail = Task { [weak self] in
             await previous?.value
             try? await env.spool.remove(editKey: editKey)
+            self?.awaySupersedingKeys.remove(editKey)
             env.didChange()
         }
     }
@@ -896,20 +904,27 @@ final class ImageDocumentModel: ObservableObject {
     }
 
     /// An ORIGINAL session queued edits because its drive was away: once the original is reachable again they are saved directly (the whole
-    /// current state; the save supersedes the queued rows). Called by "Check Again" and when a volume mounts. A no-op for anything else.
-    func retryAwayEditsIfReachable() async {
+    /// current state; the save supersedes the queued rows). `automatic` (a volume mounted) never asks the user for anything: no panel, no
+    /// alert, and it waits while a slider drag or a pending edit is in progress; "Check Again" (`automatic: false`) is the user's own request.
+    /// A no-op for anything but an original session with queued edits.
+    func retryAwayEditsIfReachable(automatic: Bool = true) async {
         guard sourceKind == .original, let editKey = currentEditKey, awaySpooledKeys.contains(editKey),
               let env = smartPreviews, let url = currentURL else { return }
         let availability = await OriginalAvailabilityGuard.resolve(path: url.path, probe: env.probe, retryTimeout: env.retryTimeout)
         guard sourceKind == .original, currentURL == url, availability.isReachable else { return }
-        retrySidecarSave()
+        guard automatic else { retrySidecarSave(); return }
+        // Only with folder access already in hand (a sidecar bookmark): otherwise the save would open a Grant Access panel nobody asked for.
+        guard targetedDrag == nil, !isBurstPending, sidecarSaveWorkItem == nil,
+              folderAccess.resolvedURL(for: url.deletingLastPathComponent()) != nil else { return }
+        finalizePendingCommit()
+        saveSidecarNow(suppressErrorMessage: true)
     }
 
     /// "Check again": one immediate probe (with the guard's retry rule). On an ORIGINAL session whose edits are queued because its drive was
     /// away, a reachable original means the edits can be saved directly now.
     func checkForOriginalNow() async {
         if sourceKind == .original {
-            await retryAwayEditsIfReachable()
+            await retryAwayEditsIfReachable(automatic: false)
             return
         }
         guard sourceKind == .smartPreview, let env = smartPreviews, let url = currentURL else { return }

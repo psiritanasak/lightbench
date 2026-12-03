@@ -20,10 +20,14 @@ final class AwayDriveEditingTests: XCTestCase {
     private final class Access: SidecarFolderAccessing {
         let scoped: URL
         var away = false
+        /// False = the folder has no sidecar bookmark (it came in by drop / Finder-open): resolving fails and asking would open a panel.
+        var hasBookmark = true
+        var requests = 0
         init(_ scoped: URL) { self.scoped = scoped }
-        func resolvedURL(for folder: URL) -> URL? { away ? nil : scoped }
+        func resolvedURL(for folder: URL) -> URL? { away || !hasBookmark ? nil : scoped }
         func resolveOrRequest(for folder: URL, message: String) -> SidecarFolderAccess.Outcome {
-            away ? .failed(SidecarFolderAccess.VolumeAwayError(volumeName: "Card", folderName: folder.lastPathComponent)) : .granted(scoped)
+            requests += 1
+            return away ? .failed(SidecarFolderAccess.VolumeAwayError(volumeName: "Card", folderName: folder.lastPathComponent)) : .granted(scoped)
         }
     }
 
@@ -291,5 +295,59 @@ final class AwayDriveEditingTests: XCTestCase {
         await editAndSave(0.8)
         await doc.load(photo: photo) // leaving `other` with edits queued
         XCTAssertEqual(requests, 1)
+    }
+
+    // MARK: The automatic retry never asks; a stale away enqueue stays silent
+
+    /// A volume mounting must never bring up a panel the user did not ask for: with no sidecar bookmark the automatic retry leaves the
+    /// edits queued and waits for the user's own Check Again or next edit.
+    func testTheAutomaticRetryNeverOpensAPanel() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        access.away = false
+        access.hasBookmark = false
+        let before = access.requests
+        await doc.retryAwayEditsIfReachable() // automatic
+        XCTAssertEqual(access.requests, before, "no resolveOrRequest: it would have opened a panel")
+        let queued = try await row(photo)
+        XCTAssertNotNil(queued, "the edits stay queued")
+        XCTAssertNil(doc.sidecarSaveErrorMessage)
+    }
+
+    func testTheAutomaticRetrySavesSilentlyWhenFolderAccessIsInHand() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        await editAndSave(0.8)
+        access.away = false
+        await doc.retryAwayEditsIfReachable()
+        await doc.waitForOfflineSavesForTesting()
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.8)
+        XCTAssertNil(doc.sidecarSaveErrorMessage)
+    }
+
+    /// An away enqueue still waiting its turn on the spool chain when a direct save succeeds must do nothing: no row, no false chip.
+    func testAnAwayEnqueueSupersededBeforeItRunsLeavesNoRowAndAnOkChip() async throws {
+        let photo = try await makePhoto()
+        try writeSidecar(photo, exposure: 0.2)
+        await doc.load(photo: photo)
+        access.away = true
+        doc.editState.exposureEV = 0.8
+        doc.flushPendingSidecarSave() // queues the away enqueue; it cannot run before the next suspension point
+        access.away = false
+        doc.editState.exposureEV = 0.9
+        doc.flushPendingSidecarSave() // the direct save succeeds first
+        await doc.waitForOfflineSavesForTesting()
+        let row = try await row(photo)
+        XCTAssertNil(row)
+        XCTAssertEqual(doc.sidecarSaveStatus, .ok)
+        XCTAssertNil(doc.sidecarSaveErrorMessage)
+        let onDisk = try JSONDecoder().decode(EditState.self, from: try Data(contentsOf: sidecarURL(photo)))
+        XCTAssertEqual(onDisk.exposureEV, 0.9)
     }
 }

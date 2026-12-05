@@ -36,7 +36,8 @@ struct EditorRailActions: View {
             entry("Redo", Symbol.redo, enabled: EditorRailActionRules.canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal)) { document.redo() }
             entry("Revert", Symbol.revert,
                   enabled: EditorRailActionRules.canRevert(hasImage: hasImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity,
-                                                           loadInFlight: document.isLoadInFlight)) {
+                                                           loadInFlight: document.isLoadInFlight,
+                                                           isSwitchingToOriginal: document.isSwitchingToOriginal)) {
                 document.revertToOriginal()
             }
             entry("History", Symbol.history, on: isHistoryPresented,

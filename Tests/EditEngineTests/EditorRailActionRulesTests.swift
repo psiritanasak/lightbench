@@ -7,6 +7,9 @@ final class EditorRailActionRulesTests: XCTestCase {
         XCTAssertFalse(EditorRailActionRules.canRevert(hasImage: true, isEffectivelyIdentity: true, loadInFlight: false))
         XCTAssertFalse(EditorRailActionRules.canRevert(hasImage: false, isEffectivelyIdentity: false, loadInFlight: false))
         XCTAssertFalse(EditorRailActionRules.canRevert(hasImage: true, isEffectivelyIdentity: false, loadInFlight: true), "a load in flight blocks Revert")
+        XCTAssertFalse(
+            EditorRailActionRules.canRevert(hasImage: true, isEffectivelyIdentity: false, loadInFlight: false, isSwitchingToOriginal: true),
+            "the hot swap to the original blocks Revert (the control looks off, like Undo/Redo)")
     }
 
     func testEnhanceIsBlockedByEachInFlightOperation() {
@@ -62,5 +65,16 @@ final class EditorRailActionRulesTests: XCTestCase {
         XCTAssertTrue(app.contains("canStepHistory(available: document.canUndo, isSwitchingToOriginal: document.isSwitchingToOriginal)"))
         XCTAssertTrue(app.contains("canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal)"))
         XCTAssertTrue(try source("Sources/UI/HistoryPopoverView.swift").contains(".disabled(document.isSwitchingToOriginal)"))
+    }
+
+    /// Revert reads the same switch state on every surface that decides it: the rail button, the View-menu status and the run-time context
+    /// behind Photo > Revert to Original and its key.
+    func testEveryRevertSurfaceReadsTheSwitchState() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+        XCTAssertTrue(try source("Sources/UI/EditorRailActions.swift").contains("isSwitchingToOriginal: document.isSwitchingToOriginal)) {"))
+        let content = try source("Sources/UI/ContentView.swift")
+        XCTAssertEqual(content.components(separatedBy: "EditorRailActionRules.canRevert(").count - 1, 2, "two call sites in ContentView")
+        XCTAssertEqual(content.components(separatedBy: "isSwitchingToOriginal: document.isSwitchingToOriginal").count - 1, 2)
     }
 }

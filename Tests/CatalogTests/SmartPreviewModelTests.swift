@@ -403,6 +403,8 @@ final class SmartPreviewModelTests: XCTestCase {
         XCTAssertEqual(catalog.smartPreviewSnapshot.previewOwnerIDs, [8])
     }
 
+    // Pins the LOG entries only: the published result is also protected by `snapshotGeneration` (each discard / delete-all refreshes after
+    // itself), so a result-level assertion would pass without the log. The log is the second line of defence.
     func testDiscardAndDeleteAllLogTheirOwnerRemovalsForARefreshAlreadyRunning() async throws {
         let photos = try await importPhotos([try writeJPEG("lg1.jpg"), try writeJPEG("lg2.jpg")])
         catalog.buildSmartPreviews(for: photos, automatic: true)
@@ -483,6 +485,23 @@ final class SmartPreviewModelTests: XCTestCase {
         catalog.smartPreviewQueueBusy = false
         await catalog.smartPreviewHousekeepingAfterRun()
         XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path), "the run's end collected it")
+        XCTAssertFalse(catalog.smartPreviews.garbageCollectionSkippedWhileBusy)
+    }
+
+    /// Housekeeping that runs while the queue is STILL busy (another run started) must not collect, and must keep the flag for the run
+    /// that finishes later.
+    func testHousekeepingWhileTheQueueIsStillBusyDoesNotCollectAndKeepsTheFlag() async throws {
+        let strayKey = String(repeating: "5", count: 64)
+        let stray = try catalog.smartPreviews.store.write(Data([9]), forKey: strayKey)
+        catalog.smartPreviewQueueBusy = true
+        _ = await catalog.collectSmartPreviewGarbage() // skipped: sets the flag
+        XCTAssertTrue(catalog.smartPreviews.garbageCollectionSkippedWhileBusy)
+        await catalog.smartPreviewHousekeepingAfterRun() // the queue is busy again
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "no collection while a build may be writing")
+        XCTAssertTrue(catalog.smartPreviews.garbageCollectionSkippedWhileBusy, "the flag waits for the run that finishes")
+        catalog.smartPreviewQueueBusy = false
+        await catalog.smartPreviewHousekeepingAfterRun()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path))
         XCTAssertFalse(catalog.smartPreviews.garbageCollectionSkippedWhileBusy)
     }
 

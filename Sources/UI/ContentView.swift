@@ -625,7 +625,8 @@ struct ContentView: View {
         c.canExport = showLibrary && !exportDisabled
         c.canCompare = EditorRailActionRules.canCompare(hasImage: c.hasOpenImage, isCropping: isCroppingActive, armed: armedModes)
         c.canRevert = EditorRailActionRules.canRevert(
-            hasImage: c.hasOpenImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: c.loadInFlight)
+            hasImage: c.hasOpenImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: c.loadInFlight,
+            isSwitchingToOriginal: document.isSwitchingToOriginal)
         c.compareMode = compareMode
         c.selectedTab = selectedTab
         c.filmstripVisible = isFilmstripVisible
@@ -641,7 +642,8 @@ struct ContentView: View {
             compareMode: compareMode, selectedTab: selectedTab, filmstripVisible: isFilmstripVisible, infoPanelVisible: isInfoPanelVisible,
             canCompare: EditorRailActionRules.canCompare(hasImage: hasImage, isCropping: isCroppingActive, armed: armedModes),
             canRevert: EditorRailActionRules.canRevert(
-                hasImage: hasImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: document.isLoadInFlight),
+                hasImage: hasImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: document.isLoadInFlight,
+                isSwitchingToOriginal: document.isSwitchingToOriginal),
             canExport: showLibrary && !exportDisabled, hasOpenImage: hasImage,
             blocked: anySheetPresented || otherSheetIsPresented || isHistoryPresented)
     }

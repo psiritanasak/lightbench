@@ -68,6 +68,7 @@ struct HistoryPopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(document.isSwitchingToOriginal) // `jumpToHistory` ignores a tap during the hot swap: the row must not look live
         .accessibilityLabel(row.accessibilityText)
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
     }

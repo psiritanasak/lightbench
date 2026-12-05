@@ -32,8 +32,8 @@ struct EditorRailActions: View {
     var body: some View {
         let hasImage = document.currentImage != nil
         VStack(spacing: Theme.Space.px6) {
-            entry("Undo", Symbol.undo, enabled: document.canUndo) { document.undo() }
-            entry("Redo", Symbol.redo, enabled: document.canRedo) { document.redo() }
+            entry("Undo", Symbol.undo, enabled: EditorRailActionRules.canStepHistory(available: document.canUndo, isSwitchingToOriginal: document.isSwitchingToOriginal)) { document.undo() }
+            entry("Redo", Symbol.redo, enabled: EditorRailActionRules.canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal)) { document.redo() }
             entry("Revert", Symbol.revert,
                   enabled: EditorRailActionRules.canRevert(hasImage: hasImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity,
                                                            loadInFlight: document.isLoadInFlight)) {

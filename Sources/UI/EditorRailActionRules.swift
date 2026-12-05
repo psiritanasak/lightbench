@@ -34,6 +34,10 @@ enum EditorRailActionRules {
         hasImage && !isCropping && !armed.any
     }
 
+    /// Undo / Redo: the history must have a step AND the preview -> original hot swap must not be running (the model ignores both
+    /// actions then, so the controls must not look usable). The rail, the Edit menu and the History rows share this one rule.
+    static func canStepHistory(available: Bool, isSwitchingToOriginal: Bool) -> Bool { available && !isSwitchingToOriginal }
+
     /// History needs an open photo.
     static func canShowHistory(hasImage: Bool) -> Bool { hasImage }
 }

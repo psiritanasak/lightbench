@@ -57,6 +57,8 @@ final class SmartPreviewsCenter {
     var deferredBuilds: [(photos: [Photo], automatic: Bool)] = []
     /// Test hook: runs right after maintenance starts (a suspension point inside the window).
     var maintenanceHook: (() async -> Void)?
+    /// A garbage collection was asked for while a build ran (it refuses then): it runs when the queue next finishes.
+    var garbageCollectionSkippedWhileBusy = false
     var snapshotTask: Task<Void, Never>?
     var volumeObservers: [NSObjectProtocol] = []
     var volumeDebounce: Task<Void, Never>?
@@ -299,7 +301,11 @@ extension CatalogModel {
     /// Removes every file in the store no row refers to (and stale temp files). Only while no build runs; the caller holds maintenance.
     @discardableResult
     func collectSmartPreviewGarbageLocked() async -> Int {
-        guard !smartPreviewQueueBusy, let database, let keys = try? await database.referencedSmartPreviewKeys() else { return 0 }
+        guard !smartPreviewQueueBusy else {
+            smartPreviews.garbageCollectionSkippedWhileBusy = true
+            return 0
+        }
+        guard let database, let keys = try? await database.referencedSmartPreviewKeys() else { return 0 }
         let store = smartPreviews.store
         let removed = await Task.detached(priority: .utility) { store.garbageCollect(referencedKeys: keys) }.value
         await cleanUpSidecarSnapshots()
@@ -361,9 +367,17 @@ extension CatalogModel {
 
     private func smartPreviewRunFinished(_ state: SmartPreviewQueueState, automatic: Bool) {
         if let feedback = SmartPreviewFeedback.summary(state, automatic: automatic) { post(feedback) }
-        Task {
-            await refreshSmartPreviewSnapshot()
-            await enforceSmartPreviewCap()
+        Task { await smartPreviewHousekeepingAfterRun() }
+    }
+
+    /// After a build run: the snapshot, the cap, and the garbage collection a busy queue made `collectSmartPreviewGarbageLocked` skip
+    /// (launch housekeeping would otherwise never run in a session that starts with a build, e.g. build-on-import).
+    func smartPreviewHousekeepingAfterRun() async {
+        await refreshSmartPreviewSnapshot()
+        await enforceSmartPreviewCap()
+        if smartPreviews.garbageCollectionSkippedWhileBusy, !smartPreviewQueueBusy {
+            smartPreviews.garbageCollectionSkippedWhileBusy = false
+            await collectSmartPreviewGarbage()
         }
     }
 
@@ -428,6 +442,8 @@ extension CatalogModel {
             } catch {
                 return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t discard the Smart Previews: \(error.localizedDescription)")
             }
+            // Logged like the cap's eviction: a refresh that read the rows before the deletion must not bring the owners back.
+            adjustPreviewOwners(remove: Set(doomed.map(\.photoId)))
             await removeStoreFiles(keys: doomed.map(\.cacheKey))
             await collectSmartPreviewGarbageLocked()
             return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle,
@@ -474,9 +490,11 @@ extension CatalogModel {
             guard !smartPreviewQueueBusy else {
                 return .error(Self.smartPreviewFeedbackTitle, "Smart Previews are being built. Stop or finish that first.")
             }
+            let owners = Set(((try? await database.allSmartPreviews()) ?? []).map(\.photoId))
             do { try await database.deleteAllSmartPreviews() } catch {
                 return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t delete the Smart Previews: \(error.localizedDescription)")
             }
+            adjustPreviewOwners(remove: owners.union(smartPreviewSnapshot.previewOwnerIDs)) // logged: see Discard
             let store = smartPreviews.store
             await Task.detached(priority: .utility) { store.deleteAll() }.value
             // Baselines go too, except those a waiting offline edit still depends on (the prune rule).

@@ -45,4 +45,22 @@ final class EditorRailActionRulesTests: XCTestCase {
         XCTAssertTrue(EditorRailActionRules.canShowHistory(hasImage: true))
         XCTAssertFalse(EditorRailActionRules.canShowHistory(hasImage: false))
     }
+
+    func testUndoRedoAreBlockedDuringTheHotSwap() {
+        XCTAssertTrue(EditorRailActionRules.canStepHistory(available: true, isSwitchingToOriginal: false))
+        XCTAssertFalse(EditorRailActionRules.canStepHistory(available: false, isSwitchingToOriginal: false))
+        XCTAssertFalse(EditorRailActionRules.canStepHistory(available: true, isSwitchingToOriginal: true), "a switch blocks Undo/Redo")
+    }
+
+    func testRailMenuAndHistoryRowsUseTheSwitchRule() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+        let rail = try source("Sources/UI/EditorRailActions.swift")
+        XCTAssertTrue(rail.contains("canStepHistory(available: document.canUndo, isSwitchingToOriginal: document.isSwitchingToOriginal)"))
+        XCTAssertTrue(rail.contains("canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal)"))
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        XCTAssertTrue(app.contains("canStepHistory(available: document.canUndo, isSwitchingToOriginal: document.isSwitchingToOriginal)"))
+        XCTAssertTrue(app.contains("canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal)"))
+        XCTAssertTrue(try source("Sources/UI/HistoryPopoverView.swift").contains(".disabled(document.isSwitchingToOriginal)"))
+    }
 }

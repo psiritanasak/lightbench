@@ -124,12 +124,12 @@ struct PhotoAppApp: App {
                     else if cull.isActive { cull.undo() } else { document.undo() }
                 }
                     .keyboardShortcut("z", modifiers: .command)
-                    .disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive ? !cull.canUndo : !document.canUndo)))
+                    .disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive ? !cull.canUndo : !EditorRailActionRules.canStepHistory(available: document.canUndo, isSwitchingToOriginal: document.isSwitchingToOriginal))))
                 Button("Redo") {
                     if catalog.libraryTextFieldFocused { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) } else { document.redo() }
                 }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive || !document.canRedo)))
+                    .disabled(catalog.editorPopoverOpen || (!catalog.libraryTextFieldFocused && (cull.isActive || !EditorRailActionRules.canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal))))
             }
             // Move between photos without a round-trip through the Library
             // grid. Same pattern as the Edit menu above: the Scene-level

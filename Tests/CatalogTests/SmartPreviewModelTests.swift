@@ -472,6 +472,20 @@ final class SmartPreviewModelTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: looseURL.path))
     }
 
+    func testAGarbageCollectionSkippedWhileTheQueueRunsHappensWhenItFinishes() async throws {
+        let strayKey = String(repeating: "4", count: 64)
+        let stray = try catalog.smartPreviews.store.write(Data([9]), forKey: strayKey)
+        catalog.smartPreviewQueueBusy = true
+        let skipped = await catalog.collectSmartPreviewGarbage()
+        XCTAssertEqual(skipped, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "a busy queue defers it")
+        XCTAssertTrue(catalog.smartPreviews.garbageCollectionSkippedWhileBusy)
+        catalog.smartPreviewQueueBusy = false
+        await catalog.smartPreviewHousekeepingAfterRun()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path), "the run's end collected it")
+        XCTAssertFalse(catalog.smartPreviews.garbageCollectionSkippedWhileBusy)
+    }
+
     func testGarbageCollectionRemovesUnreferencedFilesKeepsReferencedOnesAndRespectsTmp() async throws {
         let photos = try await importPhotos([try writeJPEG("gc.jpg")])
         catalog.buildSmartPreviews(for: photos, automatic: true)

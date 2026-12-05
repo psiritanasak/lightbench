@@ -6,8 +6,9 @@ enum EditorRailActionRules {
     /// Revert to Original. `isEffectivelyIdentity`, not `== .identity`: a RAW photo's `rawDecoderVersionPin` is invisible bookkeeping
     /// set on every open, not a user edit (see `EditState.isEffectivelyIdentity`).
     /// A photo load in flight blocks it too (the open photo is about to change): the rail and the Revert menu item / key share this one rule.
-    static func canRevert(hasImage: Bool, isEffectivelyIdentity: Bool, loadInFlight: Bool) -> Bool {
-        hasImage && !isEffectivelyIdentity && !loadInFlight
+    /// The preview -> original hot swap blocks it too (the model already ignores it then; the control must LOOK off, like Undo/Redo).
+    static func canRevert(hasImage: Bool, isEffectivelyIdentity: Bool, loadInFlight: Bool, isSwitchingToOriginal: Bool = false) -> Bool {
+        hasImage && !isEffectivelyIdentity && !loadInFlight && !isSwitchingToOriginal
     }
 
     /// Enhance is blocked while a photo load, another enhance, or a batch rename is in flight (a second click must not start a second

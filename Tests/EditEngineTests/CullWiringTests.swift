@@ -13,8 +13,8 @@ final class CullWiringTests: XCTestCase {
     func testCommandZRoutesToTheCullUndoWhileCulling() throws {
         let app = try source("Sources/App/PhotoAppApp.swift")
         XCTAssertTrue(app.contains { $0.contains("if cull.isActive { cull.undo() } else { document.undo() }") })
-        XCTAssertTrue(app.contains { $0.contains("cull.isActive ? !cull.canUndo : !document.canUndo") })
-        XCTAssertTrue(app.contains { $0.contains("cull.isActive || !document.canRedo") }, "Redo is off while culling")
+        XCTAssertTrue(app.contains { $0.contains("cull.isActive ? !cull.canUndo : !EditorRailActionRules.canStepHistory(available: document.canUndo, isSwitchingToOriginal: document.isSwitchingToOriginal)") })
+        XCTAssertTrue(app.contains { $0.contains("cull.isActive || !EditorRailActionRules.canStepHistory(available: document.canRedo, isSwitchingToOriginal: document.isSwitchingToOriginal)") }, "Redo is off while culling")
     }
 
     func testEditorNavigationIsOffWhileCulling() throws {

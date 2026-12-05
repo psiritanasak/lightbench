@@ -7,7 +7,7 @@ enum TargetedAdjustmentRules {
         var help: String
     }
 
-    static let geometryHelp = "Reset crop, straighten, perspective, scale and flip first: the pixel under the cursor can only be matched to the "
+    static let geometryHelp = "Reset crop, straighten, rotation, perspective, scale and flip first: the pixel under the cursor can only be matched to the "
         + "control exactly while the photo is not transformed."
 
     /// `isArmed` keeps the button live even when the photo has since become transformed (Undo can bring geometry back), because the

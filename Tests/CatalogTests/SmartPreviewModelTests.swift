@@ -403,6 +403,29 @@ final class SmartPreviewModelTests: XCTestCase {
         XCTAssertEqual(catalog.smartPreviewSnapshot.previewOwnerIDs, [8])
     }
 
+    func testDiscardAndDeleteAllLogTheirOwnerRemovalsForARefreshAlreadyRunning() async throws {
+        let photos = try await importPhotos([try writeJPEG("lg1.jpg"), try writeJPEG("lg2.jpg")])
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntilIdle()
+        let first = try XCTUnwrap(photos[0].id), second = try XCTUnwrap(photos[1].id)
+        let gate = Gate()
+        let calls = Locked(0)
+        catalog.smartPreviews.freshSnapshotProvider = {
+            calls.increment()
+            if calls.value == 1 { await gate.wait() }
+            return SmartPreviewSnapshot(offlinePhotoIDs: [], previewOwnerIDs: [first, second], pending: [:])
+        }
+        let running = Task { await catalog.refreshSmartPreviewSnapshot() }
+        try await waitUntil { gate.isWaiting }
+        await catalog.discardSmartPreviews(for: [photos[0]])
+        XCTAssertTrue(catalog.smartPreviews.adjustLog.contains { $0.remove.contains(first) }, "the discard is in the owner-edit log")
+        let result = await catalog.deleteAllSmartPreviews()
+        XCTAssertEqual(result.kind, .done)
+        XCTAssertTrue(catalog.smartPreviews.adjustLog.contains { $0.remove.contains(second) }, "so is Delete All")
+        gate.open()
+        _ = await running.value
+    }
+
     func testAPreviewRebuiltDuringTheCapsProbeWaitIsNeverEvicted() async throws {
         let ghostID = try await seedCapFixture()
         let gate = Gate()

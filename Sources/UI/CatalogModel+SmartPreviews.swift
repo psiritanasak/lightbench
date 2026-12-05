@@ -428,6 +428,8 @@ extension CatalogModel {
             } catch {
                 return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t discard the Smart Previews: \(error.localizedDescription)")
             }
+            // Logged like the cap's eviction: a refresh that read the rows before the deletion must not bring the owners back.
+            adjustPreviewOwners(remove: Set(doomed.map(\.photoId)))
             await removeStoreFiles(keys: doomed.map(\.cacheKey))
             await collectSmartPreviewGarbageLocked()
             return Feedback(kind: .done, title: Self.smartPreviewFeedbackTitle,
@@ -474,9 +476,11 @@ extension CatalogModel {
             guard !smartPreviewQueueBusy else {
                 return .error(Self.smartPreviewFeedbackTitle, "Smart Previews are being built. Stop or finish that first.")
             }
+            let owners = Set(((try? await database.allSmartPreviews()) ?? []).map(\.photoId))
             do { try await database.deleteAllSmartPreviews() } catch {
                 return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t delete the Smart Previews: \(error.localizedDescription)")
             }
+            adjustPreviewOwners(remove: owners.union(smartPreviewSnapshot.previewOwnerIDs)) // logged: see Discard
             let store = smartPreviews.store
             await Task.detached(priority: .utility) { store.deleteAll() }.value
             // Baselines go too, except those a waiting offline edit still depends on (the prune rule).

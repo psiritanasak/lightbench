@@ -1,20 +1,28 @@
 // Focus stacking, step 2 — adds one aligned frame to the running weighted sum, weighting it by how sharp it is HERE compared with the sharpest
 // frame here.
 //
-//     ratio = s / (m + noiseFloor)          s = this frame's blurred sharpness, m = the largest `s` of any frame (both from `FocusSharpness`)
+//     ratio = s / (m + noiseFloor)          s = this frame's blurred sharpness TIMES its validity, m = the largest `s` of any frame
+//                                           (both from `FocusStackFilter.sharpness`: an invalid pixel has s = 0, so it never raises m)
 //     w     = (ratio^power + floorWeight) * validity            validity = the frame's alpha (0 where the warp left no data)
-//     acc   = (acc.rgb + w * colour,  acc.a + w)                colour = frame.rgb / frame.a (linear, un-premultiplied)
+//     acc   = (acc.rgb + scale * w * colour,  acc.a + scale * w)    colour = frame.rgb / frame.a (linear, un-premultiplied)
 //
 // Why relative to the maximum: it keeps every weight in 0...1 (half-float intermediates cannot hold the raw sharpness powers) and makes the
-// choice independent of how much detail a region has. `noiseFloor` stops a flat region (m ~ 0, where `s` is only sensor noise) from turning
+// choice independent of how much detail a region has. `noiseFloor` stops a flat region (m ~ 0, where `s` is only noise) from turning
 // noise into a confident pick: every frame's ratio is then small and the floor makes them an equal average, which also lowers the noise.
 // `power` > 1 makes the blend favour the sharpest frame without a hard pick (a hard pick leaves halos at depth edges); `floorWeight` keeps the
 // sum above zero wherever any frame is valid. Mirrors `FocusStackMath.weight` / `merge`. `HDRFinalize.cikernel` divides acc.rgb by acc.a.
-kernel vec4 focusAccumulate(__sample acc, __sample frame, __sample sharp, __sample maxSharp, float power, float floorWeight, float noiseFloor) {
+//
+// `scale` (a power of two, `FocusStackFilter.packingScale` = 64, so scaling is exact) lifts the packed sums out of half-float's subnormal range
+// when Core Image keeps a half-float accumulator between passes: without it a dark pixel's w * colour (floorWeight 0.004 x linear 1e-3 = 4e-6) is
+// subnormal and loses several percent. Upper bound: each frame adds at most (1 + 0.004) * scale * colour, so with at most 12 frames
+// (`FocusStackMath.maxFrames`) the packed rgb stays below half-float's 65504 for colours up to 65504 / (12 * 1.004 * 64) = about 85 (linear;
+// 1.0 is white), far above any real extended-range highlight, and the packed alpha is at most 12 * 1.004 * 64 = 771. A scale of 1024, as the
+// HDR merge uses, would overflow already for colours above ~5. The ratio rgb / a, all the finalize step uses, is unchanged by `scale`.
+kernel vec4 focusAccumulate(__sample acc, __sample frame, __sample sharp, __sample maxSharp, float power, float floorWeight, float noiseFloor, float scale) {
     float validity = frame.a;
     if (validity <= 0.0) { return acc; }
     vec3 lin = frame.rgb / validity;
     float ratio = sharp.r / (maxSharp.r + noiseFloor);
-    float w = (pow(max(ratio, 0.0), power) + floorWeight) * validity;
+    float w = (pow(max(ratio, 0.0), power) + floorWeight) * validity * scale;
     return vec4(acc.rgb + w * lin, acc.a + w);
 }

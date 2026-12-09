@@ -504,10 +504,10 @@ final class FocusStackMergeTextTests: XCTestCase {
     }
 
     func testSummaryNamesTheResult() {
-        var outcome = MergeOutcome(url: URL(fileURLWithPath: "/tmp/a-Stack.tiff"), frameCount: 5, referenceName: "c.jpg",
+        var outcome = MergeOutcome(url: URL(fileURLWithPath: "/tmp/a-FocusStack.tiff"), frameCount: 5, referenceName: "c.jpg",
                                    alignment: [.init(name: "a.jpg", inlierCount: 30, matchCount: 40)])
         outcome.mode = .focusStack
-        XCTAssertEqual(MergeModel.summary(outcome), "Created “a-Stack.tiff” from 5 photos (sharpest-part blend, reference: c.jpg), aligned.")
+        XCTAssertEqual(MergeModel.summary(outcome), "Created “a-FocusStack.tiff” from 5 photos (sharpest-part blend, reference: c.jpg), aligned.")
         outcome = MergeOutcome(url: outcome.url, frameCount: 5, referenceName: "c.jpg", alignment: [.init(name: "a.jpg", inlierCount: 5, matchCount: 40)])
         outcome.mode = .focusStack
         XCTAssertTrue(MergeModel.summary(outcome).contains("check the result for ghosting"))

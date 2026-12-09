@@ -218,7 +218,7 @@ final class MergeModel: ObservableObject {
         switch request.kind {
         case .hdr: return "Merge \(request.photos.count) photos to HDR?"
         case .panorama: return "Stitch \(request.photos.count) photos into a panorama?"
-        case .focusStack: return "Stack \(request.photos.count) photos into one sharp photo?"
+        case .focusStack: return "Focus-stack \(request.photos.count) photos into one sharp photo?"
         }
     }
 
@@ -243,7 +243,7 @@ final class MergeModel: ObservableObject {
             return text + ". " + orientationNote
         case .focusStack:
             var text = "The photos are combined into one new photo saved next to “\(first)”, taking each part from the photo where it is sharpest. "
-                + "The originals are not changed. The photos must be the same size and taken from nearly the same spot; things that moved between shots can ghost. "
+                + "The originals are not changed. The photos are used in the order they were taken (by capture time), must be the same size and taken from nearly the same spot; things that moved between shots can ghost. "
                 + "The result is a floating-point TIFF"
             if let bytes = request.estimatedBytes {
                 text += " — roughly \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"

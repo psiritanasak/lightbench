@@ -40,7 +40,7 @@ final class PhotoActionMenuTests: XCTestCase {
     /// Items the busy-flag table covers.
     private let tabled: [PhotoActionID] = [
         .openInEditor, .editKeywords, .editInfo, .copySettings, .pasteSettings, .stackSelected, .unstack, .createVirtualCopy,
-        .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .renameFiles, .locate, .moveToTrash, .collectionMenu
+        .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles, .locate, .moveToTrash, .collectionMenu
     ]
 
     // MARK: Titles and layout
@@ -565,7 +565,7 @@ final class PhotoActionMenuTests: XCTestCase {
     /// Items only the plan puts behind the Library (no old expression named it) or behind cull / the popover (no old surface that
     /// can be reached then names it): added to the old union so the comparison covers the whole model.
     private func planAddition(_ action: PhotoActionID, _ c: PhotoActionContext) -> Bool {
-        let libraryOnly: Set<PhotoActionID> = [.ratingMenu, .flagMenu, .labelMenu, .openInEditor, .clearSelection, .collectionMenu, .locate, .moveToTrash, .stackSelected, .unstack, .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .renameFiles /* A3 */]
+        let libraryOnly: Set<PhotoActionID> = [.ratingMenu, .flagMenu, .labelMenu, .openInEditor, .clearSelection, .collectionMenu, .locate, .moveToTrash, .stackSelected, .unstack, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles /* A3 */]
         let popoverExempt: Set<PhotoActionID> = [.editKeywords, .editInfo, .renameFiles]
         // A3: Rating / Flag / Label are also off behind a Library sheet or a running tool (the menu bar is the first surface reachable then).
         let behindSheet = [PhotoActionID.ratingMenu, .flagMenu, .labelMenu].contains(action) && (c.sheetUp || c.otherSheetIsPresented || c.trashBusy)
@@ -581,7 +581,7 @@ final class PhotoActionMenuTests: XCTestCase {
         case .stackSelected: old = Reference.menuStack(c, t, minimum: 2) || Reference.toolbarStack(c, t, minimum: 2)
         case .unstack: old = Reference.menuStack(c, t, minimum: 1) || Reference.toolbarStack(c, t, minimum: 1)
         case .createVirtualCopy: old = Reference.menuVirtualCopy(c, t) || Reference.cellVirtualCopy(t)
-        case .mergeHDR, .mergePanorama: old = Reference.menuMerge(c, t) || Reference.toolbarMerge(c, t)
+        case .mergeHDR, .mergePanorama, .mergeFocusStack: old = Reference.menuMerge(c, t) || Reference.toolbarMerge(c, t)
         case .writeXMP, .readXMP: old = Reference.menuXMP(c, t) || Reference.toolbarXMP(c, t)
         case .renameFiles: old = Reference.menuRename(c, t) || Reference.toolbarRename(c, t)
         case .locate: old = Reference.toolbarLocate(c, t)
@@ -614,7 +614,7 @@ final class PhotoActionMenuTests: XCTestCase {
     }
 
     private let compared: [PhotoActionID] = [
-        .editKeywords, .editInfo, .pasteSettings, .stackSelected, .unstack, .createVirtualCopy, .mergeHDR, .mergePanorama,
+        .editKeywords, .editInfo, .pasteSettings, .stackSelected, .unstack, .createVirtualCopy, .mergeHDR, .mergePanorama, .mergeFocusStack,
         .writeXMP, .readXMP, .renameFiles, .locate, .moveToTrash, .collectionMenu, .copySettings, .clearSelection, .export,
         .ratingMenu, .flagMenu, .labelMenu, .openInEditor, .makeCover, .removeFromStack, .removeFromLibrary
     ]

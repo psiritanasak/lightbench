@@ -6,7 +6,7 @@ import XCTest
 
 /// Focus stacking on a synthetic scene with KNOWN per-frame focus: a world of small bright/dark blobs split by a wavy boundary into three depth
 /// bands; frame k is sharp in band k and blurred (exactly, blobs widen) in the others; frames also carry focus-breathing (scale) and a shift so alignment
-/// is exercised. The `PROBE` prints are the measured numbers quoted in IMPROVEMENTS.md.
+/// is exercised. The `PROBE` prints are the measured numbers (the parent quotes them in IMPROVEMENTS.md).
 final class FocusStackMergerTests: XCTestCase {
     private static let w = 600, h = 400
     private static let blurPerDepthStep: Float = 2.2
@@ -63,19 +63,26 @@ final class FocusStackMergerTests: XCTestCase {
 
     private static let breathing: [(scale: Float, dx: Float, dy: Float)] = [(0.994, -2.5, 1.5), (1, 0, 0), (1.006, 2, -1.5)]
 
-    private func writeFrame(_ lum: [Float], as name: String) throws -> URL {
-        var rgba = [UInt8](repeating: 255, count: Self.w * Self.h * 4)
-        for i in 0..<(Self.w * Self.h) {
+    /// Writes `lum` (a `width x height` linear luminance image) as `name`: PNG, or (`.jpg`) JPEG with an EXIF capture time `exifSecond` seconds after 10:00:00.
+    private func writeFrame(_ lum: [Float], as name: String, width: Int = FocusStackMergerTests.w, height: Int = FocusStackMergerTests.h, exifSecond: Int? = nil) throws -> URL {
+        var rgba = [UInt8](repeating: 255, count: width * height * 4)
+        for i in 0..<(width * height) {
             let v = min(max(lum[i], 0), 1)
             let tint: [Float] = [1, 0.92, 0.84]
             for c in 0..<3 { rgba[i * 4 + c] = UInt8((HDRMergeMath.srgbEncode(min(v * tint[c], 1)) * 255).rounded()) }
         }
-        let image = try XCTUnwrap(CGImage(width: Self.w, height: Self.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Self.w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        let image = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: Data(rgba) as CFData)!,
                                           decode: nil, shouldInterpolate: false, intent: .defaultIntent))
         let url = folder.appendingPathComponent(name)
-        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(dest, image, nil)
+        let isJPEG = name.hasSuffix(".jpg")
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, (isJPEG ? UTType.jpeg : UTType.png).identifier as CFString, 1, nil))
+        var properties: [CFString: Any] = [:]
+        if isJPEG {
+            properties[kCGImageDestinationLossyCompressionQuality] = 1.0
+            if let exifSecond { properties[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifDateTimeOriginal: String(format: "2024:05:01 10:00:%02d", exifSecond)] }
+        }
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return url
     }
@@ -115,7 +122,7 @@ final class FocusStackMergerTests: XCTestCase {
         let before = try urls.map { try Data(contentsOf: $0) }
         let outcome = try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, into: folder)
         XCTAssertEqual(outcome.mode, .focusStack)
-        XCTAssertEqual(outcome.url.lastPathComponent, "frame0-Stack.tiff")
+        XCTAssertEqual(outcome.url.lastPathComponent, "frame0-FocusStack.tiff")
         XCTAssertEqual(outcome.referenceName, "frame1.png", "the middle frame is the reference")
         XCTAssertEqual(outcome.alignment.count, 2)
         let out = try await readLuma(outcome.url)
@@ -167,9 +174,97 @@ final class FocusStackMergerTests: XCTestCase {
         XCTAssertLessThan(stackError, 0.0045)
     }
 
-    func testTooFewFramesAndMismatchedSizesAreRefused() async throws {
+    private func noTempFiles() throws -> Bool {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(".") }.isEmpty
+    }
+
+    func testTooFewFramesAndAWrongOrientationCountAreRefused() async throws {
         let a = try writeFrame(Self.render(focus: 0, scale: 1, dx: 0, dy: 0), as: "a.png")
         do { _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: [a], into: folder); XCTFail("one frame must be refused") } catch PhotoMergeError.focusStackFrameCount(let n) { XCTAssertEqual(n, 1) }
         do { _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: [a, a], orientations: [.identity], into: folder); XCTFail() } catch PhotoMergeError.orientationCountMismatch {}
+        XCTAssertTrue(try noTempFiles())
+    }
+
+    func testMoreThanTheMaximumIsRefusedBeforeAnythingIsRead() async throws {
+        let a = try writeFrame(Self.render(focus: 0, scale: 1, dx: 0, dy: 0), as: "a.png")
+        let many = Array(repeating: a, count: FocusStackMath.maxFrames + 1)
+        do { _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: many, into: folder); XCTFail() } catch PhotoMergeError.focusStackFrameCount(let n) { XCTAssertEqual(n, FocusStackMath.maxFrames + 1) }
+        XCTAssertTrue(try noTempFiles())
+    }
+
+    func testFramesOfDifferentSizesAreRefusedAndNothingIsLeftBehind() async throws {
+        let a = try writeFrame(Self.render(focus: 0, scale: 1, dx: 0, dy: 0), as: "a.png")
+        let small = try writeFrame([Float](repeating: 0.3, count: 40 * 30), as: "small.png", width: 40, height: 30)
+        let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        do { _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: [a, a, small], into: folder); XCTFail() } catch PhotoMergeError.sizeMismatch(let name) { XCTAssertEqual(name, "small.png") }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), before, "no output and no temp file")
+    }
+
+    func testATruncatedSourceIsRefused() async throws {
+        let good = try writeFrame(Self.render(focus: 0, scale: 1, dx: 0, dy: 0), as: "good.png")
+        let bad = folder.appendingPathComponent("bad.png")
+        try Data(try Data(contentsOf: good).prefix(2000)).write(to: bad)
+        let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        do { _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: [good, bad], into: folder); XCTFail() } catch PhotoMergeError.incompleteSource(let name) { XCTAssertEqual(name, "bad.png") }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), before)
+    }
+
+    func testAFailedAlignmentLeavesNoTempFile() async throws {
+        let flatA = try writeFrame([Float](repeating: 0.3, count: Self.w * Self.h), as: "flatA.png")
+        let flatB = try writeFrame([Float](repeating: 0.5, count: Self.w * Self.h), as: "flatB.png")
+        let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        do { _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: [flatA, flatB], into: folder); XCTFail() } catch PhotoMergeError.alignmentFailed {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), before)
+    }
+
+    /// Frames handed over in a scrambled order are put back in capture-time order: the middle one in TIME is the reference, the output is named after the first SELECTED photo.
+    func testFramesAreOrderedByCaptureTimeAndTheOutputIsNamedAfterTheFirstSelected() async throws {
+        var urls: [URL] = []
+        for (k, name) in [(2, "c_last.jpg"), (0, "b_first.jpg"), (1, "a_mid.jpg")] {
+            let g = Self.breathing[k]
+            urls.append(try writeFrame(Self.render(focus: k, scale: g.scale, dx: g.dx, dy: g.dy), as: name, exifSecond: k * 5))
+        }
+        let outcome = try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, into: folder)
+        XCTAssertEqual(outcome.referenceName, "a_mid.jpg")
+        XCTAssertEqual(outcome.url.lastPathComponent, "c_last-FocusStack.tiff")
+        XCTAssertEqual(outcome.alignment.count, 2)
+        let out = try await readLuma(outcome.url)
+        let truth = Self.render(focus: nil, scale: 1, dx: 0, dy: 0)
+        let inner: (Int, Int) -> Bool = { x, y in x > 30 && x < Self.w - 30 && y > 30 && y < Self.h - 30 }
+        XCTAssertLessThan(meanAbsError(out.luma, truth, where: inner), 0.008, "JPEG frames, scrambled order: measured 0.0062 (PNG frames in order: 0.0039)")
+    }
+
+    // MARK: Opt-in scale measurement (24 MP x 12 frames)
+
+    /// Not part of the normal run (minutes and gigabytes): `TEST_RUNNER_FOCUS_STACK_PERF=1` runs it and prints the peak resident size and the time.
+    func testTwelveFramesOfTwentyFourMegapixelsPerf() async throws {
+        guard ProcessInfo.processInfo.environment["FOCUS_STACK_PERF"] == "1" else { throw XCTSkip("set TEST_RUNNER_FOCUS_STACK_PERF=1") }
+        let w = 6000, h = 4000
+        var base = [Float](repeating: 0.4, count: (w + 80) * (h + 80))
+        var s: UInt64 = 0x9E3779B97F4A7C15
+        func next() -> Float { s = s &* 6364136223846793005 &+ 1442695040888963407; return Float((s >> 33) & 0xFFFF) / 65535 }
+        let bw = w + 80
+        for _ in 0..<400 {
+            let cx = Int(next() * Float(bw)), cy = Int(next() * Float(h + 80)), size = 20 + next() * 40, amp = (next() - 0.5) * 0.6
+            let r = Int(size * 3)
+            for y in max(0, cy - r)..<min(h + 80, cy + r) { for x in max(0, cx - r)..<min(bw, cx + r) {
+                let q = (Float((x - cx) * (x - cx) + (y - cy) * (y - cy))) / (size * size)
+                if q < 9 { base[y * bw + x] += amp * exp(-q) }
+            } }
+        }
+        for i in 0..<base.count { base[i] += (next() - 0.5) * 0.05 }
+        var urls: [URL] = []
+        for k in 0..<FocusStackMath.maxFrames {
+            var lum = [Float](repeating: 0, count: w * h)
+            let ox = 40 + (k - 6) * 3, oy = 40 + (k - 6) * 2
+            for y in 0..<h { for x in 0..<w { lum[y * w + x] = base[(y + oy) * bw + x + ox] } }
+            urls.append(try writeFrame(lum, as: "p\(k).jpg", width: w, height: h, exifSecond: k))
+        }
+        var before = rusage(); getrusage(RUSAGE_SELF, &before)
+        let start = Date()
+        let outcome = try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, into: folder)
+        let seconds = Date().timeIntervalSince(start)
+        var after = rusage(); getrusage(RUSAGE_SELF, &after)
+        print("PROBE focus stack perf: \(FocusStackMath.maxFrames) frames of \(w)x\(h) in \(seconds) s, peak RSS before \(before.ru_maxrss / 1_048_576) MB, after \(after.ru_maxrss / 1_048_576) MB (the process peak includes building the fixture), inliers \(outcome.alignment.map(\.inlierCount))")
     }
 }

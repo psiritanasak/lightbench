@@ -263,4 +263,15 @@ final class WebPExportTests: XCTestCase {
         XCTAssertEqual(name, "IMG_0001")
         XCTAssertEqual(ExportFormat.webp.fileExtension, "webp")
     }
+
+    /// An empty image is an encoder failure naming the photo (not the old size-limit wording, WebP has no size limit).
+    func testAnEmptyImageIsAnEncoderFailureNamingThePhoto() {
+        let empty = CIImage.empty()
+        XCTAssertThrowsError(try PhotoExporter.renderWebP(empty, colorSpace: .sRGB, pathForError: "/photos/a.jpg")) { error in
+            guard case PhotoExportError.encoderFailed(let path, let format) = error else { return XCTFail("wrong error: \(error)") }
+            XCTAssertEqual(path, "/photos/a.jpg")
+            XCTAssertEqual(format, .webp)
+            XCTAssertFalse((error as? LocalizedError)?.errorDescription?.contains("file size limit") ?? true)
+        }
+    }
 }

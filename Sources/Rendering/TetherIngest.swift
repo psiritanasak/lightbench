@@ -42,7 +42,7 @@ enum TetherIngest {
             try await file.download(temp)
         } catch {
             try? FileManager.default.removeItem(at: temp)
-            return .failure(FailureReason("Download failed: \(error.localizedDescription)"))
+            return .failure(FailureReason("Download failed: \(error.localizedDescription)", abandonedByStop: (error as? CameraTetherError) == .stopped))
         }
         let size = environment.fileSize(temp) ?? 0
         if size == 0 || (file.size > 0 && size != file.size) {
@@ -55,7 +55,9 @@ enum TetherIngest {
 
     struct FailureReason: Error, Equatable, Sendable {
         let text: String
-        init(_ text: String) { self.text = text }
+        /// The source's own "stopped" error: the download was abandoned because the session was stopped (not an I/O failure).
+        let abandonedByStop: Bool
+        init(_ text: String, abandonedByStop: Bool = false) { self.text = text; self.abandonedByStop = abandonedByStop }
     }
 
     /// Step 2 (small disk I/O). Names the staged file, creates the date folder and publishes it without ever overwriting. The staged temp

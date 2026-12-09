@@ -306,7 +306,8 @@ final class TetherModel: ObservableObject {
         switch staged {
         case .failure(let reason):
             // Pressing Stop abandons the download in flight: that is not a failure, the photo simply was not downloaded.
-            if pendingFinish != nil { pendingFinish?.notDownloaded += 1; return false }
+            // Only the source's own stop error counts: any other error during a pending stop (a full disk, a vanished source) is real.
+            if pendingFinish != nil, reason.abandonedByStop { pendingFinish?.notDownloaded += 1; return false }
             return fail(file, reason.text)
         case .success(let url): temp = url
         }

@@ -273,6 +273,38 @@ final class TetherIngestTests: XCTestCase {
         XCTAssertTrue(try source("Sources/Rendering/CameraTetherSource.swift").contains("cancelDownload()"))
     }
 
+    func testALateDownloadAfterStopLeavesNoOrphanTempFile() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("TetherLate-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let staging = root.appendingPathComponent(".\(UUID().uuidString).tether.tmp")
+        let key = ObjectIdentifier(root as NSURL)
+        let downloads = PendingDownloads()
+        let outcome = ErrorBox()
+        let waiter = Task {
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    downloads.begin(key, staging: staging, continuation: continuation)
+                }
+            } catch { outcome.value = error }
+        }
+        for _ in 0..<400 where outcome.value == nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+            if !(downloads.hasEntry(key)) { continue }
+            break
+        }
+        // Stop: the continuation is resumed with the stop error, the staging entry stays.
+        for continuation in downloads.stopAll() { continuation.resume(throwing: CameraTetherError.stopped) }
+        await waiter.value
+        XCTAssertEqual(outcome.value as? CameraTetherError, .stopped)
+        // The camera ignores the cancel and finishes writing the file afterwards.
+        try Data("late".utf8).write(to: staging)
+        XCTAssertTrue(fm.fileExists(atPath: staging.path))
+        XCTAssertNil(downloads.complete(key), "nobody is waiting any more")
+        XCTAssertFalse(fm.fileExists(atPath: staging.path), "the orphan temp file is removed")
+    }
+
     func testOnlyOurOwnTempNamesAreSweptAndOnlyWhenOldEnough() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("TetherSweep-\(UUID().uuidString)", isDirectory: true)
@@ -726,10 +758,9 @@ final class TetherModelTests: XCTestCase {
     func testAStopDuringTheDownloadIsNotAFailure() async throws {
         let gate = DownloadGate()
         startSession()
-        struct Abandoned: Error {}
         let file = TetherRemoteFile(id: "cut", name: "cut.jpg", size: 2, captureDate: nil, download: { _ in
             await gate.wait()
-            throw Abandoned()   // what a camera source does when Stop abandons the transfer
+            throw CameraTetherError.stopped   // what a camera source does when Stop abandons the transfer
         })
         fake.emit(.newFile(file))
         try await waitUntil(model.isIngesting)
@@ -741,6 +772,26 @@ final class TetherModelTests: XCTestCase {
         XCTAssertEqual(model.feedback?.kind, .incomplete)
         XCTAssertTrue(model.feedback?.message.contains("1 photo had not been downloaded") == true, model.feedback?.message ?? "")
         XCTAssertFalse(model.feedback?.message.contains("failed") == true)
+    }
+
+    func testADifferentErrorDuringAPendingStopIsStillAFailure() async throws {
+        let gate = DownloadGate()
+        startSession()
+        struct DiskFull: Error {}
+        let file = TetherRemoteFile(id: "full", name: "full.jpg", size: 2, captureDate: nil, download: { _ in
+            await gate.wait()
+            throw DiskFull()
+        })
+        fake.emit(.newFile(file))
+        try await waitUntil(model.isIngesting)
+        model.stop()
+        gate.open()
+        try await waitUntil(model.feedback != nil)
+        XCTAssertEqual(model.failedCount, 1)
+        XCTAssertEqual(catalog.postedFeedback.first?.kind, .error, "a real I/O error is shown")
+        XCTAssertEqual(model.feedback?.kind, .incomplete)
+        XCTAssertTrue(model.feedback?.message.contains("1 failed") == true, model.feedback?.message ?? "")
+        XCTAssertFalse(model.feedback?.message.contains("had not been downloaded") == true)
     }
 
     func testStopBeforeTheSourceHasFinishedStartingStopsItAndIgnoresEverythingAfter() async throws {
@@ -788,5 +839,14 @@ final class DownloadGate: @unchecked Sendable {
             if lock.withLock({ isOpen }) { return }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
+    }
+}
+
+private final class ErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Error?
+    var value: Error? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }

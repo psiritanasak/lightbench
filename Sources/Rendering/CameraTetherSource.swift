@@ -174,7 +174,9 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
     private func download(_ file: ICCameraFile, from camera: ICCameraDevice, to staging: URL) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // The stopped check and the registration are ONE critical section inside `PendingDownloads`: a Stop that lands in between can
-            // never leave a registered continuation nobody resumes, nor send a request to a closing session.
+            // never leave a registered continuation nobody resumes. A Stop that lands after the registration but before the request is
+            // sent still reaches a closing session (UNVERIFIED on hardware); the kept staging entry lets `complete` remove a file the
+            // camera writes late.
             guard downloads.begin(ObjectIdentifier(file), staging: staging, continuation: continuation) else {
                 continuation.resume(throwing: CameraTetherError.stopped)
                 return

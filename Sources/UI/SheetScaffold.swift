@@ -175,7 +175,7 @@ extension SheetScaffold where Leading == EmptyView {
 
 /// Keeps a sheet with a scrolling body inside its window. A sheet cannot be taller than the window it hangs from (the part below is
 /// clipped, and the pinned footer with Cancel / Export goes with it), so a fixed scroll height of 480 pt made the Export sheet about
-/// 590 pt tall in the default 536 pt window. The body's height is therefore shrunk to what the window leaves, never below `minimum`.
+/// 590 pt tall in the default 536 pt window. The body's height is therefore shrunk to what the window leaves, never below `minimum`. Fitting the default 536 pt window is the goal; at the 412 pt minimum window only the Export sheet fits (the other three keep a usable list height, so their footer can fall below the window there: known, not fixed).
 enum SheetFitting {
     /// The sheet around its scrolling body: title, footer, padding and spacing (measured about 110 pt on the Export sheet), the gap between
     /// the top of the window and the sheet (52 pt, measured in a 536 pt window) and a margin of 20 pt.

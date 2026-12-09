@@ -7,8 +7,8 @@ struct RecentlyDeletedSheetView: View {
     @ObservedObject var model: RecentlyDeletedModel
     let onDone: () -> Void
 
-    /// The list's maximum height: 420 pt, shrunk to fit the window (the 245 pt around it, including a four-line explanation, is an ESTIMATE from the view code, not measured with rows).
-    @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 200, chrome: 245)
+    /// The list's maximum height: 420 pt, shrunk to fit the window (the 260 pt around it, including a four-line explanation, comes from an offscreen replica of the non-list content, about +-10 pt, not measured on the real sheet).
+    @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 200, chrome: 260)
 
     @State private var confirmEmpty = false
 

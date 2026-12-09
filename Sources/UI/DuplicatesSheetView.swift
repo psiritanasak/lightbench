@@ -8,8 +8,8 @@ struct DuplicatesSheetView: View {
     @ObservedObject var model: DuplicatesModel
     let onDone: () -> Void
 
-    /// The groups list's maximum height: 420 pt, shrunk to fit the window (the 330 pt around it, including the row below the list, is an ESTIMATE from the view code, not measured with rows).
-    @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 220, chrome: 330)
+    /// The groups list's maximum height: 420 pt, shrunk to fit the window (the 355 pt around it, including the row below the list and its 52 pt window gap and 20 pt margin, comes from an offscreen replica of the non-list content, about +-10 pt, not measured on the real sheet; the 160 pt floor keeps the list usable).
+    @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 160, chrome: 355)
 
     @State private var confirmAll = false
 
@@ -50,7 +50,7 @@ struct DuplicatesSheetView: View {
                             ForEach(model.groups) { group in groupRow(group) }
                         }
                     }
-                    .frame(minHeight: 220, maxHeight: listMaxHeight)
+                    .frame(minHeight: 160, maxHeight: listMaxHeight)
                     HStack {
                         Text("\(model.groups.count) group\(model.groups.count == 1 ? "" : "s")").font(.caption).foregroundStyle(Theme.textSecondary)
                         Spacer()

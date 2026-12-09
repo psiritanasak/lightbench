@@ -8,8 +8,8 @@ struct PeopleSheetView: View {
     @ObservedObject var model: FacesModel
     let onDone: () -> Void
 
-    /// The people list/detail height: 360 pt, shrunk to fit the window (`SheetFitting`; the 310 pt of text and footer around it is an ESTIMATE from the view code).
-    @State private var listHeight = SheetFitting.scrollHeight(preferred: 360, windowHeight: SheetFitting.parentWindowHeight, chrome: 310)
+    /// The people list/detail height: 360 pt, shrunk to fit the window (`SheetFitting`; the 330 pt of text and footer around it comes from an offscreen replica of the non-list content, about +-10 pt, not measured on the real sheet).
+    @State private var listHeight = SheetFitting.scrollHeight(preferred: 360, windowHeight: SheetFitting.parentWindowHeight, chrome: 330)
 
     @State private var nameText = ""
     @State private var selectedPersonNameSeen: String?

@@ -445,7 +445,7 @@ final class ExportColorSpaceTests: XCTestCase {
 
     func testEachProfileIsEmbeddedForEveryFormat() throws {
         let expected: [(ExportColorSpace, String)] = [(.sRGB, "sRGB"), (.displayP3, "Display P3"), (.adobeRGB, "Adobe RGB")]
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             for (space, fragment) in expected {
                 let url = dir.appendingPathComponent("\(space.rawValue).\(format.fileExtension)")
                 try PhotoExporter.write(try p3Patch(), format: format, quality: 0.9, colorSpace: space, to: url)
@@ -531,7 +531,7 @@ final class ExportSettingsStoreTests: XCTestCase {
     }
 
     func testUnknownEnumValueResetsOnlyThatField() {
-        defaults.set(Data(#"{"format":"avif","quality":0.5,"namingTemplate":"{seq}"}"#.utf8), forKey: ExportSettingsStore.key)
+        defaults.set(Data(#"{"format":"webp","quality":0.5,"namingTemplate":"{seq}"}"#.utf8), forKey: ExportSettingsStore.key)
         let loaded = ExportSettingsStore(defaults: defaults).load()
         XCTAssertEqual(loaded.format, .jpeg)
         XCTAssertEqual(loaded.quality, 0.5, accuracy: 0.0001)

@@ -171,6 +171,7 @@ struct ExportOptionsView: View {
                         valueDescription: { "\(Int($0 * 100))%" }
                     )
                     .accessibilityLabel("\(exportModel.settings.format.label) quality")
+                    .accessibilityHint(exportModel.settings.format == .avif ? ExportSheetRules.avifNotice : "")
                     if exportModel.settings.format == .avif {
                         Text(ExportSheetRules.avifNotice)
                             .font(.caption)

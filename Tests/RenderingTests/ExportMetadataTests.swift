@@ -71,7 +71,7 @@ final class ExportMetadataTests: XCTestCase {
 
     func testExportedPixelsAndOrientationTagAgreeSoViewersDoNotRotateTwice() async throws {
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             for policy in ExportMetadataPolicy.allCases {
                 let url = try await export(photo, format: format, policy: policy)
                 let props = try properties(of: url)
@@ -88,7 +88,7 @@ final class ExportMetadataTests: XCTestCase {
 
     func testAllKeepsEverythingTheSourceHad() async throws {
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let props = try properties(of: try await export(photo, format: format, policy: .all))
             XCTAssertNotNil(dictionary(kCGImagePropertyGPSDictionary, in: props), "\(format) keeps GPS")
             XCTAssertEqual(dictionary(kCGImagePropertyTIFFDictionary, in: props)?[kCGImagePropertyTIFFMake as String] as? String, "TestMake")
@@ -100,7 +100,7 @@ final class ExportMetadataTests: XCTestCase {
 
     func testWithoutLocationDropsOnlyThePlace() async throws {
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let url = try await export(photo, format: format, policy: .withoutLocation)
             let props = try properties(of: url)
             XCTAssertNil(dictionary(kCGImagePropertyGPSDictionary, in: props), "\(format) GPS")
@@ -115,7 +115,7 @@ final class ExportMetadataTests: XCTestCase {
 
     func testNoneDropsAllDescriptiveMetadataButKeepsTheProfile() async throws {
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let url = try await export(photo, format: format, policy: .none)
             let props = try properties(of: url)
             XCTAssertNil(dictionary(kCGImagePropertyGPSDictionary, in: props), "\(format) GPS")
@@ -157,7 +157,7 @@ final class ExportMetadataTests: XCTestCase {
         ]] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         let photo = Photo(id: 2, path: url.path, filename: "author.png", fileSize: nil, importedAt: Date())
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let none = try properties(of: try await export(photo, format: format, policy: .none))
             let blob = "\(none)"
             XCTAssertFalse(blob.contains("Jane"), "\(format) .none leaked the author/copyright: \(blob)")

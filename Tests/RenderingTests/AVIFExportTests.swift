@@ -92,6 +92,11 @@ final class AVIFExportTests: XCTestCase {
             var pixel = [UInt8](repeating: 0, count: 4)
             CIContext().render(CIImage(cgImage: decoded), toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 16, y: 16, width: 1, height: 1),
                                format: .RGBA8, colorSpace: srgb)
+            if format == .avif {
+                // The written file must not carry an alpha plane (readers show it differently): it decodes as an opaque image.
+                let opaque: [CGImageAlphaInfo] = [.none, .noneSkipFirst, .noneSkipLast]
+                XCTAssertTrue(opaque.contains(decoded.alphaInfo), "AVIF decodes with no alpha (got \(decoded.alphaInfo.rawValue))")
+            }
             return pixel.map(Int.init)
         }
         let jpeg = try readBack(.jpeg), avif = try readBack(.avif)

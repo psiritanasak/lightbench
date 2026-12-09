@@ -192,11 +192,13 @@ struct ExportSettingsStore {
     /// exists it is migrated ONCE: every field is kept EXCEPT the metadata policy, which takes the new (privacy-
     /// preserving) default, because a stored `all` is just the old default; whoever really wants all metadata chooses
     /// it again (the sheet shows the policy and warns that `All metadata` includes the location). v1 is left untouched.
-    func load(avifWritable: Bool = AVIFSupport.isWritable) -> ExportSettings {
+    /// `avifWritable` is an autoclosure: the AVIF probe (a real encode, about 190 ms cold, measured) runs only when a stored format
+    /// is AVIF, never at an ordinary launch.
+    func load(avifWritable: @autoclosure () -> Bool = AVIFSupport.isWritable) -> ExportSettings {
         if let data = defaults.data(forKey: Self.key) {
             var stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
             // A remembered format this machine cannot write (AVIF from another OS, or after a downgrade) resets that field only.
-            if !ExportFormat.availableCases(avifWritable: avifWritable).contains(stored.format) { stored.format = ExportSettings().format }
+            if stored.format == .avif, !avifWritable() { stored.format = ExportSettings().format }
             return stored
         }
         guard let legacy = defaults.data(forKey: Self.legacyKey),

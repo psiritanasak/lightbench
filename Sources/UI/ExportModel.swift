@@ -33,6 +33,8 @@ final class ExportModel: ObservableObject {
     init(store: ExportSettingsStore = ExportSettingsStore()) {
         self.store = store
         self.settings = store.load()
+        // The AVIF probe (a real encode, about 190 ms cold) runs in the background so the first Export sheet does not wait for it.
+        Task.detached(priority: .utility) { _ = AVIFSupport.isWritable }
     }
 
     /// Opens the format/quality/resize options sheet. The destination

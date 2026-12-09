@@ -89,7 +89,7 @@ final class InfoEmbeddingTests: XCTestCase {
 
     func testWritersEmitIPTCTIFFAndXMPForEveryFormat() async throws {
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let url = try await PhotoExporter.export(photo, editState: .identity, to: dir, settings: settings(format, "i-\(format.rawValue)"), info: info)
             let w = try read(url)
             XCTAssertEqual(w.iptcTitle, info.title, "\(format) IPTC ObjectName")
@@ -175,7 +175,7 @@ final class InfoEmbeddingTests: XCTestCase {
     func testNonePolicyAndToggleOffEmbedNoneOfTheInfo() async throws {
         let photo = try makeSource(format: .png, name: "pngsrc", png: [kCGImagePropertyPNGDescription: "Source note"])
         let markers = ["T\u{00E9}tle", "Line1", "Jane Doe", "2026 Jane"]
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let none = try await PhotoExporter.export(photo, editState: .identity, to: dir, settings: settings(format, "n-\(format.rawValue)", metadata: .none), info: info)
             let noneRead = try read(none)
             for marker in markers { XCTAssertFalse(noneRead.everything.contains(marker), "\(format) none leaked \(marker)") }
@@ -196,7 +196,7 @@ final class InfoEmbeddingTests: XCTestCase {
         let long = PhotoInfo(title: String(repeating: "t", count: 256), caption: String(repeating: "c", count: 2000),
                              creator: String(repeating: "a", count: 256), copyright: String(repeating: "r", count: 512))
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let url = try await PhotoExporter.export(photo, editState: .identity, to: dir, settings: settings(format, "long-\(format.rawValue)"), info: long)
             let w = try read(url)
             XCTAssertEqual(w.iptcTitle, long.title, "\(format) IPTC title")

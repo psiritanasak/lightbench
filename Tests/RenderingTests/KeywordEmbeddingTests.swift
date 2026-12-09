@@ -96,7 +96,7 @@ final class KeywordEmbeddingTests: XCTestCase {
 
     func testWritersEmitIPTCAndXMPForEveryFormat() async throws {
         let photo = try makeSource()
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.availableCases {
             let url = try await PhotoExporter.export(
                 photo, editState: .identity, to: dir,
                 settings: ExportSettings(format: format, namingTemplate: "kw-\(format.rawValue)"), keywords: hard

@@ -277,11 +277,11 @@ final class ExportExtrasTests: XCTestCase {
         XCTAssertEqual(store.load().maxFileSizeKB, ExportSettings.maximumFileSizeKB)
     }
 
-    func testTheLimitAppliesToLossyRenderedFormatsOnly() {
+    func testTheLimitAppliesToJPEGAndHEICRenderedExportsOnly() {
         for format in ExportFormat.allCases {
             var s = ExportSettings(format: format)
             s.maxFileSizeKB = 200
-            XCTAssertEqual(s.sizeLimitBytes, format.isLossy ? 200 * 1024 : nil, "\(format)")
+            XCTAssertEqual(s.sizeLimitBytes, format.supportsSizeLimit ? 200 * 1024 : nil, "\(format)")
         }
         var original = ExportSettings(kind: .original)
         original.maxFileSizeKB = 200

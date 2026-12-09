@@ -171,3 +171,17 @@ extension SheetScaffold where Leading == EmptyView {
                   leading: { EmptyView() }, content: content)
     }
 }
+
+/// Keeps a sheet with a scrolling body inside its window. A sheet cannot be taller than the window it hangs from (the part below is
+/// clipped, and the pinned footer with Cancel / Export goes with it), so a fixed scroll height of 480 pt made the Export sheet about
+/// 590 pt tall in the default 536 pt window. The body's height is therefore shrunk to what the window leaves, never below `minimum`.
+enum SheetFitting {
+    /// The sheet around its scrolling body: title, footer, padding and spacing (measured about 110 pt on the Export sheet), the gap between
+    /// the top of the window and the sheet (52 pt, measured in a 536 pt window) and a margin of 20 pt.
+    static let chrome: CGFloat = 182
+
+    static func scrollHeight(preferred: CGFloat, windowHeight: CGFloat?, minimum: CGFloat = 160) -> CGFloat {
+        guard let windowHeight, windowHeight.isFinite, windowHeight > 0 else { return preferred }
+        return min(preferred, max(minimum, windowHeight - chrome))
+    }
+}

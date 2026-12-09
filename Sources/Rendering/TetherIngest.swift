@@ -16,11 +16,16 @@ enum TetherIngest {
     /// Disk reads, injectable so tests can fake a short download or a camera date.
     struct Environment: Sendable {
         var fileSize: @Sendable (URL) -> Int64?
-        /// The capture wall clock (UTC digits) of a downloaded file; `fallback` is a real instant.
-        var captureDate: @Sendable (_ file: URL, _ fallback: Date) -> Date
+        /// The capture wall clock (UTC digits) of a downloaded file: its own EXIF date first, then the date the source reported (a real
+        /// instant, re-expressed as wall clock), then the file's own date.
+        var captureDate: @Sendable (_ file: URL, _ reported: Date?) -> Date
         static let live = Environment(
             fileSize: { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? Int64 },
-            captureDate: { CaptureDate.read(from: $0, fallback: $1) }
+            captureDate: { file, reported in
+                if let exif = CaptureDate.exifDate(from: file) { return exif }
+                if let reported { return CaptureDate.wallClockDate(fromInstant: reported) }
+                return CaptureDate.read(from: file, fallback: Date())
+            }
         )
     }
 
@@ -65,7 +70,7 @@ enum TetherIngest {
         case .success(let compiled): template = compiled
         case .failure(let error): return .failed(error.errorDescription ?? "The name template is not valid.")
         }
-        let captured = environment.captureDate(staged, file.captureDate ?? Date())
+        let captured = environment.captureDate(staged, file.captureDate)
         let base: String
         switch namer.baseName(for: file.name, template: template, captureDate: captured) {
         case .success(let rendered): base = rendered

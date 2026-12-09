@@ -64,14 +64,16 @@ final class AlertSitesTests: XCTestCase {
     func testEverySheetIsKnownToTheToastPause() throws {
         let all = try codeLines()
         let found = all.mapValues { $0.filter { $0.contains(".sheet(") }.count }.filter { $0.value > 0 }
-        XCTAssertEqual(found.values.reduce(0, +), 11, "list the new sheet in ContentView.anySheetPresented, then update this count")
+        XCTAssertEqual(found.values.reduce(0, +), 12, "list the new sheet in ContentView.anySheetPresented, then update this count")
         XCTAssertEqual(found["ImportCopyDialogModifier.swift"], 1)
+        XCTAssertEqual(found["TetherDialogModifier.swift"], 1, "the Tether sheet; catalog.tetherSheetPresented is in ContentView.anySheetPresented")
         XCTAssertEqual(found["SmartPreviewBanner.swift"], 1, "the offline-edit conflict sheet; document.offlineConflict is in ContentView.anySheetPresented")
         XCTAssertEqual(found["PasteSyncSheet.swift"], 1, "the Paste Settings sheet (Sync Settings); pendingTargets is in ContentView.anySheetPresented")
         let lines = try XCTUnwrap(all["ContentView.swift"])
         let start = try XCTUnwrap(lines.firstIndex { $0.contains("var anySheetPresented") })
         let body = lines[start...].prefix(8).joined(separator: "\n")
         XCTAssertTrue(body.contains("catalog.importCopySheetPresented"), "the Copy Photos sheet pauses the toast clock")
+        XCTAssertTrue(body.contains("catalog.tetherSheetPresented"), "the Tether sheet pauses the toast clock")
         XCTAssertTrue(body.contains("pasteModel.pendingTargets"), "the Paste Settings sheet pauses the toast clock")
         XCTAssertTrue(body.contains("document.offlineConflict"), "the offline-edit conflict sheet pauses the toast clock")
     }

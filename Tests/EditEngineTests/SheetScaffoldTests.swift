@@ -160,7 +160,7 @@ final class SheetScaffoldTests: XCTestCase {
     /// The nine sheet views (one per `.sheet(` site; `AlertSitesTests` pins that count). A new sheet must use `SheetScaffold` and be added here.
     private static let sheetFiles = [
         "KeywordSheetView", "InfoSheetView", "PasteSyncSheet", "RecentlyDeletedSheetView", "DuplicatesSheetView", "AutoStackSheetView", "PeopleSheetView",
-        "RenameSheetView", "ImportCopyDialogModifier", "ExportOptionsView", "SmartPreviewBanner",
+        "RenameSheetView", "ImportCopyDialogModifier", "TetherDialogModifier", "ExportOptionsView", "SmartPreviewBanner",
     ]
 
     private func uiSource(_ name: String) throws -> String {

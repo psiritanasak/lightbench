@@ -99,9 +99,8 @@ final class TetherModel: ObservableObject {
     func chooseSourceFolder() {
         guard !isRunning else { return }
         guard let folder = chooseFolder("Choose the folder your camera software saves new photos into.", "Choose", false) else { return }
-        sourceFolder = folder
-        sheetError = TetherIngest.destinationProblem(destination ?? URL(fileURLWithPath: "/nonexistent-tether-destination"), source: folder)
-        if sheetError != nil { sourceFolder = nil }
+        sheetError = destination.flatMap { TetherIngest.destinationProblem($0, source: folder) }
+        sourceFolder = sheetError == nil ? folder : nil
     }
 
     func chooseDestination() {
@@ -288,9 +287,10 @@ final class TetherModel: ObservableObject {
             // The file is safely in the destination; only the Library row is missing (a later import of the folder adds it).
             return fail(file, "Saved as \u{201C}\(url.lastPathComponent)\u{201D} but could not be added to the Library: \(error.localizedDescription)")
         }
+        await showNewest(url, catalog: catalog)
+        // Counted once the photo is saved, in the Library AND shown, so a status that says "added" is true in every respect.
         receivedCount += 1
         lastName = url.lastPathComponent
-        await showNewest(url, catalog: catalog)
         return true
     }
 

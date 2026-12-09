@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The three widths of a sheet (`Theme.Metrics.sheet*Width`): small 460 (a short form), medium 580 (options or a list), large 780 (a
@@ -169,5 +170,24 @@ extension SheetScaffold where Leading == EmptyView {
          onDismiss: @escaping () -> Void, onPrimary: @escaping () -> Void = {}, @ViewBuilder content: () -> Content) {
         self.init(title: title, size: size, height: height, status: status, actions: actions, onDismiss: onDismiss, onPrimary: onPrimary,
                   leading: { EmptyView() }, content: content)
+    }
+}
+
+/// Keeps a sheet with a scrolling body inside its window. A sheet cannot be taller than the window it hangs from (the part below is
+/// clipped, and the pinned footer with Cancel / Export goes with it), so a fixed scroll height of 480 pt made the Export sheet about
+/// 590 pt tall in the default 536 pt window. The body's height is therefore shrunk to what the window leaves, never below `minimum`. Fitting the default 536 pt window is the goal; at the 412 pt minimum window only the Export sheet fits (the other three keep a usable list height, so their footer can fall below the window there: known, not fixed).
+enum SheetFitting {
+    /// The sheet around its scrolling body: title, footer, padding and spacing (measured about 110 pt on the Export sheet), the gap between
+    /// the top of the window and the sheet (52 pt, measured in a 536 pt window) and a margin of 20 pt.
+    static let chrome: CGFloat = 182
+
+    /// The height of the window a sheet hangs from: the main window (a sheet's parent), not whichever window is key (Preferences, the
+    /// shortcuts window). Nil when there is none.
+    @MainActor static var parentWindowHeight: CGFloat? { (NSApp.mainWindow ?? NSApp.keyWindow)?.frame.height }
+
+    /// `chrome` defaults to the Export sheet's measurement; a sheet with more text around its scroll area passes a larger ESTIMATE (not measured).
+    static func scrollHeight(preferred: CGFloat, windowHeight: CGFloat?, minimum: CGFloat = 160, chrome: CGFloat = SheetFitting.chrome) -> CGFloat {
+        guard let windowHeight, windowHeight.isFinite, windowHeight > 0 else { return preferred }
+        return min(preferred, max(minimum, windowHeight - chrome))
     }
 }

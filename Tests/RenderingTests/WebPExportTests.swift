@@ -182,19 +182,16 @@ final class WebPExportTests: XCTestCase {
         XCTAssertLessThan(sizes[0], sizes[1], "\(sizes)")
     }
 
-    func testWebPTagsANonSRGBColourSpaceAndLeavesSRGBUntagged() throws {
-        for space in [ExportColorSpace.displayP3, .adobeRGB] {
+    func testWebPTagsEveryOutputColourSpace() throws {
+        for space in ExportColorSpace.allCases {
             let url = dir.appendingPathComponent("cs-\(space.rawValue).webp")
             try PhotoExporter.write(try gradient(), format: .webp, quality: 0.8, colorSpace: space, to: url)
             let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
             let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
             let profile = props["ProfileName"] as? String ?? ""
-            XCTAssertTrue(profile.contains(space == .displayP3 ? "Display P3" : "Adobe RGB"), "\(space): \"\(profile)\"")
+            let fragment = space == .displayP3 ? "Display P3" : space == .adobeRGB ? "Adobe RGB" : "sRGB"
+            XCTAssertTrue(profile.contains(fragment), "\(space): \"\(profile)\"")
         }
-        let url = dir.appendingPathComponent("srgb.webp")
-        try PhotoExporter.write(try gradient(), format: .webp, quality: 0.8, colorSpace: .sRGB, to: url)
-        let data = try Data(contentsOf: url)
-        XCTAssertNil(data.range(of: Data("ICCP".utf8)), "sRGB is WebP's default: no profile chunk")
     }
 
     func testWebPCarriesTheMetadataPolicy() throws {

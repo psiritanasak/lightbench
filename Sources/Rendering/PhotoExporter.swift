@@ -656,8 +656,9 @@ enum PhotoExporter {
         context.render(image, toBitmap: &pixels, rowBytes: width * 4, bounds: CGRect(x: extent.minX, y: extent.minY, width: CGFloat(width), height: CGFloat(height)),
                        format: .RGBA8, colorSpace: outputColorSpace)
         WebPEncoder.unpremultiply(&pixels)
-        // sRGB is WebP's default when no profile is present, so only another space is tagged (an sRGB tag would cost about 3 KB a file).
-        let icc: Data? = colorSpace == .sRGB ? nil : outputColorSpace.copyICCData() as Data?
+        // The profile is embedded for every output space (sRGB too, about 3 KB), like the other formats: every reader then sees the same
+        // tagged file, and the colour-space tests treat all formats alike.
+        let icc: Data? = outputColorSpace.copyICCData() as Data?
         return WebPRendered(
             pixels: pixels, width: width, height: height, icc: icc,
             chunks: WebPMetadata.chunks(from: image.properties, pixelWidth: width, pixelHeight: height)

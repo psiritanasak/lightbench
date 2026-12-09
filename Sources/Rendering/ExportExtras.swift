@@ -3,7 +3,8 @@ import Foundation
 
 /// What an export produces: the photo RENDERED with its edits into a chosen format (everything the Export sheet offers),
 /// or the ORIGINAL file copied byte for byte. A separate setting, deliberately NOT an `ExportFormat` case: many places
-/// loop over `ExportFormat.allCases` expecting a format an image can be encoded to.
+/// loop over the formats (`ExportFormat.availableCases`: the ones this machine can write) expecting a format an image can be
+/// encoded to.
 enum ExportKind: String, CaseIterable, Identifiable, Sendable, Codable {
     case rendered, original
 

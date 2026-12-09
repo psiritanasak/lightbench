@@ -569,7 +569,7 @@ final class MergeWiringTests: XCTestCase {
         XCTAssertFalse(PhotoActionMenu.isEnabled(.renameFiles, target: target, context: merging), "Rename Files")
         XCTAssertTrue(app.contains("renameModel.isPresentingSheet || catalog.mergeBusy"), "Undo Rename")
         let sheets = try text("Sources/UI/DuplicatesSheetView.swift")
-        XCTAssertEqual(sheets.components(separatedBy: "catalog.mergeBusy").count - 1, 8, "keyword, info, duplicates, people and Auto Stack sheets block on a merge, and so do the XMP, Trash and Copy Photos dialogs")
+        XCTAssertEqual(sheets.components(separatedBy: "catalog.mergeBusy").count - 1, 9, "keyword, info, duplicates, people and Auto Stack sheets block on a merge, and so do the XMP, Trash, Copy Photos and Tether dialogs")
         XCTAssertTrue(sheets.contains("MergeDialogModifier(") && sheets.contains("model: catalog.merge,"))
         let model = try text("Sources/UI/CatalogModel.swift")
         XCTAssertTrue(model.contains("faces.isWorking || mergeBusy"), "batch rename must not start under a merge")

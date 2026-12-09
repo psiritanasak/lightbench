@@ -41,7 +41,10 @@ struct ContentView: View {
     /// The same checks for Copy Photos into Library…, which must not count ITS OWN busy flag (it would refuse its own run).
     private var importCopyProviders: RenameProviders { providers(includingTrash: true, includingImportCopy: false) }
 
-    private func providers(includingTrash: Bool, includingImportCopy: Bool = true) -> RenameProviders {
+    /// The same checks for Tether…, which must not count ITS OWN busy flag.
+    private var tetherProviders: RenameProviders { providers(includingTrash: true, includingTether: false) }
+
+    private func providers(includingTrash: Bool, includingImportCopy: Bool = true, includingTether: Bool = true) -> RenameProviders {
         RenameProviders(
             openPhotoPath: { document.currentURL?.path },
             busyReason: {
@@ -58,7 +61,8 @@ struct ContentView: View {
                     isXMPBusy: catalog.xmpBusy,
                     isBackupBusy: catalog.backupBusy,
                     isTrashBusy: includingTrash && catalog.trashBusy,
-                    isImportCopyBusy: includingImportCopy && catalog.importCopyBusy
+                    isImportCopyBusy: includingImportCopy && catalog.importCopyBusy,
+                    isTetherBusy: includingTether && catalog.tetherBusy
                 ).reason
             }
         )
@@ -1329,7 +1333,8 @@ struct ContentView: View {
         // reasonable time (measured: this split is what fixed it).
         mainContent
             .modifier(LibraryToolSheetsModifier(
-                catalog: catalog, blocked: otherSheetIsPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders
+                catalog: catalog, blocked: otherSheetIsPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders,
+                tetherProviders: tetherProviders, openTetheredPhoto: openTetheredPhoto
             ))
             .sheet(isPresented: $exportModel.isPresentingOptions) {
                 ExportOptionsView(
@@ -1370,6 +1375,7 @@ struct ContentView: View {
                 onCancel: { kind in
                     if kind == .export { exportModel.cancelExport() }
                     if kind == .smartPreviews { catalog.cancelSmartPreviews() }
+                    if kind == .tether { catalog.tether.stop() }
                 }
             ))
     }
@@ -1394,12 +1400,20 @@ struct ContentView: View {
         )
     }
 
+    /// Tether…: opens a just-arrived photo in the Editor, like `Open…`. False (the photo is only selected) when that is not safe right now.
+    private func openTetheredPhoto(_ url: URL) -> Bool {
+        guard !cull.isActive, !document.isLoadInFlight, !renameModel.isWorking else { return false }
+        showLibrary = false
+        Task { await document.load(from: url) }
+        return true
+    }
+
     /// True while any sheet this view hosts is up: a macOS sheet is its own window, so a toast cannot sit above it and its clock pauses instead.
     /// Every `.sheet(` in `Sources/UI` must be listed here (`AlertSitesTests` counts them). Known gap: the folder panels (`NSOpenPanel`), which are not sheets: the clock keeps running under those.
     private var anySheetPresented: Bool {
         exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
-            || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented
+            || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented
             || pasteModel.pendingTargets != nil || document.offlineConflict != nil
     }
 

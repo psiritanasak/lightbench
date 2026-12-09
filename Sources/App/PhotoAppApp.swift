@@ -362,6 +362,13 @@ struct PhotoAppApp: App {
                         cull.isActive || !showLibrary || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.duplicatesSheetPresented
                             || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || renameModel.isWorking || renameModel.isPresentingSheet || document.isLoadInFlight
                     )
+                // Library-only; only REQUESTS (`TetherDialogModifier` drops it while another sheet is up). No default shortcut.
+                Button("Tether…") { catalog.tetherRequested = true }
+                    .disabled(
+                        cull.isActive || !showLibrary || catalog.tetherSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.duplicatesSheetPresented
+                            || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.mergeBusy || catalog.fileToolBusy
+                            || renameModel.isWorking || renameModel.isPresentingSheet || document.isLoadInFlight
+                    )
                 Divider()
                 Menu(PhotoActionMenu.title(.mergeMenu)) {
                     // Library-only; only REQUESTS (`MergeDialogModifier` drops it while another sheet is up). Needs 2+ visible selected photos.

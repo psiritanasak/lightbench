@@ -79,6 +79,6 @@ final class ActivityItemTests: XCTestCase {
         XCTAssertEqual(ActivityItem.ordered(mixed).map(\.kind), [.export, .enhance, .merge, .trash, .importCopy])
         let twice = ActivityItem.ordered([.copying(done: 1, total: 4), .copying(done: 2, total: 4)])
         XCTAssertEqual(twice, [.copying(done: 2, total: 4)])
-        XCTAssertEqual(ActivityItem.Kind.allCases.map(\.rawValue), ["export", "enhance", "importFolders", "merge", "xmp", "trash", "backup", "importCopy", "smartPreviews"])
+        XCTAssertEqual(ActivityItem.Kind.allCases.map(\.rawValue), ["export", "enhance", "importFolders", "merge", "xmp", "trash", "backup", "importCopy", "smartPreviews", "tether"])
     }
 }

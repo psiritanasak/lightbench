@@ -258,6 +258,11 @@ final class CatalogModel: ObservableObject {
     @Published var dropImportBusy = false
     /// The Copy Photos setup sheet is up (set by `ImportCopyModel`, exactly while its `setup` is non-nil): the toast clock pauses under it.
     @Published var importCopySheetPresented = false
+    /// Tether… (see `TetherModel`): `tetherRequested` is set by the Library menu, `TetherDialogModifier` performs it. `tetherBusy` is true only while
+    /// a photo is being downloaded and added (a running session between photos does not block other tools); `tetherSheetPresented` while the sheet is up.
+    @Published var tetherRequested = false
+    @Published var tetherBusy = false
+    @Published var tetherSheetPresented = false
 
     /// Folder paths marked "Watch for New Photos" (see `CatalogModel+WatchedFolders.swift`); persisted in `AppPreferences.watchedFolderPaths`.
     @Published var watchedFolderPaths: Set<String> = []
@@ -280,12 +285,13 @@ final class CatalogModel: ObservableObject {
     @Published var postedFeedback: [Feedback] = []
     func post(_ feedback: Feedback) { postedFeedback.append(feedback) }
     /// A file tool (XMP read/write, Move to Trash, Copy Photos) is up or running: the menus that act on the selection's files wait for it.
-    var fileToolBusy: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy }
+    var fileToolBusy: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy || tetherBusy }
     let xmp = XMPModel()
     let trash = TrashModel()
     /// "Create Virtual Copy" (Photo menu, grid cell menu).
     let virtualCopies = VirtualCopyModel()
     let importCopy = ImportCopyModel()
+    let tether = TetherModel()
     /// Catalog backup / restore (see `CatalogBackupModel`): the File menu sets `backupRequested`; `CatalogBackupDialogModifier` performs it.
     /// `backupBusy` mirrors "a restore confirmation is up or a backup is being written".
     @Published var backupRequested: CatalogBackupModel.Kind?
@@ -1765,7 +1771,7 @@ final class CatalogModel: ObservableObject {
     /// `toolSheetIsBusy` without the drop import's OWN flag: what the drop import itself checks, so a running import does not refuse itself
     /// (the same pattern as Trash leaving `isTrashBusy` out of its own providers).
     var toolSheetIsBusyExceptDropImport: Bool {
-        keywordSheetPhotoIDs != nil || infoSheetPhotoIDs != nil || duplicatesSheetPresented || recentlyDeletedPresented || recentlyDeleted.isWorking || duplicates.isScanning || peopleSheetPresented || autoStackSheetPresented || autoStack.isWorking || faces.isWorking || mergeBusy || xmpBusy || trashBusy || importCopyBusy || backupBusy
+        keywordSheetPhotoIDs != nil || infoSheetPhotoIDs != nil || duplicatesSheetPresented || recentlyDeletedPresented || recentlyDeleted.isWorking || duplicates.isScanning || peopleSheetPresented || autoStackSheetPresented || autoStack.isWorking || faces.isWorking || mergeBusy || xmpBusy || trashBusy || importCopyBusy || tetherBusy || tetherSheetPresented || backupBusy
     }
 
     /// The People sheet's scan: finds faces in the photos the Library is currently drawing from, then regroups ALL stored faces.

@@ -76,7 +76,7 @@ enum CaptureDate {
         return date
     }
 
-    private static func exifDate(from url: URL) -> Date? {
+    static func exifDate(from url: URL) -> Date? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         else { return nil }

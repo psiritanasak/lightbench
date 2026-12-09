@@ -492,6 +492,36 @@ final class MergeModelTests: XCTestCase {
 }
 
 /// Pins the wiring that cannot be driven by clicks here: the menu items exist, are Library-only, and every other tool is blocked meanwhile.
+@MainActor
+final class FocusStackMergeTextTests: XCTestCase {
+    func testSelectionLimitsTitleAndMenuName() {
+        XCTAssertNotNil(MergeModel.selectionProblem(.focusStack, count: 1))
+        XCTAssertNil(MergeModel.selectionProblem(.focusStack, count: 2))
+        XCTAssertNil(MergeModel.selectionProblem(.focusStack, count: FocusStackMath.maxFrames))
+        XCTAssertNotNil(MergeModel.selectionProblem(.focusStack, count: FocusStackMath.maxFrames + 1))
+        XCTAssertEqual(PhotoActionMenu.title(.mergeFocusStack), "Merge to Focus Stack…")
+        XCTAssertTrue(PhotoActionMenu.submenuItems(.mergeMenu).contains(.mergeFocusStack))
+    }
+
+    func testConfirmationTextStatesTheOrderRuleAndThatLargeStacksTakeTime() {
+        let request = MergeModel.Request(kind: .focusStack, photos: [], estimatedBytes: nil)
+        let text = MergeModel.confirmationMessage(request)
+        XCTAssertTrue(text.contains("capture-time order (by file name when a capture time is missing)"))
+        XCTAssertTrue(text.contains("Large stacks may take several minutes."))
+        XCTAssertEqual(MergeModel.confirmationTitle(request), "Focus-stack 0 photos into one sharp photo?")
+    }
+
+    func testSummaryNamesTheResult() {
+        var outcome = MergeOutcome(url: URL(fileURLWithPath: "/tmp/a-FocusStack.tiff"), frameCount: 5, referenceName: "c.jpg",
+                                   alignment: [.init(name: "a.jpg", inlierCount: 30, matchCount: 40)])
+        outcome.mode = .focusStack
+        XCTAssertEqual(MergeModel.summary(outcome), "Created “a-FocusStack.tiff” from 5 photos (sharpest-part blend, reference: c.jpg), aligned.")
+        outcome = MergeOutcome(url: outcome.url, frameCount: 5, referenceName: "c.jpg", alignment: [.init(name: "a.jpg", inlierCount: 5, matchCount: 40)])
+        outcome.mode = .focusStack
+        XCTAssertTrue(MergeModel.summary(outcome).contains("check the result for ghosting"))
+    }
+}
+
 final class MergeWiringTests: XCTestCase {
     private func text(_ relative: String) throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -503,7 +533,8 @@ final class MergeWiringTests: XCTestCase {
         let app = try text("Sources/App/PhotoAppApp.swift")
         XCTAssertTrue(app.contains("Button(PhotoActionMenu.title(.mergeHDR)) { actions.perform(.run(.mergeHDR), clicked: nil) }"))
         XCTAssertTrue(app.contains("Button(PhotoActionMenu.title(.mergePanorama)) { actions.perform(.run(.mergePanorama), clicked: nil) }"))
-        for id in ["mergeHDR", "mergePanorama"] {
+        XCTAssertTrue(app.contains("Button(PhotoActionMenu.title(.mergeFocusStack)) { actions.perform(.run(.mergeFocusStack), clicked: nil) }"))
+        for id in ["mergeHDR", "mergePanorama", "mergeFocusStack"] {
             XCTAssertTrue(app.contains(".disabled(!PhotoActionMenu.isEnabled(.\(id), target: actionTarget, context: actionContext))"), id)
         }
         // The rules the scene now reads: Library only, 2+ VISIBLE photos, not while a merge runs, not in the Editor or while culling.
@@ -512,7 +543,7 @@ final class MergeWiringTests: XCTestCase {
         target.visibleCount = 1
         XCTAssertFalse(PhotoActionMenu.isEnabled(.mergeHDR, target: target, context: PhotoActionContext()))
         target.visibleCount = 2
-        for id in [PhotoActionID.mergeHDR, .mergePanorama] {
+        for id in [PhotoActionID.mergeHDR, .mergePanorama, .mergeFocusStack] {
             XCTAssertTrue(PhotoActionMenu.isEnabled(id, target: target, context: PhotoActionContext()))
             var context = PhotoActionContext()
             context.mode = .editor
@@ -551,6 +582,7 @@ final class MergeWiringTests: XCTestCase {
         let performer = try text("Sources/UI/PhotoActionPerformer.swift")
         XCTAssertTrue(performer.contains("catalog.mergeRequested = .hdr"))
         XCTAssertTrue(performer.contains("catalog.mergeRequested = .panorama"))
+        XCTAssertTrue(performer.contains("catalog.mergeRequested = .focusStack"))
         // The enabled state reads `visibleCount` (the selected photos the grid SHOWS, the set the merge acts on), not the raw count.
         var target = PhotoActionTarget()
         target.count = 3

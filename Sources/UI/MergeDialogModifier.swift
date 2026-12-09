@@ -28,6 +28,9 @@ struct MergeDialogModifier: ViewModifier {
                 case .panorama:
                     Button("Stitch — Crop to Fill") { model.confirm(request, option: .panorama(crop: true), catalog: catalog) }
                     Button("Stitch — Keep Edges") { model.confirm(request, option: .panorama(crop: false), catalog: catalog) }
+                case .focusStack:
+                    Button("Focus stack — Auto-align") { model.confirm(request, option: .focusStack(align: true), catalog: catalog) }
+                    Button("Focus stack — Tripod (no alignment)") { model.confirm(request, option: .focusStack(align: false), catalog: catalog) }
                 }
                 Button("Cancel", role: .cancel) { model.cancel() }
             } message: { request in

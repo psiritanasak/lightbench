@@ -12,7 +12,7 @@ import Foundation
 enum PhotoActionID: String, CaseIterable, Sendable {
     case openInEditor, ratingMenu, flagMenu, labelMenu, collectionMenu, editKeywords, editInfo, copySettings, pasteSettings
     case stackMenu, stackSelected, unstack, makeCover, removeFromStack, createVirtualCopy
-    case mergeMenu, mergeHDR, mergePanorama, metadataMenu, writeXMP, readXMP
+    case mergeMenu, mergeHDR, mergePanorama, mergeFocusStack, metadataMenu, writeXMP, readXMP
     case buildSmartPreviews, discardSmartPreviews
     case renameFiles, locate, removeFromLibrary, moveToTrash, export, clearSelection
 }
@@ -143,6 +143,7 @@ enum PhotoActionMenu {
         case .mergeMenu: return "Merge"
         case .mergeHDR: return "Merge to HDR…"
         case .mergePanorama: return "Merge to Panorama…"
+        case .mergeFocusStack: return "Merge to Focus Stack…"
         case .metadataMenu: return "Metadata"
         case .writeXMP: return "Write Metadata to XMP…"
         case .readXMP: return "Read Metadata from XMP…"
@@ -181,7 +182,7 @@ enum PhotoActionMenu {
     static func submenuItems(_ action: PhotoActionID) -> [PhotoActionID] {
         switch action {
         case .stackMenu: return [.stackSelected, .unstack, .makeCover, .removeFromStack]
-        case .mergeMenu: return [.mergeHDR, .mergePanorama]
+        case .mergeMenu: return [.mergeHDR, .mergePanorama, .mergeFocusStack]
         case .metadataMenu: return [.writeXMP, .readXMP]
         default: return []
         }
@@ -269,7 +270,7 @@ enum PhotoActionMenu {
             // Editor while it is offline: that preview is what the Editor is showing.
             return library && t.visibleCount > 0 && !c.smartPreviewQueueBusy && !c.trashBusy && !c.sheetUp
                 && !(t.isOpenPhoto && t.offlineCount > 0)
-        case .mergeHDR, .mergePanorama:
+        case .mergeHDR, .mergePanorama, .mergeFocusStack:
             return library && t.visibleCount >= 2 && SmartPreviewGate.canMerge(offlineCount: t.offlineCount) && !c.mergeBusy && !c.sheetUp && !renameBusy && !c.loadInFlight
                 && !c.otherSheetIsPresented
         case .writeXMP, .readXMP:

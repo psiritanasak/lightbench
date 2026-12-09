@@ -124,7 +124,7 @@ final class PhotoActionWiringTests: XCTestCase {
         let photo = String(app[photoStart..<libraryStart])
         let library = String(app[libraryStart...])
         let moved = ["Find Duplicates…", "Auto Stack…", "People…", "Recently Deleted…", "Move Rejected to Trash…", "Undo Rename",
-                     ".mergeHDR", ".mergePanorama", ".writeXMP", ".readXMP", ".renameFiles"]
+                     ".mergeHDR", ".mergePanorama", ".mergeFocusStack", ".writeXMP", ".readXMP", ".renameFiles"]
         for needle in moved {
             XCTAssertTrue(library.contains(needle), "\(needle) is in the Library menu")
             XCTAssertFalse(photo.contains(needle), "\(needle) left the Photo menu")
@@ -158,7 +158,7 @@ final class PhotoActionWiringTests: XCTestCase {
 
     func testThePhotoMenuTakesTitleAndEnabledStateFromTheModelAndRunsThroughThePerformer() throws {
         let app = try source("Sources/App/PhotoAppApp.swift")
-        let ids = ["copySettings", "pasteSettings", "createVirtualCopy", "stackSelected", "unstack", "mergeHDR", "mergePanorama",
+        let ids = ["copySettings", "pasteSettings", "createVirtualCopy", "stackSelected", "unstack", "mergeHDR", "mergePanorama", "mergeFocusStack",
                    "writeXMP", "readXMP", "renameFiles", "editKeywords", "editInfo"]
         for id in ids {
             XCTAssertTrue(app.contains("PhotoActionMenu.title(.\(id))"), id)

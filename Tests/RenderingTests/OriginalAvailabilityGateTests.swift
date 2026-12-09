@@ -192,6 +192,14 @@ final class OriginalAvailabilityGateTests: XCTestCase {
         XCTAssertTrue(outputIsEmpty())
     }
 
+    func testFocusStackRefusesAnOfflineOriginal() async {
+        do {
+            _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: [source, source], into: out, availabilityProbe: offline)
+            XCTFail("expected a refusal")
+        } catch { assertOffline(error) }
+        XCTAssertTrue(outputIsEmpty())
+    }
+
     func testPanoramaRefusesAnOfflineOriginal() async {
         do {
             _ = try await PanoramaMerger.mergePanorama(sourceURLs: [source, source], into: out, availabilityProbe: offline)
@@ -237,7 +245,8 @@ final class OriginalAvailabilityGateTests: XCTestCase {
             ("PhotoExporter", "static func exportOriginalGuarded(", "OriginalAvailabilityGuard.require("),
             ("PhotoEnhancer", "static func enhance(", "OriginalAvailabilityGuard.require("),
             ("PhotoMerger", "static func mergeHDR(", "OriginalAvailabilityGuard.require("),
-            ("PanoramaMerger", "static func mergePanorama(", "OriginalAvailabilityGuard.require(")
+            ("PanoramaMerger", "static func mergePanorama(", "OriginalAvailabilityGuard.require("),
+            ("FocusStackMerger", "static func mergeFocusStack(", "OriginalAvailabilityGuard.require(")
         ]
         for item in cases {
             let function = try body(of: item.declaration, in: try source(item.file))

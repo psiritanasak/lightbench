@@ -51,7 +51,7 @@ final class CullWiringTests: XCTestCase {
         var context = PhotoActionContext()
         context.hasCopiedSettings = true
         context.hasOpenImage = true
-        let ids: [PhotoActionID] = [.copySettings, .pasteSettings, .createVirtualCopy, .stackSelected, .unstack, .mergeHDR, .mergePanorama,
+        let ids: [PhotoActionID] = [.copySettings, .pasteSettings, .createVirtualCopy, .stackSelected, .unstack, .mergeHDR, .mergePanorama, .mergeFocusStack,
                                     .writeXMP, .readXMP, .renameFiles, .editKeywords, .editInfo]
         for id in ids { XCTAssertTrue(PhotoActionMenu.isEnabled(id, target: target, context: context), "\(id) is on in the Library") }
         context.mode = .cull

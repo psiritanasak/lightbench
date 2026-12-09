@@ -164,7 +164,7 @@ final class PhotoActionMenuTests: XCTestCase {
 
     func testAMultiSelection() {
         let context = library
-        for action in [PhotoActionID.stackSelected, .unstack, .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .renameFiles, .locate,
+        for action in [PhotoActionID.stackSelected, .unstack, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles, .locate,
                        .moveToTrash, .editKeywords, .editInfo, .pasteSettings, .createVirtualCopy, .copySettings, .collectionMenu] {
             XCTAssertTrue(enabled(action, selection, context), "\(action)")
         }
@@ -235,12 +235,12 @@ final class PhotoActionMenuTests: XCTestCase {
     }
 
     func testEachBusyFlagAgainstItsExpectedTable() {
-        let osp: Set<PhotoActionID> = [.editKeywords, .editInfo, .stackSelected, .unstack, .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .moveToTrash]
+        let osp: Set<PhotoActionID> = [.editKeywords, .editInfo, .stackSelected, .unstack, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .moveToTrash]
         let toolBusy = osp.union([.pasteSettings, .createVirtualCopy, .renameFiles])
-        let sheetUp: Set<PhotoActionID> = [.editInfo, .pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .renameFiles]
+        let sheetUp: Set<PhotoActionID> = [.editInfo, .pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles]
         let cases: [(String, (inout PhotoActionContext) -> Void, Set<PhotoActionID>)] = [
             ("loadInFlight", { $0.loadInFlight = true },
-             [.pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .renameFiles, .moveToTrash]),
+             [.pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles, .moveToTrash]),
             ("renameWorking", { $0.renameWorking = true },
              osp.union([.openInEditor, .pasteSettings, .createVirtualCopy, .mergeHDR, .renameFiles])),
             ("renameSheet", { $0.renameSheet = true },
@@ -298,7 +298,7 @@ final class PhotoActionMenuTests: XCTestCase {
         var context = library
         context.mode = .editor
         for action in [PhotoActionID.openInEditor, .ratingMenu, .flagMenu, .labelMenu, .collectionMenu, .stackSelected, .unstack,
-                       .mergeHDR, .mergePanorama, .writeXMP, .readXMP, .locate, .moveToTrash, .clearSelection,
+                       .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .locate, .moveToTrash, .clearSelection,
                        .renameFiles /* A3: Library only */] {
             XCTAssertFalse(enabled(action, selection, context), "\(action)")
         }

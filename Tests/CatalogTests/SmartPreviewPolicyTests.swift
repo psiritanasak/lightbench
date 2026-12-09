@@ -357,10 +357,11 @@ final class SmartPreviewPolicyTests: XCTestCase {
         some.offlineCount = 1
         var all = none
         all.offlineCount = 3
-        for action in [PhotoActionID.export, .mergeHDR, .mergePanorama] { XCTAssertTrue(enabled(action, none), "\(action)") }
+        for action in [PhotoActionID.export, .mergeHDR, .mergePanorama, .mergeFocusStack] { XCTAssertTrue(enabled(action, none), "\(action)") }
         XCTAssertTrue(enabled(.export, some))
         XCTAssertFalse(enabled(.mergeHDR, some))
         XCTAssertFalse(enabled(.mergePanorama, some))
+        XCTAssertFalse(enabled(.mergeFocusStack, some))
         XCTAssertFalse(enabled(.export, all))
         XCTAssertFalse(enabled(.mergeHDR, all))
     }

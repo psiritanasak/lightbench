@@ -8,6 +8,10 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
     from: 7.0.0
+  # libwebp (BSD-3-Clause), the WebP ENCODER: ImageIO cannot write WebP on any macOS. A wrapper package that builds Google's C sources.
+  libwebp:
+    url: https://github.com/SDWebImage/libwebp-Xcode
+    exactVersion: 1.6.0
 
 targets:
   PhotoApp:
@@ -73,6 +77,7 @@ targets:
         com.apple.security.files.user-selected.read-write: true
     dependencies:
       - package: GRDB
+      - package: libwebp
 
   PhotoAppTests:
     type: bundle.unit-test

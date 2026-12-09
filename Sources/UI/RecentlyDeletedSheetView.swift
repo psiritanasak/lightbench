@@ -7,6 +7,9 @@ struct RecentlyDeletedSheetView: View {
     @ObservedObject var model: RecentlyDeletedModel
     let onDone: () -> Void
 
+    /// The list's maximum height: 420 pt, shrunk to fit the window (the 200 pt around it is an ESTIMATE).
+    @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 200, chrome: 200)
+
     @State private var confirmEmpty = false
 
     var body: some View {
@@ -26,7 +29,7 @@ struct RecentlyDeletedSheetView: View {
                         ForEach(model.unreadable) { item in unreadableView(item) }
                     }
                 }
-                .frame(minHeight: 200, maxHeight: 420)
+                .frame(minHeight: 200, maxHeight: listMaxHeight)
             }
         }
         .task { await model.load(catalog: catalog) }

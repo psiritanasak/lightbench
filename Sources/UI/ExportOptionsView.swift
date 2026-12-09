@@ -376,8 +376,8 @@ struct ExportOptionsView: View {
     }
 
     /// The scroll area's height when the options do not fit: 480 pt, shrunk to what the window leaves (`SheetFitting`). Read once, when the
-    /// sheet is built: the window cannot be resized while a sheet is up.
-    @State private var scrollHeight = SheetFitting.scrollHeight(preferred: 480, windowHeight: NSApp.keyWindow?.frame.height)
+    /// sheet is built (the window is not re-measured if it is resized while the sheet is up).
+    @State private var scrollHeight = SheetFitting.scrollHeight(preferred: 480, windowHeight: SheetFitting.parentWindowHeight)
 
     /// The options when they fit; otherwise the same options in a scroll view, so the footer (Cancel / Export) is pinned and can never end
     /// up below the bottom of a small window (the watermark section made the sheet taller).

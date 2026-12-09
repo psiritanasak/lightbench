@@ -8,6 +8,9 @@ struct PeopleSheetView: View {
     @ObservedObject var model: FacesModel
     let onDone: () -> Void
 
+    /// The people list/detail height: 360 pt, shrunk to fit the window (`SheetFitting`; the 290 pt of text and footer around it is an ESTIMATE).
+    @State private var listHeight = SheetFitting.scrollHeight(preferred: 360, windowHeight: SheetFitting.parentWindowHeight, chrome: 290)
+
     @State private var nameText = ""
     @State private var selectedPersonNameSeen: String?
     @State private var pendingDelete: PersonSummary?
@@ -38,7 +41,7 @@ struct PeopleSheetView: View {
                 Divider()
                 detail.frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(height: 360)
+            .frame(height: listHeight)
         }
         .task { await model.reload() }
         .onChange(of: model.selection) { _, _ in

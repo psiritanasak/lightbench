@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The three widths of a sheet (`Theme.Metrics.sheet*Width`): small 460 (a short form), medium 580 (options or a list), large 780 (a
@@ -180,7 +181,12 @@ enum SheetFitting {
     /// the top of the window and the sheet (52 pt, measured in a 536 pt window) and a margin of 20 pt.
     static let chrome: CGFloat = 182
 
-    static func scrollHeight(preferred: CGFloat, windowHeight: CGFloat?, minimum: CGFloat = 160) -> CGFloat {
+    /// The height of the window a sheet hangs from: the main window (a sheet's parent), not whichever window is key (Preferences, the
+    /// shortcuts window). Nil when there is none.
+    @MainActor static var parentWindowHeight: CGFloat? { (NSApp.mainWindow ?? NSApp.keyWindow)?.frame.height }
+
+    /// `chrome` defaults to the Export sheet's measurement; a sheet with more text around its scroll area passes a larger ESTIMATE (not measured).
+    static func scrollHeight(preferred: CGFloat, windowHeight: CGFloat?, minimum: CGFloat = 160, chrome: CGFloat = SheetFitting.chrome) -> CGFloat {
         guard let windowHeight, windowHeight.isFinite, windowHeight > 0 else { return preferred }
         return min(preferred, max(minimum, windowHeight - chrome))
     }

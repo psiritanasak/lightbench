@@ -8,6 +8,9 @@ struct DuplicatesSheetView: View {
     @ObservedObject var model: DuplicatesModel
     let onDone: () -> Void
 
+    /// The groups list's maximum height: 420 pt, shrunk to fit the window (the 260 pt around it is an ESTIMATE).
+    @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 220, chrome: 260)
+
     @State private var confirmAll = false
 
     private var rejectCount: Int { model.rejectable(model.groups.idsToReject).reject.count }
@@ -47,7 +50,7 @@ struct DuplicatesSheetView: View {
                             ForEach(model.groups) { group in groupRow(group) }
                         }
                     }
-                    .frame(minHeight: 220, maxHeight: 420)
+                    .frame(minHeight: 220, maxHeight: listMaxHeight)
                     HStack {
                         Text("\(model.groups.count) group\(model.groups.count == 1 ? "" : "s")").font(.caption).foregroundStyle(Theme.textSecondary)
                         Spacer()

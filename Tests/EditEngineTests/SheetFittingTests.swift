@@ -17,7 +17,8 @@ final class SheetFittingTests: XCTestCase {
     }
 
     func testTheMinimumWindowStillGetsAUsableScrollArea() {
-        XCTAssertEqual(SheetFitting.scrollHeight(preferred: 480, windowHeight: 360), 178)
+        // 412 pt is about the smallest window frame (the content minimum is 360 pt plus the title bar).
+        XCTAssertEqual(SheetFitting.scrollHeight(preferred: 480, windowHeight: 412), 230)
         XCTAssertEqual(SheetFitting.scrollHeight(preferred: 480, windowHeight: 100), 160, "never below the minimum")
     }
 
@@ -31,8 +32,21 @@ final class SheetFittingTests: XCTestCase {
     func testTheExportSheetUsesTheFittedHeight() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let view = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportOptionsView.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("SheetFitting.scrollHeight(preferred: 480, windowHeight: NSApp.keyWindow?.frame.height)"))
+        XCTAssertTrue(view.contains("SheetFitting.scrollHeight(preferred: 480, windowHeight: SheetFitting.parentWindowHeight)"))
+        XCTAssertFalse(view.contains("NSApp.keyWindow"), "the sheet's parent is the main window, not whichever window is key")
         XCTAssertTrue(view.contains("ScrollView { options }.frame(height: scrollHeight)"))
         XCTAssertFalse(view.contains(".frame(height: 480)"), "a literal scroll height would clip the footer in a small window")
+    }
+
+    /// The other sheets with a tall list use the fitted height instead of a literal.
+    func testPeopleDuplicatesAndRecentlyDeletedUseTheFittedHeight() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ f: String) throws -> String { try String(contentsOf: root.appendingPathComponent("Sources/UI/" + f), encoding: .utf8) }
+        let people = try source("PeopleSheetView.swift")
+        XCTAssertTrue(people.contains(".frame(height: listHeight)")); XCTAssertFalse(people.contains(".frame(height: 360)"))
+        for f in ["DuplicatesSheetView.swift", "RecentlyDeletedSheetView.swift"] {
+            let text = try source(f)
+            XCTAssertTrue(text.contains("maxHeight: listMaxHeight"), f); XCTAssertFalse(text.contains("maxHeight: 420"), f)
+        }
     }
 }

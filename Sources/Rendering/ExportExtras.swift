@@ -3,7 +3,8 @@ import Foundation
 
 /// What an export produces: the photo RENDERED with its edits into a chosen format (everything the Export sheet offers),
 /// or the ORIGINAL file copied byte for byte. A separate setting, deliberately NOT an `ExportFormat` case: many places
-/// loop over `ExportFormat.allCases` expecting a format an image can be encoded to.
+/// loop over the formats (`ExportFormat.availableCases`: the ones this machine can write) expecting a format an image can be
+/// encoded to.
 enum ExportKind: String, CaseIterable, Identifiable, Sendable, Codable {
     case rendered, original
 
@@ -141,9 +142,12 @@ enum ExportSheetRules {
     /// Every control that changes the rendered picture or its metadata. Only the file name applies to an original.
     static func renderControlsEnabled(kind: ExportKind) -> Bool { kind == .rendered }
 
-    /// The size limit is a JPEG/HEIC rendered-export option.
+    /// Shown under the quality slider for AVIF: the encoder is slow (about 2 s for a 24-megapixel photo, measured) and cannot do 100%.
+    static let avifNotice = "AVIF encodes slowly (about 2 seconds for a 24-megapixel photo). 100% is written as 98%: the system encoder cannot do 100%."
+
+    /// The size limit is a JPEG/HEIC rendered-export option (an AVIF encode is too slow for the quality search).
     static func sizeLimitAvailable(_ settings: ExportSettings) -> Bool {
-        settings.kind == .rendered && settings.format.isLossy
+        settings.kind == .rendered && settings.format.supportsSizeLimit
     }
 
     /// What the Metadata row says in Original mode (the picker is hidden: no policy applies, the file keeps everything).

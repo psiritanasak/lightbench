@@ -83,9 +83,11 @@ final class ExportFormatProbeTests: XCTestCase {
         XCTAssertLessThan(sizes[0], sizes[1], "quality 0.3 must give a smaller file than 1.0: \(sizes)")
     }
 
-    func testOnlyJPEGAndHEICAreLossy() {
-        XCTAssertEqual(ExportFormat.allCases.filter(\.isLossy), [.jpeg, .heic])
+    func testOnlyJPEGHEICAndAVIFAreLossy() {
+        XCTAssertEqual(ExportFormat.allCases.filter(\.isLossy), [.jpeg, .heic, .avif])
         XCTAssertEqual(ExportFormat.heic.fileExtension, "heic")
+        XCTAssertEqual(ExportFormat.avif.fileExtension, "avif")
+        XCTAssertEqual(ExportFormat.allCases.filter(\.supportsSizeLimit), [.jpeg, .heic], "an AVIF encode is too slow for the quality search")
     }
 
     func testUnknownStoredFormatFallsBackAndHEICIsRemembered() throws {
@@ -96,13 +98,16 @@ final class ExportFormatProbeTests: XCTestCase {
         store.save(ExportSettings(format: .heic))
         XCTAssertEqual(store.load().format, .heic)
         defaults.set(Data(#"{"format":"avif"}"#.utf8), forKey: ExportSettingsStore.key)
-        XCTAssertEqual(store.load().format, .jpeg, "a format this build lacks resets that field only")
+        XCTAssertEqual(store.load(avifWritable: false).format, .jpeg, "a format this machine cannot write resets that field only")
+        XCTAssertEqual(store.load(avifWritable: true).format, .avif, "...and is remembered where it can be written")
+        defaults.set(Data(#"{"format":"webp"}"#.utf8), forKey: ExportSettingsStore.key)
+        XCTAssertEqual(store.load(avifWritable: true).format, .jpeg, "a format this build lacks resets that field only")
     }
 
     // MARK: - AVIF / WebP probe (record-only)
 
     /// Records what this machine can write. Asserts only what holds on every Mac with a working ImageIO (JPEG/PNG/HEIC
-    /// are writable); AVIF and WebP are reported, never required. AVIF is NOT offered as an export format by this app.
+    /// are writable); AVIF and WebP are reported, never required. AVIF is offered by the Export sheet only where `AVIFSupport` says so.
     func testWhichExtraFormatsImageIOCanWriteHere() throws {
         let identifiers = (CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? []
         for required in [UTType.jpeg, .png, .tiff, .heic] {

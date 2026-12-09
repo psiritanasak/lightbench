@@ -145,7 +145,20 @@ enum ExportSheetRules {
     /// Shown under the quality slider for AVIF: the encoder is slow (about 2 s for a 24-megapixel photo, measured) and cannot do 100%.
     static let avifNotice = "AVIF encodes slowly (about 2 seconds for a 24-megapixel photo). 100% is written as 98%: the system encoder cannot do 100%."
 
-    /// The size limit is a JPEG/HEIC rendered-export option (an AVIF encode is too slow for the quality search).
+    /// Shown under the quality slider for WebP: the encoder takes a few seconds per 24-megapixel photo (spike numbers and their caveats: D111 in
+    /// IMPROVEMENTS.md), transparency is kept, quality 100% is still lossy, and the size limit is not offered.
+    static let webpNotice = "WebP encodes slowly (a few seconds for a 24-megapixel photo) and keeps transparency. 100% quality is still lossy. A file-size limit is not available for WebP."
+
+    /// The note under the quality slider for a format that needs one (nil for the others).
+    static func qualityNotice(for format: ExportFormat) -> String? {
+        switch format {
+        case .avif: return avifNotice
+        case .webp: return webpNotice
+        case .jpeg, .png, .tiff, .heic: return nil
+        }
+    }
+
+    /// The size limit is a JPEG/HEIC rendered-export option (AVIF and WebP encodes are too slow for the quality search).
     static func sizeLimitAvailable(_ settings: ExportSettings) -> Bool {
         settings.kind == .rendered && settings.format.supportsSizeLimit
     }

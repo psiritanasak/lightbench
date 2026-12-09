@@ -16,7 +16,7 @@ enum AboutPanelContent {
         ]
         let text = NSMutableAttributedString(
             string: "A non-destructive photo editor and library for the Mac. Your original files are never modified and nothing is uploaded.\n\n"
-                + "Includes GRDB (MIT) and, optionally, Depth Anything V2 Small (Apache-2.0).\n",
+                + "Includes GRDB (MIT), libwebp (BSD-3-Clause) and, optionally, Depth Anything V2 Small (Apache-2.0).\n",
             attributes: base)
         var link = base
         if let noticesURL { link[.link] = noticesURL }

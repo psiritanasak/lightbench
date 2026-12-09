@@ -531,7 +531,7 @@ final class ExportSettingsStoreTests: XCTestCase {
     }
 
     func testUnknownEnumValueResetsOnlyThatField() {
-        defaults.set(Data(#"{"format":"webp","quality":0.5,"namingTemplate":"{seq}"}"#.utf8), forKey: ExportSettingsStore.key)
+        defaults.set(Data(#"{"format":"jxl","quality":0.5,"namingTemplate":"{seq}"}"#.utf8), forKey: ExportSettingsStore.key)
         let loaded = ExportSettingsStore(defaults: defaults).load()
         XCTAssertEqual(loaded.format, .jpeg)
         XCTAssertEqual(loaded.quality, 0.5, accuracy: 0.0001)

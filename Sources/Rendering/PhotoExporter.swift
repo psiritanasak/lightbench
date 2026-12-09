@@ -4,14 +4,14 @@ import Metal
 
 /// The output format for an exported photo.
 enum ExportFormat: String, CaseIterable, Identifiable, Sendable, Codable {
-    case jpeg, png, tiff, heic, avif
+    case jpeg, png, tiff, heic, avif, webp
 
     var id: String { rawValue }
     var fileExtension: String { self == .jpeg ? "jpg" : rawValue }
     /// Whether the format takes a lossy quality setting (the Export sheet shows the quality slider for these).
-    var isLossy: Bool { self == .jpeg || self == .heic || self == .avif }
-    /// Whether the file-size limit can be offered: only JPEG and HEIC (a quality search re-encodes many times; an AVIF encode is
-    /// too slow for that, so AVIF is never size-limited).
+    var isLossy: Bool { self == .jpeg || self == .heic || self == .avif || self == .webp }
+    /// Whether the file-size limit can be offered: only JPEG and HEIC (a quality search re-encodes many times; AVIF and WebP encodes
+    /// take seconds each at 24 megapixels, so they are never size-limited).
     var supportsSizeLimit: Bool { self == .jpeg || self == .heic }
     var label: String {
         switch self {
@@ -20,16 +20,18 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable, Codable {
         case .tiff: return "TIFF"
         case .heic: return "HEIC"
         case .avif: return "AVIF"
+        case .webp: return "WebP"
         }
     }
 
-    /// The formats this machine can actually write: AVIF only where ImageIO can encode it (`AVIFSupport`). The Export sheet lists
+    /// The formats this machine can actually write: AVIF only where ImageIO can encode it (`AVIFSupport`), WebP only while the linked
+    /// libwebp encoder works (`WebPSupport`). The Export sheet lists
     /// these, not `allCases`.
-    static func availableCases(avifWritable: Bool) -> [ExportFormat] {
-        allCases.filter { $0 != .avif || avifWritable }
+    static func availableCases(avifWritable: Bool, webpWritable: Bool) -> [ExportFormat] {
+        allCases.filter { ($0 != .avif || avifWritable) && ($0 != .webp || webpWritable) }
     }
 
-    static var availableCases: [ExportFormat] { availableCases(avifWritable: AVIFSupport.isWritable) }
+    static var availableCases: [ExportFormat] { availableCases(avifWritable: AVIFSupport.isWritable, webpWritable: WebPSupport.isWritable) }
 }
 
 /// The color profile an exported file is converted to and tagged with. The image math stays in the extended-linear
@@ -80,7 +82,7 @@ enum ExportResize: Equatable, Sendable, Codable {
 
 struct ExportSettings: Sendable, Equatable {
     var format: ExportFormat = .jpeg
-    var quality: CGFloat = 0.9 // JPEG, HEIC and AVIF only, 0...1
+    var quality: CGFloat = 0.9 // JPEG, HEIC, AVIF and WebP only, 0...1
     var resize: ExportResize = .original
     /// File-name template for the exported files (`NamingTemplate` syntax).
     /// The default `{name}` reproduces the source's own base name exactly,
@@ -111,7 +113,7 @@ struct ExportSettings: Sendable, Equatable {
     /// (neither saved nor read back): a byte copy keeps the GPS, so each sheet opens as Rendered, like Copy Photos' Move choice.
     var kind: ExportKind = .rendered
     /// Maximum file size in KB for a JPEG/HEIC export (`minimumFileSizeKB...maximumFileSizeKB`); nil = no limit (default).
-    /// Ignored for PNG/TIFF/AVIF and for `.original`; see `sizeLimitBytes`.
+    /// Ignored for PNG/TIFF/AVIF/WebP and for `.original`; see `sizeLimitBytes`.
     var maxFileSizeKB: Int?
 
     static let minimumFileSizeKB = 50
@@ -194,11 +196,15 @@ struct ExportSettingsStore {
     /// it again (the sheet shows the policy and warns that `All metadata` includes the location). v1 is left untouched.
     /// `avifWritable` is an autoclosure: the AVIF probe (a real encode, about 190 ms cold, measured) runs only when a stored format
     /// is AVIF, never at an ordinary launch.
-    func load(avifWritable: @autoclosure () -> Bool = AVIFSupport.isWritable) -> ExportSettings {
+    func load(
+        avifWritable: @autoclosure () -> Bool = AVIFSupport.isWritable,
+        webpWritable: @autoclosure () -> Bool = WebPSupport.isWritable
+    ) -> ExportSettings {
         if let data = defaults.data(forKey: Self.key) {
             var stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
             // A remembered format this machine cannot write (AVIF from another OS, or after a downgrade) resets that field only.
             if stored.format == .avif, !avifWritable() { stored.format = ExportSettings().format }
+            if stored.format == .webp, !webpWritable() { stored.format = ExportSettings().format }
             return stored
         }
         guard let legacy = defaults.data(forKey: Self.legacyKey),
@@ -219,6 +225,10 @@ enum PhotoExportError: LocalizedError {
     case incompleteSource(String)
     case invalidNaming(NamingError)
     case encodingFailed(String)
+    /// The picture is larger than the format allows on one side (WebP: 16383 px). The path is the photo's.
+    case tooLargeForFormat(String, ExportFormat, Int)
+    /// The format's encoder (or its chunk step) failed. The path is the photo's.
+    case encoderFailed(String, ExportFormat)
 
     var errorDescription: String? {
         switch self {
@@ -228,6 +238,10 @@ enum PhotoExportError: LocalizedError {
             return error.errorDescription ?? "The file name template is invalid."
         case .encodingFailed(let path):
             return "Couldn't write \"\(path)\" within the file size limit."
+        case .tooLargeForFormat(let path, let format, let limit):
+            return "\"\(path)\" is too large for \(format.label), which allows at most \(limit) pixels on a side. Use \"Resize\" to make it smaller, or pick another format."
+        case .encoderFailed(let path, let format):
+            return "Couldn't encode \"\(path)\" as \(format.label): the encoder failed. Nothing was written."
         case .incompleteSource(let path):
             return "\"\(path)\" looks cut off (an incomplete or damaged file), so exporting it would write a partial image. Nothing was written. (The photo can still be opened and viewed.)"
         }
@@ -414,7 +428,7 @@ enum PhotoExporter {
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(settings.format.fileExtension)
             defer { try? FileManager.default.removeItem(at: tempURL) }
-            try Self.write(resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL)
+            try Self.write(resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL, errorPath: photo.path)
             return Encoded(data: try Data(contentsOf: tempURL), overLimit: false)
         }
         let encoded: Encoded
@@ -555,7 +569,7 @@ enum PhotoExporter {
                 return context.jpegRepresentation(of: reloaded, colorSpace: outputColorSpace, options: [key: quality])
             case .heic:
                 return context.heifRepresentation(of: reloaded, format: .RGBA8, colorSpace: outputColorSpace, options: [key: quality])
-            case .png, .tiff, .avif:
+            case .png, .tiff, .avif, .webp:
                 return nil // never limited (`ExportSettings.sizeLimitBytes`)
             }
         }
@@ -577,7 +591,7 @@ enum PhotoExporter {
     /// output (always JPEG in v1, but this stays format-general rather
     /// than duplicating the three `write*Representation` calls).
     static func write(
-        _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL
+        _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL, errorPath: String? = nil
     ) throws {
         let outputColorSpace = colorSpace.cgColorSpace
         switch format {
@@ -613,7 +627,64 @@ enum PhotoExporter {
             // flatten does not carry them), passed to the encoder with the quality.
             let flattened = flattenedOverBlack(image, outputColorSpace: outputColorSpace)
             try writeAVIF(flattened, properties: image.properties, quality: quality, outputColorSpace: outputColorSpace, to: url)
+        case .webp:
+            // ImageIO cannot write WebP: the pixels are rendered once (transparency KEPT, like PNG: WebP has an alpha channel) and
+            // encoded by libwebp (`WebPEncoder`), with the ICC profile and the policy-filtered EXIF / XMP added as WebP chunks.
+            let shownPath = errorPath ?? url.path // the photo's path when an export passes it, not the temp file's
+            let rendered = try renderWebP(image, colorSpace: colorSpace, pathForError: shownPath)
+            try encodeWebP(rendered, quality: quality, pathForError: shownPath).write(to: url, options: .atomic)
         }
+    }
+
+    /// The rendered pixels of a WebP export plus the chunk payloads.
+    struct WebPRendered {
+        var pixels: [UInt8]
+        var width: Int
+        var height: Int
+        var icc: Data?
+        var chunks: WebPMetadata.Chunks
+    }
+
+    /// Renders `image` to non-premultiplied RGBA8 in the output colour space. Throws `tooLargeForFormat` above WebP's side limit and
+    /// `encodingFailed` for an infinite or empty extent.
+    static func renderWebP(_ image: CIImage, colorSpace: ExportColorSpace, pathForError: String) throws -> WebPRendered {
+        let extent = image.extent
+        guard !extent.isInfinite, !extent.isEmpty else { throw PhotoExportError.encodingFailed(pathForError) }
+        let width = Int(extent.width.rounded()), height = Int(extent.height.rounded())
+        guard width > 0, height > 0 else { throw PhotoExportError.encodingFailed(pathForError) }
+        guard width <= WebPSupport.maximumDimension, height <= WebPSupport.maximumDimension else {
+            throw PhotoExportError.tooLargeForFormat(pathForError, .webp, WebPSupport.maximumDimension)
+        }
+        let outputColorSpace = colorSpace.cgColorSpace
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        // Core Image's RGBA8 bitmap is PREMULTIPLIED (in the output encoding); libwebp's RGBA import wants straight colour.
+        context.render(image, toBitmap: &pixels, rowBytes: width * 4, bounds: CGRect(x: extent.minX, y: extent.minY, width: CGFloat(width), height: CGFloat(height)),
+                       format: .RGBA8, colorSpace: outputColorSpace)
+        WebPEncoder.unpremultiply(&pixels)
+        // The profile is embedded for every output space (sRGB too, about 3 KB), like the other formats: every reader then sees the same
+        // tagged file, and the colour-space tests treat all formats alike.
+        let icc: Data? = outputColorSpace.copyICCData() as Data?
+        return WebPRendered(
+            pixels: pixels, width: width, height: height, icc: icc,
+            chunks: WebPMetadata.chunks(from: image.properties, pixelWidth: width, pixelHeight: height)
+        )
+    }
+
+    static func encodeWebP(_ rendered: WebPRendered, quality: CGFloat, pathForError: String = "") throws -> Data {
+        let encoded: Data
+        do {
+            // No copy: libwebp only reads the pixels.
+            encoded = try rendered.pixels.withUnsafeBufferPointer { buffer -> Data in
+                guard let base = buffer.baseAddress else { throw WebPEncodeError.badDimensions }
+                return try WebPEncoder.encodeBitmap(base, width: rendered.width, height: rendered.height, bytesPerRow: rendered.width * 4, quality: quality)
+            }
+        } catch {
+            throw PhotoExportError.encoderFailed(pathForError, .webp)
+        }
+        guard let withChunks = WebPEncoder.addingChunks(to: encoded, icc: rendered.icc, exif: rendered.chunks.exif, xmp: rendered.chunks.xmp) else {
+            throw PhotoExportError.encoderFailed(pathForError, .webp)
+        }
+        return withChunks
     }
 
     /// AVIF through `CGImageDestination` (see `AVIFSupport`: only offered where the OS can write it). Throws `encodingFailed`

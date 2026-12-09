@@ -39,8 +39,8 @@ final class AVIFExportTests: XCTestCase {
     }
 
     func testTheFormatListHidesAVIFWhereItCannotBeWritten() {
-        XCTAssertEqual(ExportFormat.availableCases(avifWritable: false), [.jpeg, .png, .tiff, .heic])
-        XCTAssertEqual(ExportFormat.availableCases(avifWritable: true), [.jpeg, .png, .tiff, .heic, .avif])
+        XCTAssertEqual(ExportFormat.availableCases(avifWritable: false, webpWritable: true), [.jpeg, .png, .tiff, .heic, .webp])
+        XCTAssertEqual(ExportFormat.availableCases(avifWritable: true, webpWritable: true), [.jpeg, .png, .tiff, .heic, .avif, .webp])
     }
 
     func testAVIFIsNeverSizeLimited() {

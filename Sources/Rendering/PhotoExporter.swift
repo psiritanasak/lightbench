@@ -4,20 +4,32 @@ import Metal
 
 /// The output format for an exported photo.
 enum ExportFormat: String, CaseIterable, Identifiable, Sendable, Codable {
-    case jpeg, png, tiff, heic
+    case jpeg, png, tiff, heic, avif
 
     var id: String { rawValue }
     var fileExtension: String { self == .jpeg ? "jpg" : rawValue }
     /// Whether the format takes a lossy quality setting (the Export sheet shows the quality slider for these).
-    var isLossy: Bool { self == .jpeg || self == .heic }
+    var isLossy: Bool { self == .jpeg || self == .heic || self == .avif }
+    /// Whether the file-size limit can be offered: only JPEG and HEIC (a quality search re-encodes many times; an AVIF encode is
+    /// too slow for that, so AVIF is never size-limited).
+    var supportsSizeLimit: Bool { self == .jpeg || self == .heic }
     var label: String {
         switch self {
         case .jpeg: return "JPEG"
         case .png: return "PNG"
         case .tiff: return "TIFF"
         case .heic: return "HEIC"
+        case .avif: return "AVIF"
         }
     }
+
+    /// The formats this machine can actually write: AVIF only where ImageIO can encode it (`AVIFSupport`). The Export sheet lists
+    /// these, not `allCases`.
+    static func availableCases(avifWritable: Bool) -> [ExportFormat] {
+        allCases.filter { $0 != .avif || avifWritable }
+    }
+
+    static var availableCases: [ExportFormat] { availableCases(avifWritable: AVIFSupport.isWritable) }
 }
 
 /// The color profile an exported file is converted to and tagged with. The image math stays in the extended-linear
@@ -68,7 +80,7 @@ enum ExportResize: Equatable, Sendable, Codable {
 
 struct ExportSettings: Sendable, Equatable {
     var format: ExportFormat = .jpeg
-    var quality: CGFloat = 0.9 // JPEG and HEIC only, 0...1
+    var quality: CGFloat = 0.9 // JPEG, HEIC and AVIF only, 0...1
     var resize: ExportResize = .original
     /// File-name template for the exported files (`NamingTemplate` syntax).
     /// The default `{name}` reproduces the source's own base name exactly,
@@ -99,7 +111,7 @@ struct ExportSettings: Sendable, Equatable {
     /// (neither saved nor read back): a byte copy keeps the GPS, so each sheet opens as Rendered, like Copy Photos' Move choice.
     var kind: ExportKind = .rendered
     /// Maximum file size in KB for a JPEG/HEIC export (`minimumFileSizeKB...maximumFileSizeKB`); nil = no limit (default).
-    /// Ignored for PNG/TIFF and for `.original`; see `sizeLimitBytes`.
+    /// Ignored for PNG/TIFF/AVIF and for `.original`; see `sizeLimitBytes`.
     var maxFileSizeKB: Int?
 
     static let minimumFileSizeKB = 50
@@ -114,7 +126,7 @@ struct ExportSettings: Sendable, Equatable {
 
     /// The byte limit that actually applies to the file this export writes, nil when none does.
     var sizeLimitBytes: Int? {
-        guard kind == .rendered, format.isLossy, let kb = Self.sanitizedFileSizeKB(maxFileSizeKB) else { return nil }
+        guard kind == .rendered, format.supportsSizeLimit, let kb = Self.sanitizedFileSizeKB(maxFileSizeKB) else { return nil }
         return kb * 1024
     }
 }
@@ -180,9 +192,12 @@ struct ExportSettingsStore {
     /// exists it is migrated ONCE: every field is kept EXCEPT the metadata policy, which takes the new (privacy-
     /// preserving) default, because a stored `all` is just the old default; whoever really wants all metadata chooses
     /// it again (the sheet shows the policy and warns that `All metadata` includes the location). v1 is left untouched.
-    func load() -> ExportSettings {
+    func load(avifWritable: Bool = AVIFSupport.isWritable) -> ExportSettings {
         if let data = defaults.data(forKey: Self.key) {
-            return (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
+            var stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
+            // A remembered format this machine cannot write (AVIF from another OS, or after a downgrade) resets that field only.
+            if !ExportFormat.availableCases(avifWritable: avifWritable).contains(stored.format) { stored.format = ExportSettings().format }
+            return stored
         }
         guard let legacy = defaults.data(forKey: Self.legacyKey),
               var migrated = try? JSONDecoder().decode(ExportSettings.self, from: legacy) else { return ExportSettings() }
@@ -538,7 +553,7 @@ enum PhotoExporter {
                 return context.jpegRepresentation(of: reloaded, colorSpace: outputColorSpace, options: [key: quality])
             case .heic:
                 return context.heifRepresentation(of: reloaded, format: .RGBA8, colorSpace: outputColorSpace, options: [key: quality])
-            case .png, .tiff:
+            case .png, .tiff, .avif:
                 return nil // never limited (`ExportSettings.sizeLimitBytes`)
             }
         }
@@ -590,7 +605,28 @@ enum PhotoExporter {
                 colorSpace: outputColorSpace,
                 options: [.init(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality]
             )
+        case .avif:
+            // No `CIContext.writeAVIFRepresentation` exists: render once to an 8-bit CGImage and encode through ImageIO. Flattened
+            // over black like HEIC/JPEG. The metadata policy, keywords and info ride on the ORIGINAL image's properties (the
+            // flatten does not carry them), passed to the encoder with the quality.
+            let flattened = flattenedOverBlack(image, outputColorSpace: outputColorSpace)
+            try writeAVIF(flattened, properties: image.properties, quality: quality, outputColorSpace: outputColorSpace, to: url)
         }
+    }
+
+    /// AVIF through `CGImageDestination` (see `AVIFSupport`: only offered where the OS can write it). Throws `encodingFailed`
+    /// when the image cannot be rendered or the encoder refuses.
+    private static func writeAVIF(
+        _ image: CIImage, properties: [String: Any], quality: CGFloat, outputColorSpace: CGColorSpace, to url: URL
+    ) throws {
+        guard !image.extent.isInfinite,
+              let cgImage = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: outputColorSpace),
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, AVIFSupport.typeIdentifier as CFString, 1, nil)
+        else { throw PhotoExportError.encodingFailed(url.path) }
+        var options = properties
+        options[kCGImageDestinationLossyCompressionQuality as String] = min(quality, AVIFSupport.maximumQuality)
+        CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw PhotoExportError.encodingFailed(url.path) }
     }
 
     /// Scales `image` down to fit `option`'s max long-edge, preserving

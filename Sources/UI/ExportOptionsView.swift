@@ -156,7 +156,7 @@ struct ExportOptionsView: View {
             }
 
             Picker("Format", selection: $exportModel.settings.format) {
-                ForEach(ExportFormat.allCases) { format in
+                ForEach(ExportFormat.availableCases) { format in
                     Text(format.label).tag(format)
                 }
             }
@@ -171,6 +171,11 @@ struct ExportOptionsView: View {
                         valueDescription: { "\(Int($0 * 100))%" }
                     )
                     .accessibilityLabel("\(exportModel.settings.format.label) quality")
+                    if exportModel.settings.format == .avif {
+                        Text(ExportSheetRules.avifNotice)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                 }
                 .disabled(!renderControlsEnabled)
             }

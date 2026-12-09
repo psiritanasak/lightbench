@@ -503,6 +503,14 @@ final class FocusStackMergeTextTests: XCTestCase {
         XCTAssertTrue(PhotoActionMenu.submenuItems(.mergeMenu).contains(.mergeFocusStack))
     }
 
+    func testConfirmationTextStatesTheOrderRuleAndThatLargeStacksTakeTime() {
+        let request = MergeModel.Request(kind: .focusStack, photos: [], estimatedBytes: nil)
+        let text = MergeModel.confirmationMessage(request)
+        XCTAssertTrue(text.contains("capture-time order (by file name when a capture time is missing)"))
+        XCTAssertTrue(text.contains("Large stacks may take several minutes."))
+        XCTAssertEqual(MergeModel.confirmationTitle(request), "Focus-stack 0 photos into one sharp photo?")
+    }
+
     func testSummaryNamesTheResult() {
         var outcome = MergeOutcome(url: URL(fileURLWithPath: "/tmp/a-FocusStack.tiff"), frameCount: 5, referenceName: "c.jpg",
                                    alignment: [.init(name: "a.jpg", inlierCount: 30, matchCount: 40)])

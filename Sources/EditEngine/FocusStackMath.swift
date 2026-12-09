@@ -10,8 +10,9 @@ import simd
 enum FocusStackMath {
     /// Frames beyond this are refused (a stack larger than this is rare and the accumulate passes are sequential). MEASURED once
     /// (`FocusStackMergerTests.testTwelveFramesOfTwentyFourMegapixelsPerf`, opt-in, synthetic 6000x4000 JPEGs, 8 GB M1, chained alignment on): 12 frames
-    /// took 218 s end to end and the process peak resident size stayed at 332 MB (the fixture builder's own peak; RSS does not include GPU/IOSurface memory).
-    /// Caveat: another test suite was running on the machine during that single run, so the time is an upper bound, not a clean figure.
+    /// took 218 s end to end. The process peak resident size was 332 MB, which is only the peak reached while BUILDING the fixture (the merge did not raise it above
+    /// that); GPU/IOSurface memory was not measured. Caveat: another test suite was running on the machine during that single run, so the time is an
+    /// upper bound under load, not a clean figure.
     static let maxFrames = 12
     /// Exponent of the sharpness ratio: 1 is a plain sharpness-proportional blend, large is a hard pick.
     static let power: Float = 4

@@ -2,7 +2,8 @@ import CoreImage
 import Foundation
 import simd
 
-/// Focus-stacking engine: orders the frames by EXIF capture time (the order of the selection when a time is missing: `PanoramaPlan.shootingOrder`),
+/// Focus-stacking engine: orders the frames with `PanoramaPlan.shootingOrder` (by EXIF capture time; when ANY frame has no capture time ALL frames are
+/// ordered by file name instead, and the selection order only breaks exact name ties),
 /// decodes each source (as turned/flipped in the Library, like the other merges), registers each frame onto its NEIGHBOUR toward the MIDDLE frame with
 /// `FeatureMatcher` and chains the homographies (neighbouring focus steps look most alike: registering straight onto a frame two focus steps away
 /// failed on the synthetic fixture), and warps each full-resolution frame onto the middle frame's grid (a focus sweep changes the scale a little, "focus
@@ -17,7 +18,8 @@ import simd
 /// the sharpness measure is one-scale (a 4-neighbour Laplacian, then a Gaussian), so very low-contrast or very noisy regions fall back to an even
 /// average of the frames rather than a pick; warped frames are bilinear-resampled, which lowers their Laplacian slightly and biases the weights toward the
 /// (unwarped) middle frame where two frames are equally sharp; a neighbour pair that cannot be registered (very blurry, little coarse structure) fails the
-/// whole merge. Memory and time at the maximum frame count: see `FocusStackMath.maxFrames`.
+/// whole merge; the chained homographies accumulate drift (up to 6 chained steps for 12 frames, and the proxy-space matrix is scaled about 3.75x to full
+/// resolution at 24 MP, so a small proxy error grows), and each composed matrix is only checked for plausibility, not refined. Memory and time at the maximum frame count: see `FocusStackMath.maxFrames`.
 enum FocusStackMerger {
     static let filenameSuffix = "-FocusStack"
     static let proxyLongEdge: CGFloat = 1600
@@ -74,7 +76,11 @@ enum FocusStackMerger {
                 guard let registration = FeatureMatcher.register(target: target.gray, reference: reference.gray) else {
                     throw PhotoMergeError.alignmentFailed(sourceURLs[step.frame].lastPathComponent)
                 }
-                toReference[step.frame] = toReference[step.neighbour] * registration.homography
+                let composed = toReference[step.neighbour] * registration.homography
+                guard FeatureMatcher.isPlausible(composed, width: target.gray.width, height: target.gray.height) else {
+                    throw PhotoMergeError.alignmentFailed(sourceURLs[step.frame].lastPathComponent)
+                }
+                toReference[step.frame] = composed
                 alignment.append(.init(name: sourceURLs[step.frame].lastPathComponent, inlierCount: registration.inlierCount, matchCount: registration.matchCount))
             }
             let factor = Float(extent.width) / Float(try await proxy(referenceIndex).width)

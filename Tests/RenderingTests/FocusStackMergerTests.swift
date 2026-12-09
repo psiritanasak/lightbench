@@ -231,7 +231,33 @@ final class FocusStackMergerTests: XCTestCase {
         let out = try await readLuma(outcome.url)
         let truth = Self.render(focus: nil, scale: 1, dx: 0, dy: 0)
         let inner: (Int, Int) -> Bool = { x, y in x > 30 && x < Self.w - 30 && y > 30 && y < Self.h - 30 }
-        XCTAssertLessThan(meanAbsError(out.luma, truth, where: inner), 0.008, "JPEG frames, scrambled order: measured 0.0062 (PNG frames in order: 0.0039)")
+        let error = meanAbsError(out.luma, truth, where: inner)
+        print("PROBE focus stack, scrambled JPEG frames ordered by capture time: MAE vs truth \(error)")
+        XCTAssertLessThan(error, 0.008, "JPEG frames in scrambled order, put back in capture-time order")
+    }
+
+    /// Per-frame orientations follow their FILES through the capture-time sort: turning only `c_last.jpg` (listed first, shot last) makes THAT file the odd one out.
+    func testOrientationsFollowTheirFilesThroughTheCaptureTimeSort() async throws {
+        var urls: [URL] = []
+        for (k, name) in [(2, "c_last.jpg"), (0, "b_first.jpg"), (1, "a_mid.jpg")] {
+            urls.append(try writeFrame(Self.render(focus: k, scale: 1, dx: 0, dy: 0), as: name, exifSecond: k * 5))
+        }
+        do {
+            _ = try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, align: false, orientations: [PhotoOrientation(quarterTurns: 1), .identity, .identity], into: folder)
+            XCTFail("expected a size mismatch")
+        } catch PhotoMergeError.sizeMismatch(let name) {
+            XCTAssertEqual(name, "c_last.jpg")
+        }
+    }
+
+    /// With a missing capture time the order falls back to FILE NAME for all frames (not the selection order).
+    func testAMissingCaptureTimeOrdersEveryFrameByFileName() async throws {
+        var urls: [URL] = []
+        for (k, name, second) in [(2, "c.jpg", Optional(10)), (0, "a.jpg", nil), (1, "b.jpg", Optional(5))] {
+            urls.append(try writeFrame(Self.render(focus: k, scale: 1, dx: 0, dy: 0), as: name, exifSecond: second))
+        }
+        let outcome = try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, align: false, into: folder)
+        XCTAssertEqual(outcome.referenceName, "b.jpg", "by name a, b, c: the middle is b.jpg")
     }
 
     // MARK: Opt-in scale measurement (24 MP x 12 frames)

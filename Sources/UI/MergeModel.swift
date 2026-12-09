@@ -243,7 +243,7 @@ final class MergeModel: ObservableObject {
             return text + ". " + orientationNote
         case .focusStack:
             var text = "The photos are combined into one new photo saved next to “\(first)”, taking each part from the photo where it is sharpest. "
-                + "The originals are not changed. The photos are used in the order they were taken (by capture time), must be the same size and taken from nearly the same spot; things that moved between shots can ghost. "
+                + "The originals are not changed. The photos are used in capture-time order (by file name when a capture time is missing), must be the same size and taken from nearly the same spot; things that moved between shots can ghost. Large stacks may take several minutes. "
                 + "The result is a floating-point TIFF"
             if let bytes = request.estimatedBytes {
                 text += " — roughly \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"

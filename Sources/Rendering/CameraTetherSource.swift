@@ -41,6 +41,7 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
         self.onEvent = onEvent
         stopped = false
         lock.unlock()
+        downloads.reset()
         let browser = ICDeviceBrowser()
         browser.delegate = self
         // Cameras attached directly (USB), not network devices.
@@ -172,12 +173,12 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
     /// Asks the camera for `file`, saved as `staging` (directory + name given separately: ImageCaptureCore takes both). Never overwrites.
     private func download(_ file: ICCameraFile, from camera: ICCameraDevice, to staging: URL) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            lock.lock(); let isStopped = stopped; lock.unlock()
-            if isStopped {
+            // The stopped check and the registration are ONE critical section inside `PendingDownloads`: a Stop that lands in between can
+            // never leave a registered continuation nobody resumes, nor send a request to a closing session.
+            guard downloads.begin(ObjectIdentifier(file), staging: staging, continuation: continuation) else {
                 continuation.resume(throwing: CameraTetherError.stopped)
                 return
             }
-            downloads.begin(ObjectIdentifier(file), staging: staging, continuation: continuation)
             let options: [ICDownloadOption: Any] = [
                 .downloadsDirectoryURL: staging.deletingLastPathComponent(),
                 .saveAsFilename: staging.lastPathComponent,
@@ -205,16 +206,26 @@ final class PendingDownloads: @unchecked Sendable {
     private let lock = NSLock()
     private var continuations: [ObjectIdentifier: CheckedContinuation<Void, Error>] = [:]
     private var stagingByKey: [ObjectIdentifier: URL] = [:]
+    private var isStopped = false
+
+    /// A new session: downloads may be registered again.
+    func reset() { lock.withLock { isStopped = false } }
 
     func hasEntry(_ key: ObjectIdentifier) -> Bool { lock.withLock { stagingByKey[key] != nil } }
 
-    func begin(_ key: ObjectIdentifier, staging: URL, continuation: CheckedContinuation<Void, Error>) {
-        lock.lock(); continuations[key] = continuation; stagingByKey[key] = staging; lock.unlock()
+    /// Registers a download; false (nothing registered) when the session has been stopped, so the caller must not send the request.
+    func begin(_ key: ObjectIdentifier, staging: URL, continuation: CheckedContinuation<Void, Error>) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if isStopped { return false }
+        continuations[key] = continuation
+        stagingByKey[key] = staging
+        return true
     }
 
     /// The continuations to resume with the stop error; staging entries stay.
     func stopAll() -> [CheckedContinuation<Void, Error>] {
         lock.lock(); defer { lock.unlock() }
+        isStopped = true
         let waiting = Array(continuations.values)
         continuations = [:]
         return waiting

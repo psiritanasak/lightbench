@@ -285,7 +285,7 @@ final class TetherIngestTests: XCTestCase {
         let waiter = Task {
             do {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    downloads.begin(key, staging: staging, continuation: continuation)
+                    XCTAssertTrue(downloads.begin(key, staging: staging, continuation: continuation))
                 }
             } catch { outcome.value = error }
         }
@@ -303,6 +303,36 @@ final class TetherIngestTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: staging.path))
         XCTAssertNil(downloads.complete(key), "nobody is waiting any more")
         XCTAssertFalse(fm.fileExists(atPath: staging.path), "the orphan temp file is removed")
+    }
+
+    func testADownloadRegisteredAfterStopIsRefusedAndARestartAllowsIt() async throws {
+        let downloads = PendingDownloads()
+        let key = ObjectIdentifier(self)
+        let url = URL(fileURLWithPath: "/tmp/never-written")
+        XCTAssertTrue(downloads.stopAll().isEmpty)
+        let refused: Bool = await withCheckedContinuation { outer in
+            Task {
+                do {
+                    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                        if !downloads.begin(key, staging: url, continuation: c) { c.resume(throwing: CameraTetherError.stopped) }
+                    }
+                    outer.resume(returning: false)
+                } catch { outer.resume(returning: (error as? CameraTetherError) == .stopped) }
+            }
+        }
+        XCTAssertTrue(refused, "begin after stop reports refused and nothing is left registered")
+        XCTAssertFalse(downloads.hasEntry(key))
+        downloads.reset()
+        let accepted: Bool = await withCheckedContinuation { outer in
+            Task {
+                try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    let ok = downloads.begin(key, staging: url, continuation: c)
+                    outer.resume(returning: ok)
+                    c.resume()
+                }
+            }
+        }
+        XCTAssertTrue(accepted, "a new session may register downloads again")
     }
 
     func testOnlyOurOwnTempNamesAreSweptAndOnlyWhenOldEnough() throws {

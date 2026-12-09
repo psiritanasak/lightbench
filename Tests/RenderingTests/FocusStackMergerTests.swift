@@ -253,11 +253,11 @@ final class FocusStackMergerTests: XCTestCase {
     /// With a missing capture time the order falls back to FILE NAME for all frames (not the selection order).
     func testAMissingCaptureTimeOrdersEveryFrameByFileName() async throws {
         var urls: [URL] = []
-        for (k, name, second) in [(2, "c.jpg", Optional(10)), (0, "a.jpg", nil), (1, "b.jpg", Optional(5))] {
+        for (k, name, second) in [(2, "c.jpg", Optional(5)), (0, "a.jpg", Optional(10)), (1, "b.jpg", nil)] {
             urls.append(try writeFrame(Self.render(focus: k, scale: 1, dx: 0, dy: 0), as: name, exifSecond: second))
         }
         let outcome = try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, align: false, into: folder)
-        XCTAssertEqual(outcome.referenceName, "b.jpg", "by name a, b, c: the middle is b.jpg")
+        XCTAssertEqual(outcome.referenceName, "b.jpg", "by name a, b, c: the middle is b.jpg (undated-first-then-by-time would give c.jpg, selection order a.jpg)")
     }
 
     // MARK: Opt-in scale measurement (24 MP x 12 frames)

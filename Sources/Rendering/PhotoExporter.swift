@@ -626,7 +626,7 @@ enum PhotoExporter {
             // over black like HEIC/JPEG. The metadata policy, keywords and info ride on the ORIGINAL image's properties (the
             // flatten does not carry them), passed to the encoder with the quality.
             let flattened = flattenedOverBlack(image, outputColorSpace: outputColorSpace)
-            try writeAVIF(flattened, properties: image.properties, quality: quality, outputColorSpace: outputColorSpace, to: url)
+            try writeAVIF(flattened, properties: image.properties, quality: quality, outputColorSpace: outputColorSpace, to: url, pathForError: errorPath ?? url.path)
         case .webp:
             // ImageIO cannot write WebP: the pixels are rendered once (transparency KEPT, like PNG: WebP has an alpha channel) and
             // encoded by libwebp (`WebPEncoder`), with the ICC profile and the policy-filtered EXIF / XMP added as WebP chunks.
@@ -646,12 +646,12 @@ enum PhotoExporter {
     }
 
     /// Renders `image` to non-premultiplied RGBA8 in the output colour space. Throws `tooLargeForFormat` above WebP's side limit and
-    /// `encodingFailed` for an infinite or empty extent.
+    /// `encoderFailed` for an infinite or empty extent.
     static func renderWebP(_ image: CIImage, colorSpace: ExportColorSpace, pathForError: String) throws -> WebPRendered {
         let extent = image.extent
-        guard !extent.isInfinite, !extent.isEmpty else { throw PhotoExportError.encodingFailed(pathForError) }
+        guard !extent.isInfinite, !extent.isEmpty else { throw PhotoExportError.encoderFailed(pathForError, .webp) }
         let width = Int(extent.width.rounded()), height = Int(extent.height.rounded())
-        guard width > 0, height > 0 else { throw PhotoExportError.encodingFailed(pathForError) }
+        guard width > 0, height > 0 else { throw PhotoExportError.encoderFailed(pathForError, .webp) }
         guard width <= WebPSupport.maximumDimension, height <= WebPSupport.maximumDimension else {
             throw PhotoExportError.tooLargeForFormat(pathForError, .webp, WebPSupport.maximumDimension)
         }
@@ -687,19 +687,19 @@ enum PhotoExporter {
         return withChunks
     }
 
-    /// AVIF through `CGImageDestination` (see `AVIFSupport`: only offered where the OS can write it). Throws `encodingFailed`
-    /// when the image cannot be rendered or the encoder refuses.
+    /// AVIF through `CGImageDestination` (see `AVIFSupport`: only offered where the OS can write it). Throws `encoderFailed` (naming
+    /// the photo, not the temp file) when the image cannot be rendered or the encoder refuses.
     private static func writeAVIF(
-        _ image: CIImage, properties: [String: Any], quality: CGFloat, outputColorSpace: CGColorSpace, to url: URL
+        _ image: CIImage, properties: [String: Any], quality: CGFloat, outputColorSpace: CGColorSpace, to url: URL, pathForError: String
     ) throws {
         guard !image.extent.isInfinite,
               let cgImage = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: outputColorSpace),
               let destination = CGImageDestinationCreateWithURL(url as CFURL, AVIFSupport.typeIdentifier as CFString, 1, nil)
-        else { throw PhotoExportError.encodingFailed(url.path) }
+        else { throw PhotoExportError.encoderFailed(pathForError, .avif) }
         var options = properties
         options[kCGImageDestinationLossyCompressionQuality as String] = min(quality, AVIFSupport.maximumQuality)
         CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw PhotoExportError.encodingFailed(url.path) }
+        guard CGImageDestinationFinalize(destination) else { throw PhotoExportError.encoderFailed(pathForError, .avif) }
     }
 
     /// Scales `image` down to fit `option`'s max long-edge, preserving

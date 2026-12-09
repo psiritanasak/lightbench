@@ -185,7 +185,7 @@ enum SheetFitting {
     /// shortcuts window). Nil when there is none.
     @MainActor static var parentWindowHeight: CGFloat? { (NSApp.mainWindow ?? NSApp.keyWindow)?.frame.height }
 
-    /// `chrome` defaults to the Export sheet's measurement; a sheet with more text around its scroll area passes a larger ESTIMATE (not measured).
+    /// `chrome` defaults to the Export sheet's measurement; a sheet with more text around its scroll area passes a larger value taken from an offscreen replica of its non-list content (about +-10 pt, not measured on the real sheet).
     static func scrollHeight(preferred: CGFloat, windowHeight: CGFloat?, minimum: CGFloat = 160, chrome: CGFloat = SheetFitting.chrome) -> CGFloat {
         guard let windowHeight, windowHeight.isFinite, windowHeight > 0 else { return preferred }
         return min(preferred, max(minimum, windowHeight - chrome))

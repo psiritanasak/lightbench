@@ -4,7 +4,7 @@ import Foundation
 import ImageIO
 import libwebp
 
-/// WebP export. ImageIO cannot WRITE WebP on any macOS (it only reads it; checked on macOS 27, IMPROVEMENTS.md D110), so the
+/// WebP export. ImageIO cannot WRITE WebP on any macOS (it only reads it; checked on macOS 27; D111 in IMPROVEMENTS.md), so the
 /// encoder is Google's libwebp (BSD-3-Clause, linked through the `libwebp` Swift package: see ThirdPartyNotices.md). The
 /// pixels come from the same Core Image render the other formats use, so colour management, resize, sharpening and watermark
 /// are untouched; only the last step (bytes) differs.
@@ -12,7 +12,8 @@ enum WebPSupport {
     /// The format's own hard limit on either side, in pixels (VP8 frame header: 14 bits).
     static let maximumDimension = 16_383
 
-    /// libwebp's `method` (0 fastest ... 6 slowest/smallest). See `WebPEncoder.encodeBitmap` for the measured speed per method.
+    /// libwebp's `method` (0 fastest ... 6 slowest/smallest). Method 4 is libwebp's own default; the spike timings per method are in D111 in IMPROVEMENTS.md.
+    /// Quality 100% is still LOSSY: this writer never uses libwebp's lossless mode.
     static let method: Int32 = 4
 
     /// True when the linked encoder really produces a file ImageIO reads back (a tiny encode and decode). With the encoder linked
@@ -41,10 +42,10 @@ enum WebPEncodeError: Error, Equatable {
 enum WebPEncoder {
     /// Encodes non-premultiplied RGBA8 pixels. `quality` is 0...1 (the Export slider) mapped to libwebp's 0...100. An opaque image
     /// is written without an alpha plane (libwebp drops a fully opaque one by itself); transparency is kept, unlike JPEG/HEIC/AVIF.
-    /// Sharp YUV is on: it avoids the colour bleed of plain 4:2:0 subsampling on saturated edges, at a cost in time (measured in
-    /// `WebPExportTests`, numbers recorded there).
+    /// Sharp YUV is on (libwebp's option against colour bleed from 4:2:0 subsampling on saturated edges); it costs time, numbers in D111
+    /// in IMPROVEMENTS.md. Quality 100% is still lossy.
     static func encodeBitmap(
-        _ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, bytesPerRow: Int, quality: CGFloat,
+        _ pixels: UnsafePointer<UInt8>, width: Int, height: Int, bytesPerRow: Int, quality: CGFloat,
         method: Int32 = WebPSupport.method, sharpYUV: Bool = true
     ) throws -> Data {
         guard width > 0, height > 0, bytesPerRow >= width * 4 else { throw WebPEncodeError.badDimensions }
@@ -133,7 +134,9 @@ private extension UInt32 {
 }
 
 /// Turns the image's metadata properties (already filtered by the export's metadata policy) into the raw EXIF and XMP chunk
-/// payloads a WebP file takes. ImageIO has no WebP writer, but it does write JPEG: the properties are written into a tiny JPEG
+/// payloads a WebP file takes. Limit: only the STANDARD XMP packet (one APP1 segment, at most 64 KB) is copied; the
+/// Extended-XMP part JPEG uses beyond 64 KB (further APP1 segments) is not reassembled and is dropped. Whether ImageIO emits one for realistic
+/// keyword/caption sizes was not tested. ImageIO has no WebP writer, but it does write JPEG: the properties are written into a tiny JPEG
 /// (so ImageIO's own EXIF / XMP generation, including the IPTC keywords mirrored to `dc:subject`, is reused exactly) and the
 /// APP1 segments are cut out of it.
 enum WebPMetadata {

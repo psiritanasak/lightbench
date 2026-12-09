@@ -11,7 +11,8 @@ packages:
   # libwebp (BSD-3-Clause), the WebP ENCODER: ImageIO cannot write WebP on any macOS. A wrapper package that builds Google's C sources.
   libwebp:
     url: https://github.com/SDWebImage/libwebp-Xcode
-    exactVersion: 1.6.0
+    # libwebp 1.6.0 (tag 1.6.0 of this wrapper), pinned by commit so a moved tag cannot change the encoder.
+    revision: 2b5256c29ff4e20f2a0d5ee863b62b1a22144434
 
 targets:
   PhotoApp:

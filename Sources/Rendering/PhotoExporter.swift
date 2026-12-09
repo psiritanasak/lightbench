@@ -27,7 +27,7 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable, Codable {
     /// The formats this machine can actually write: AVIF only where ImageIO can encode it (`AVIFSupport`), WebP only while the linked
     /// libwebp encoder works (`WebPSupport`). The Export sheet lists
     /// these, not `allCases`.
-    static func availableCases(avifWritable: Bool, webpWritable: Bool = true) -> [ExportFormat] {
+    static func availableCases(avifWritable: Bool, webpWritable: Bool) -> [ExportFormat] {
         allCases.filter { ($0 != .avif || avifWritable) && ($0 != .webp || webpWritable) }
     }
 
@@ -227,6 +227,8 @@ enum PhotoExportError: LocalizedError {
     case encodingFailed(String)
     /// The picture is larger than the format allows on one side (WebP: 16383 px). The path is the photo's.
     case tooLargeForFormat(String, ExportFormat, Int)
+    /// The format's encoder (or its chunk step) failed. The path is the photo's.
+    case encoderFailed(String, ExportFormat)
 
     var errorDescription: String? {
         switch self {
@@ -238,6 +240,8 @@ enum PhotoExportError: LocalizedError {
             return "Couldn't write \"\(path)\" within the file size limit."
         case .tooLargeForFormat(let path, let format, let limit):
             return "\"\(path)\" is too large for \(format.label), which allows at most \(limit) pixels on a side. Use \"Resize\" to make it smaller, or pick another format."
+        case .encoderFailed(let path, let format):
+            return "Couldn't encode \"\(path)\" as \(format.label): the encoder failed. Nothing was written."
         case .incompleteSource(let path):
             return "\"\(path)\" looks cut off (an incomplete or damaged file), so exporting it would write a partial image. Nothing was written. (The photo can still be opened and viewed.)"
         }
@@ -424,7 +428,7 @@ enum PhotoExporter {
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(settings.format.fileExtension)
             defer { try? FileManager.default.removeItem(at: tempURL) }
-            try Self.write(resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL)
+            try Self.write(resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL, errorPath: photo.path)
             return Encoded(data: try Data(contentsOf: tempURL), overLimit: false)
         }
         let encoded: Encoded
@@ -587,7 +591,7 @@ enum PhotoExporter {
     /// output (always JPEG in v1, but this stays format-general rather
     /// than duplicating the three `write*Representation` calls).
     static func write(
-        _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL
+        _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL, errorPath: String? = nil
     ) throws {
         let outputColorSpace = colorSpace.cgColorSpace
         switch format {
@@ -626,12 +630,13 @@ enum PhotoExporter {
         case .webp:
             // ImageIO cannot write WebP: the pixels are rendered once (transparency KEPT, like PNG: WebP has an alpha channel) and
             // encoded by libwebp (`WebPEncoder`), with the ICC profile and the policy-filtered EXIF / XMP added as WebP chunks.
-            let rendered = try renderWebP(image, colorSpace: colorSpace, pathForError: url.path)
-            try encodeWebP(rendered, quality: quality).write(to: url, options: .atomic)
+            let shownPath = errorPath ?? url.path // the photo's path when an export passes it, not the temp file's
+            let rendered = try renderWebP(image, colorSpace: colorSpace, pathForError: shownPath)
+            try encodeWebP(rendered, quality: quality, pathForError: shownPath).write(to: url, options: .atomic)
         }
     }
 
-    /// The rendered pixels of a WebP export plus the chunk payloads, so a size-limit search renders and builds metadata once.
+    /// The rendered pixels of a WebP export plus the chunk payloads.
     struct WebPRendered {
         var pixels: [UInt8]
         var width: Int
@@ -665,19 +670,19 @@ enum PhotoExporter {
         )
     }
 
-    static func encodeWebP(_ rendered: WebPRendered, quality: CGFloat) throws -> Data {
-        var pixels = rendered.pixels
+    static func encodeWebP(_ rendered: WebPRendered, quality: CGFloat, pathForError: String = "") throws -> Data {
         let encoded: Data
         do {
-            encoded = try pixels.withUnsafeMutableBufferPointer { buffer -> Data in
+            // No copy: libwebp only reads the pixels.
+            encoded = try rendered.pixels.withUnsafeBufferPointer { buffer -> Data in
                 guard let base = buffer.baseAddress else { throw WebPEncodeError.badDimensions }
                 return try WebPEncoder.encodeBitmap(base, width: rendered.width, height: rendered.height, bytesPerRow: rendered.width * 4, quality: quality)
             }
         } catch {
-            throw PhotoExportError.encodingFailed("WebP")
+            throw PhotoExportError.encoderFailed(pathForError, .webp)
         }
         guard let withChunks = WebPEncoder.addingChunks(to: encoded, icc: rendered.icc, exif: rendered.chunks.exif, xmp: rendered.chunks.xmp) else {
-            throw PhotoExportError.encodingFailed("WebP")
+            throw PhotoExportError.encoderFailed(pathForError, .webp)
         }
         return withChunks
     }

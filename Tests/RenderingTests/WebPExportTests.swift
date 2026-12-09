@@ -3,8 +3,8 @@ import CoreImage
 import ImageIO
 @testable import PhotoApp
 
-/// WebP export through the linked libwebp encoder (`WebPEncoder`): ImageIO can read WebP but not write it (IMPROVEMENTS.md D110).
-/// Speed and size numbers are in the notice / IMPROVEMENTS.md D110, measured once with a temporary harness; these tests pin behaviour.
+/// WebP export through the linked libwebp encoder (`WebPEncoder`): ImageIO can read WebP but not write it (D111 in IMPROVEMENTS.md,
+/// which also holds the spike's speed and size numbers with their caveats). These tests pin behaviour, not speed.
 final class WebPExportTests: XCTestCase {
     private var dir: URL!
     private let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -41,7 +41,7 @@ final class WebPExportTests: XCTestCase {
     }
 
     func testTheFormatListHidesWebPOnlyWhenTheEncoderFails() {
-        XCTAssertTrue(ExportFormat.availableCases(avifWritable: false).contains(.webp))
+        XCTAssertTrue(ExportFormat.availableCases(avifWritable: false, webpWritable: true).contains(.webp))
         XCTAssertFalse(ExportFormat.availableCases(avifWritable: false, webpWritable: false).contains(.webp))
     }
 
@@ -242,6 +242,19 @@ final class WebPExportTests: XCTestCase {
             XCTAssertEqual(limit, 16_383)
             XCTAssertTrue((error as? LocalizedError)?.errorDescription?.contains("WebP") ?? false)
         }
+    }
+
+    func testErrorsNameThePhotoNotTheTempFile() throws {
+        let image = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: WebPSupport.maximumDimension + 1, height: 8))
+        let temp = dir.appendingPathComponent("UUID-TEMP.webp")
+        XCTAssertThrowsError(try PhotoExporter.write(image, format: .webp, quality: 0.8, to: temp, errorPath: "/photos/IMG_1.jpg")) { error in
+            let text = (error as? LocalizedError)?.errorDescription ?? ""
+            XCTAssertTrue(text.contains("/photos/IMG_1.jpg"), text)
+            XCTAssertFalse(text.contains("UUID-TEMP"), text)
+        }
+        let failure = PhotoExportError.encoderFailed("/photos/IMG_1.jpg", .webp).errorDescription ?? ""
+        XCTAssertTrue(failure.contains("/photos/IMG_1.jpg") && failure.contains("WebP"))
+        XCTAssertFalse(failure.contains("size limit"), "an encoder failure is not a size-limit failure")
     }
 
     func testTheNamingUsesTheWebPExtension() throws {

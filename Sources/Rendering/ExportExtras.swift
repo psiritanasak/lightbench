@@ -145,9 +145,9 @@ enum ExportSheetRules {
     /// Shown under the quality slider for AVIF: the encoder is slow (about 2 s for a 24-megapixel photo, measured) and cannot do 100%.
     static let avifNotice = "AVIF encodes slowly (about 2 seconds for a 24-megapixel photo). 100% is written as 98%: the system encoder cannot do 100%."
 
-    /// Shown under the quality slider for WebP: the encoder takes a few seconds per 24-megapixel photo (3 to 5 s measured under heavy
-    /// machine load, D110), transparency is kept, and the size limit is not offered.
-    static let webpNotice = "WebP encodes slowly (a few seconds for a 24-megapixel photo) and keeps transparency. A file-size limit is not available for WebP."
+    /// Shown under the quality slider for WebP: the encoder takes a few seconds per 24-megapixel photo (spike numbers and their caveats: D111 in
+    /// IMPROVEMENTS.md), transparency is kept, quality 100% is still lossy, and the size limit is not offered.
+    static let webpNotice = "WebP encodes slowly (a few seconds for a 24-megapixel photo) and keeps transparency. 100% quality is still lossy. A file-size limit is not available for WebP."
 
     /// The note under the quality slider for a format that needs one (nil for the others).
     static func qualityNotice(for format: ExportFormat) -> String? {

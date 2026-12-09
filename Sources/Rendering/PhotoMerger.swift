@@ -22,6 +22,7 @@ struct MergeOutcome: Sendable {
     enum Mode: Sendable {
         case hdr
         case panorama
+        case focusStack
     }
 
     var mode: Mode = .hdr
@@ -50,6 +51,8 @@ enum PhotoMergeError: LocalizedError {
     case mergeFailed
     /// The caller passed a different number of orientations than sources (a programming error: refused, never merged unturned).
     case orientationCountMismatch
+    /// A focus stack needs 2...`FocusStackMath.maxFrames` photos.
+    case focusStackFrameCount(Int)
 
     var errorDescription: String? {
         switch self {
@@ -75,6 +78,7 @@ enum PhotoMergeError: LocalizedError {
         case .alignmentFailed(let name): return "Couldn't align \"\(name)\" with the others (not enough matching detail). If the camera was on a tripod, turn off Auto-align."
         case .mergeFailed: return "Couldn't merge these photos."
         case .orientationCountMismatch: return "Couldn't work out how each photo is turned, so nothing was merged."
+        case .focusStackFrameCount(let n): return n < 2 ? "Select at least two photos taken at different focus distances." : "A focus stack supports at most \(FocusStackMath.maxFrames) photos; \(n) are selected."
         }
     }
 }

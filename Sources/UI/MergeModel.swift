@@ -17,6 +17,7 @@ final class MergeModel: ObservableObject {
     enum Kind: Equatable {
         case hdr
         case panorama
+        case focusStack
     }
 
     /// What the confirmation dialog's button chose.
@@ -25,6 +26,8 @@ final class MergeModel: ObservableObject {
         case hdr(align: Bool)
         /// `crop: true` trims the ragged edges to the largest valid rectangle.
         case panorama(crop: Bool)
+        /// `align: false` is for a tripod or focus-rail sweep (frames already in register).
+        case focusStack(align: Bool)
     }
 
     struct Request: Equatable {
@@ -204,6 +207,10 @@ final class MergeModel: ObservableObject {
             if count < 2 { return "Select at least two overlapping photos to make a panorama." }
             if count > PanoramaPlan.maxFrames { return "A panorama supports at most \(PanoramaPlan.maxFrames) photos; \(count) are selected." }
             return nil
+        case .focusStack:
+            if count < 2 { return "Select at least two photos taken at different focus distances to make a focus stack." }
+            if count > FocusStackMath.maxFrames { return "A focus stack supports at most \(FocusStackMath.maxFrames) photos; \(count) are selected." }
+            return nil
         }
     }
 
@@ -211,6 +218,7 @@ final class MergeModel: ObservableObject {
         switch request.kind {
         case .hdr: return "Merge \(request.photos.count) photos to HDR?"
         case .panorama: return "Stitch \(request.photos.count) photos into a panorama?"
+        case .focusStack: return "Stack \(request.photos.count) photos into one sharp photo?"
         }
     }
 
@@ -233,6 +241,14 @@ final class MergeModel: ObservableObject {
                 text += " — roughly \(ByteCountFormatter.string(fromByteCount: bytes * Int64(request.photos.count + 1) / 2, countStyle: .file)) for a level sweep"
             }
             return text + ". " + orientationNote
+        case .focusStack:
+            var text = "The photos are combined into one new photo saved next to “\(first)”, taking each part from the photo where it is sharpest. "
+                + "The originals are not changed. The photos must be the same size and taken from nearly the same spot; things that moved between shots can ghost. "
+                + "The result is a floating-point TIFF"
+            if let bytes = request.estimatedBytes {
+                text += " — roughly \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+            }
+            return text + ". Choose “Tripod” only if the camera did not move between shots. " + orientationNote
         }
     }
 
@@ -277,6 +293,9 @@ final class MergeModel: ObservableObject {
         case .panorama:
             text = "Created “\(name)” (\(Int(outcome.size.width)) × \(Int(outcome.size.height))) from \(outcome.frameCount) photos"
             text += outcome.cropped ? ", edges cropped." : ", edges kept."
+        case .focusStack:
+            text = "Created “\(name)” from \(outcome.frameCount) photos (sharpest-part blend, reference: \(outcome.referenceName))"
+            text += outcome.alignment.isEmpty ? ", without alignment." : ", aligned."
         }
         if let weakest = uncertainAlignment(outcome) {
             text += outcome.mode == .panorama
@@ -329,6 +348,7 @@ final class MergeModel: ObservableObject {
         switch option {
         case .hdr(let align): return try await PhotoMerger.mergeHDR(sourceURLs: urls, align: align, orientations: orientations, into: folder)
         case .panorama(let crop): return try await PanoramaMerger.mergePanorama(sourceURLs: urls, cropToFill: crop, orientations: orientations, into: folder)
+        case .focusStack(let align): return try await FocusStackMerger.mergeFocusStack(sourceURLs: urls, align: align, orientations: orientations, into: folder)
         }
     }
 

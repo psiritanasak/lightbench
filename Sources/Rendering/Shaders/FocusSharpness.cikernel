@@ -1,0 +1,36 @@
+// Focus stacking, step 1 — a per-pixel local-sharpness signal for one aligned frame (`FocusStackFilter.sharpness`).
+//
+//     Y   = sRGB-encode(clamp(0.2126 R + 0.7152 G + 0.0722 B, 0, 1))      (R, G, B un-premultiplied linear; encoded so the signal tracks
+//                                                                           what the eye sees and a bright region is not favoured by sheer level)
+//     out = |Y(x+1,y) + Y(x-1,y) + Y(x,y+1) + Y(x,y-1) - 4 Y(x,y)|        (the 4-neighbour Laplacian magnitude: ~0 on flat or smoothly
+//                                                                           varying content, large where detail is in focus)
+//     out = 0 unless every pixel of the 5x5 window around (x,y) has alpha >= 0.999
+//
+// The last rule matters: a warped frame is transparent outside the area it reaches, and the Laplacian of that step edge is as large as any real
+// detail, which would make a frame win near its own border. The Laplacian only reads +-1 pixel, the extra pixel of the 5x5 covers the
+// antialiased alpha ramp of the warp. The caller blurs the result (a Gaussian) into the local sharpness `s` used by `FocusAccumulate.cikernel`.
+// Mirrors `FocusStackMath.laplacianSharpness`. The caller must pass the frame `clampedToExtent()` so the frame's own border is not read as an edge.
+float focusLuma(vec4 c) {
+    float a = max(c.a, 0.0001);
+    vec3 lin = c.rgb / a;
+    float y = clamp(0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b, 0.0, 1.0);
+    return (y <= 0.0031308) ? 12.92 * y : 1.055 * pow(y, 1.0 / 2.4) - 0.055;
+}
+
+kernel vec4 focusSharpness(sampler src) {
+    vec2 d = destCoord();
+    float valid = 1.0;
+    for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+            vec4 p = sample(src, samplerTransform(src, d + vec2(float(i), float(j))));
+            if (p.a < 0.999) { valid = 0.0; }
+        }
+    }
+    float c = focusLuma(sample(src, samplerTransform(src, d)));
+    float l = focusLuma(sample(src, samplerTransform(src, d + vec2(-1.0, 0.0))));
+    float r = focusLuma(sample(src, samplerTransform(src, d + vec2(1.0, 0.0))));
+    float u = focusLuma(sample(src, samplerTransform(src, d + vec2(0.0, 1.0))));
+    float b = focusLuma(sample(src, samplerTransform(src, d + vec2(0.0, -1.0))));
+    float s = abs(l + r + u + b - 4.0 * c) * valid;
+    return vec4(s, s, s, 1.0);
+}

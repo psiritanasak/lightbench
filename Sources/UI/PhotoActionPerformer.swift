@@ -190,6 +190,8 @@ struct PhotoActionPerformer {
             catalog.mergeRequested = .hdr
         case .mergePanorama:
             catalog.mergeRequested = .panorama
+        case .mergeFocusStack:
+            catalog.mergeRequested = .focusStack
         case .writeXMP:
             catalog.xmpRequested = .write
         case .readXMP:

@@ -369,6 +369,8 @@ struct PhotoAppApp: App {
                         .disabled(!PhotoActionMenu.isEnabled(.mergeHDR, target: actionTarget, context: actionContext))
                     Button(PhotoActionMenu.title(.mergePanorama)) { actions.perform(.run(.mergePanorama), clicked: nil) }
                         .disabled(!PhotoActionMenu.isEnabled(.mergePanorama, target: actionTarget, context: actionContext))
+                    Button(PhotoActionMenu.title(.mergeFocusStack)) { actions.perform(.run(.mergeFocusStack), clicked: nil) }
+                        .disabled(!PhotoActionMenu.isEnabled(.mergeFocusStack, target: actionTarget, context: actionContext))
                 }
                 Menu(PhotoActionMenu.title(.metadataMenu)) {
                     // Library-only; only REQUEST (`XMPDialogModifier` drops them while another sheet is up). Act on the selected visible photos.

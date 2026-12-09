@@ -183,6 +183,10 @@ struct LibraryToolSheetsModifier: ViewModifier {
     let trashProviders: RenameProviders
     /// What Copy Photos into Library… re-checks around its panels and before every photo (see `ImportCopyModel`).
     let importCopyProviders: RenameProviders
+    /// What Tether… re-checks before every photo it adds (see `TetherModel`).
+    let tetherProviders: RenameProviders
+    /// Opens a tethered photo in the Editor (ContentView); false when it could not be opened right now.
+    let openTetheredPhoto: (URL) -> Bool
 
     func body(content: Content) -> some View {
         // Recently Deleted is a sheet too: while it is up every other tool sheet request is dropped.
@@ -210,6 +214,11 @@ struct LibraryToolSheetsModifier: ViewModifier {
                 catalog: catalog, model: catalog.importCopy, providers: importCopyProviders,
                 blocked: blocked || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.mergeBusy
                     || catalog.xmpBusy || catalog.trashBusy
+            ))
+            .modifier(TetherDialogModifier(
+                catalog: catalog, model: catalog.tether, providers: tetherProviders, openPhoto: openTetheredPhoto,
+                blocked: blocked || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.mergeBusy
+                    || catalog.fileToolBusy || catalog.importCopySheetPresented
             ))
             .modifier(CatalogBackupDialogModifier(
                 catalog: catalog, model: catalog.catalogBackup,

@@ -5,7 +5,7 @@ import Foundation
 /// One long-running action the activity strip lists (Export, Enhance, the folder import, the five Library tools). Pure: the strip only draws these.
 struct ActivityItem: Equatable, Identifiable, Sendable {
     /// Declaration order is the strip's row order (`ActivityItem.ordered`).
-    enum Kind: String, CaseIterable, Sendable { case export, enhance, importFolders, merge, xmp, trash, backup, importCopy, smartPreviews }
+    enum Kind: String, CaseIterable, Sendable { case export, enhance, importFolders, merge, xmp, trash, backup, importCopy, smartPreviews, tether }
     enum Progress: Equatable, Sendable {
         case indeterminate
         case steps(done: Int, total: Int)
@@ -60,6 +60,13 @@ struct ActivityItem: Equatable, Identifiable, Sendable {
         let text = stopping ? "Stopping Smart Previews\u{2026} \(done) of \(total) done"
             : (paused ? "Smart Previews paused \u{2014} \(done) of \(total)" : "Building Smart Previews\u{2026} \(done) of \(total)")
         return ActivityItem(kind: .smartPreviews, text: text, progress: .steps(done: done, total: max(total, 1)), canCancel: !stopping)
+    }
+
+    /// A running tether session: a count of photos added, with Stop. The session only ends when the user stops it (or its source goes away).
+    static func tethering(received: Int, waiting: Int) -> ActivityItem {
+        var text = received == 0 ? "Tethered \u{2014} waiting for photos" : "Tethered \u{2014} \(received) photo\(received == 1 ? "" : "s") added"
+        if waiting > 0 { text += ", \(waiting) waiting" }
+        return ActivityItem(kind: .tether, text: text, progress: .indeterminate, canCancel: true)
     }
 
     /// Rows sorted into `Kind` order, one per kind (the last of two with the same kind wins).

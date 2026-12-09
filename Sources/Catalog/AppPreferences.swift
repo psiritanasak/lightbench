@@ -20,6 +20,10 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let importCopySubfolders = "prefs.v1.importCopySubfolders"
         static let importCopyTemplate = "prefs.v1.importCopyTemplate"
         static let importCopySkipAlreadyCopied = "prefs.v1.importCopySkipAlreadyCopied"
+        static let tetherSource = "prefs.v1.tetherSource"
+        static let tetherSubfolders = "prefs.v1.tetherSubfolders"
+        static let tetherTemplate = "prefs.v1.tetherTemplate"
+        static let tetherNewest = "prefs.v1.tetherNewest"
         static let showPhotosInSubfolders = "prefs.v1.showPhotosInSubfolders"
         static let findSmallFaces = "prefs.v1.findSmallFaces"
         static let quickRawPreviews = "prefs.v1.quickRawPreviews"
@@ -166,6 +170,25 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
             defaults.set(newValue.subfolders.rawValue, forKey: Key.importCopySubfolders)
             defaults.set(newValue.renameTemplate, forKey: Key.importCopyTemplate)
             defaults.set(newValue.skipAlreadyCopied, forKey: Key.importCopySkipAlreadyCopied)
+        }
+    }
+
+    /// "Tether…": the last options used (neither folder is remembered: a saved path carries no sandbox grant). A stored value that is no
+    /// longer valid reads back as the default.
+    var tetherOptions: TetherOptions {
+        get {
+            var options = TetherOptions()
+            if let raw = defaults.string(forKey: Key.tetherSource), let stored = TetherOptions.SourceKind(rawValue: raw) { options.source = stored }
+            if let raw = defaults.string(forKey: Key.tetherSubfolders), let stored = ImportCopyOptions.Subfolders(rawValue: raw) { options.subfolders = stored }
+            if let template = defaults.string(forKey: Key.tetherTemplate), !template.isEmpty { options.renameTemplate = template }
+            if let raw = defaults.string(forKey: Key.tetherNewest), let stored = TetherOptions.Newest(rawValue: raw) { options.newest = stored }
+            return options
+        }
+        nonmutating set {
+            defaults.set(newValue.source.rawValue, forKey: Key.tetherSource)
+            defaults.set(newValue.subfolders.rawValue, forKey: Key.tetherSubfolders)
+            defaults.set(newValue.renameTemplate, forKey: Key.tetherTemplate)
+            defaults.set(newValue.newest.rawValue, forKey: Key.tetherNewest)
         }
     }
 }

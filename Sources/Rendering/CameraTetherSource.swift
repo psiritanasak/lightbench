@@ -25,10 +25,14 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
     private var knownItemKeys: Set<String> = []
     private var pendingDownloads: [ObjectIdentifier: CheckedContinuation<Void, Error>] = [:]
     private var stopped = false
+    /// Where each in-flight download is being written, so a file a stopped session left behind can be removed.
+    private var stagingByFile: [ObjectIdentifier: URL] = [:]
 
     // MARK: TetherSource
 
-    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
+    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult { startSync(onEvent) }
+
+    private func startSync(_ onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
         lock.lock()
         self.onEvent = onEvent
         stopped = false
@@ -54,6 +58,8 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
         let waiting = pendingDownloads
         pendingDownloads = [:]
         lock.unlock()
+        // UNVERIFIED ON HARDWARE: asks the camera to abandon a download in flight (cancelDownload is documented as "if supported").
+        if !waiting.isEmpty { camera?.cancelDownload() }
         browser?.stop()
         camera?.delegate = nil
         camera?.requestCloseSession()
@@ -169,6 +175,7 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
                 return
             }
             pendingDownloads[ObjectIdentifier(file)] = continuation
+            stagingByFile[ObjectIdentifier(file)] = staging
             lock.unlock()
             let options: [ICDownloadOption: Any] = [
                 .downloadsDirectoryURL: staging.deletingLastPathComponent(),
@@ -185,7 +192,10 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
     @objc func didDownloadFile(_ file: ICCameraFile, error: Error?, options: [String: Any], contextInfo: UnsafeMutableRawPointer?) {
         lock.lock()
         let continuation = pendingDownloads.removeValue(forKey: ObjectIdentifier(file))
+        let staged = stagingByFile.removeValue(forKey: ObjectIdentifier(file))
         lock.unlock()
+        // Nobody is waiting (the session was stopped): the file the camera may still have written is an orphan temp file; remove it.
+        if continuation == nil, let staged { try? FileManager.default.removeItem(at: staged) }
         if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
     }
 

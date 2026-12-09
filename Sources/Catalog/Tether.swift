@@ -35,8 +35,8 @@ enum TetherStartResult: Equatable, Sendable {
 /// (`FolderTetherSource`, tested) or a camera over USB (`CameraTetherSource`, ImageCaptureCore, UNVERIFIED on hardware).
 /// Files that already exist when `start` is called are a baseline and are never reported.
 protocol TetherSource: AnyObject, Sendable {
-    /// Begins reporting.
-    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult
+    /// Begins reporting. `async` so a source can do its blocking work (opening and listing a folder, finding a device) off the main thread.
+    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult
     /// Stops reporting; safe to call twice and from any thread.
     func stop()
     /// A file's ingest finished (success or not), so a source that tracks reported files can forget or keep them.

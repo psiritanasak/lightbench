@@ -16,7 +16,14 @@ final class FolderTetherSource: TetherSource, @unchecked Sendable {
         self.debounce = debounce
     }
 
-    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
+    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult {
+        // Opening and listing the folder blocks (a card or network volume can be slow): never on the main thread.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: self.startBlocking(onEvent: onEvent)) }
+        }
+    }
+
+    private func startBlocking(onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             return .failed("The folder \u{201C}\(folder.lastPathComponent)\u{201D} could not be found.")
@@ -25,7 +32,11 @@ final class FolderTetherSource: TetherSource, @unchecked Sendable {
             folder: folder, debounce: debounce,
             onReady: { [weak self] urls in
                 guard let self else { return }
-                for url in urls { onEvent(.newFile(self.remoteFile(for: url))) }
+                for url in urls {
+                    // Only regular files: a symlink would be copied as a symlink and its size check would compare link sizes.
+                    guard Self.isRegularFile(url) else { self.markHandled(url); continue }
+                    onEvent(.newFile(self.remoteFile(for: url)))
+                }
             },
             onGone: { onEvent(.ended("The folder \u{201C}\(self.folder.lastPathComponent)\u{201D} is no longer available.")) }
         )
@@ -48,6 +59,16 @@ final class FolderTetherSource: TetherSource, @unchecked Sendable {
         let current = watcher
         lock.unlock()
         if let url { current?.finish([url], success: success) }
+    }
+
+    static func isRegularFile(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    }
+
+    /// A reported file this source will never offer (not a regular file): the watcher is told it is handled so it is not offered again.
+    private func markHandled(_ url: URL) {
+        lock.lock(); let current = watcher; lock.unlock()
+        current?.finish([url], success: true)
     }
 
     private func remoteFile(for url: URL) -> TetherRemoteFile {

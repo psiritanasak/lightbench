@@ -53,6 +53,9 @@ final class TetherModel: ObservableObject {
     private var seen: Set<String> = []
     private var namer = TetherNamer()
     private var draining = false
+    private var drainTask: Task<Void, Never>?
+    /// A stop that arrived while a photo was being copied: the summary and the release of the folders wait for that photo to finish.
+    private var pendingFinish: (reason: String?, notDownloaded: Int)?
     private var scopes: [URL] = []
     private var shownDestination = false
 
@@ -142,9 +145,16 @@ final class TetherModel: ObservableObject {
         self.catalog = catalog
         self.providers = providers
         guard canStart, let destination else { return }
+        // A stopped session's last photo may still be copying (into the same folder, with the old counters): wait for it.
+        if isIngesting || draining || pendingFinish != nil { sheetError = "The previous session is still finishing its last photo. Try again in a moment."; return }
         if let reason = refusal(providers, catalog) { sheetError = reason; return }
         let folderForSource = options.source == .folder ? sourceFolder : nil
         if let problem = TetherIngest.destinationProblem(destination, source: folderForSource) { sheetError = problem; return }
+        // A folder the Library already watches for new photos would import the camera's originals as well as the copies.
+        if let folderForSource, catalog.watchedFolderPaths.contains(folderForSource.path) {
+            sheetError = "That folder is also set to \u{201C}Watch for New Photos\u{201D} in the Library, which would import the originals as well as the copies. Turn that off first, or choose another folder."
+            return
+        }
         preferences.tetherOptions = options
 
         for url in [destination] + (folderForSource.map { [$0] } ?? []) where url.startAccessingSecurityScopedResource() { scopes.append(url) }
@@ -162,16 +172,25 @@ final class TetherModel: ObservableObject {
         deviceName = nil
         shownDestination = false
         sheetError = nil
-        let result = source.start { [weak self] event in
-            Task { @MainActor in self?.handle(event, token: newToken) }
-        }
-        if case .failed(let reason) = result {
-            self.source = nil
-            releaseScopes()
-            sheetError = reason
-            return
-        }
         isRunning = true
+        // Sweeping and starting the source touch the disk (a card, a network volume): off the main thread.
+        Task { [weak self] in
+            await Task.detached { TetherIngest.sweepStaleTempFiles(in: destination) }.value
+            let result = await source.start { [weak self] event in
+                Task { @MainActor in self?.handle(event, token: newToken) }
+            }
+            guard let self, self.token == newToken else {
+                if result == .started { source.stop() }   // stopped while it was starting
+                return
+            }
+            if case .failed(let reason) = result {
+                self.isRunning = false
+                self.token = UUID()
+                self.source = nil
+                self.releaseScopes()
+                self.sheetError = reason
+            }
+        }
     }
 
     /// Stops the session (the Stop button, the activity strip, or the source going away). Photos still waiting were never downloaded: they
@@ -180,13 +199,29 @@ final class TetherModel: ObservableObject {
 
     private func end(reason: String?) {
         guard isRunning else { return }
-        isRunning = false
-        token = UUID()
+        isRunning = false   // from here events are ignored and the drain loop leaves after the photo in flight
         source?.stop()
-        source = nil
         let notDownloaded = queue.count
         queue = []
         waitingCount = 0
+        if isIngesting {
+            // The photo being copied is finished (and counted) first: the folders stay open and the summary waits for it.
+            pendingFinish = (reason, notDownloaded)
+        } else {
+            drainTask?.cancel()
+            finish(reason: reason, notDownloaded: notDownloaded)
+        }
+    }
+
+    private func finishIfPending() {
+        guard let pending = pendingFinish, !isIngesting else { return }
+        pendingFinish = nil
+        finish(reason: pending.reason, notDownloaded: pending.notDownloaded)
+    }
+
+    private func finish(reason: String?, notDownloaded: Int) {
+        token = UUID()
+        source = nil
         releaseScopes()
         let summary = TetherSummary.photos(receivedCount) + " added"
         var lines = [reason ?? "Tethering stopped."]
@@ -225,9 +260,10 @@ final class TetherModel: ObservableObject {
     private func pump() {
         guard !draining, isRunning, !queue.isEmpty, let catalog else { return }
         draining = true
-        Task { [weak self] in
+        drainTask = Task { [weak self] in
             await self?.drain(catalog: catalog)
             self?.draining = false
+            self?.finishIfPending()
         }
     }
 
@@ -260,6 +296,7 @@ final class TetherModel: ObservableObject {
     /// Downloads, names and registers one photo. Returns whether it ended up in the destination (and the Library).
     private func ingest(_ file: TetherRemoteFile, catalog: CatalogModel) async -> Bool {
         guard let destination else { return false }
+        let myToken = token
         let environment = self.environment
         let options = self.options
         let staged = await Task.detached { await TetherIngest.stage(file, in: destination, environment: environment) }.value
@@ -274,6 +311,7 @@ final class TetherModel: ObservableObject {
             let outcome = TetherIngest.commit(staged: temp, file: file, destination: destination, options: options, namer: &namer, environment: environment)
             return (outcome, namer)
         }.value
+        guard myToken == token else { return false }   // a result of an older session never touches this one's namer or counts
         namer = endNamer
         let url: URL
         switch outcome {
@@ -288,6 +326,7 @@ final class TetherModel: ObservableObject {
             return fail(file, "Saved as \u{201C}\(url.lastPathComponent)\u{201D} but could not be added to the Library: \(error.localizedDescription)")
         }
         await showNewest(url, catalog: catalog)
+        guard myToken == token else { return false }
         // Counted once the photo is saved, in the Library AND shown, so a status that says "added" is true in every respect.
         receivedCount += 1
         lastName = url.lastPathComponent

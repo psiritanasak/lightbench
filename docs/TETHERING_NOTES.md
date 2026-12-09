@@ -31,3 +31,13 @@ not-yet-downloaded ones where they are. A failed photo is an alert (it was asked
 - Folder mode copies: the watched folder keeps its files. The destination cannot be the watched folder or inside it.
 - RAW+JPG "pairs" are only recognised by equal base names within one session.
 - The camera's HEIF/JPEG conversion preference (`mediaPresentation`) is left at the device default.
+
+## Review follow-ups (what changed, what is a known limit)
+- The destination and the watched folder may not overlap in either direction (symlink-resolved, case-insensitive).
+- Stop waits for a photo already being copied: the folders stay open and the summary is written after that photo is counted; a new session cannot start until then, and results carry the session token.
+- Camera stop calls `cancelDownload()` and removes the staged file if the camera still writes it (UNVERIFIED on hardware).
+- Sources start off the main thread (`TetherSource.start` is `async`; the folder source opens and lists the folder on a background queue).
+- At session start, leftover `.<UUID>.tether.tmp` files at the top of the destination that are older than a minute are removed (exact name pattern, regular files only).
+- Folder mode ignores anything that is not a regular file (a symlink is never copied).
+- A folder that the Library also watches ("Watch for New Photos") is refused as a tether source.
+- Known limits, not fixed: `{seq}` restarts at 1 each session (a clash gets " (2)"); a RAW+JPG pair can get different names if only one of them collides; a file that failed is offered again by `FolderWatcher` on a later folder event but this session's `seen` set drops it (relaunch the session to retry); each arrival costs a catalog read and a Library refresh (`registerCopiedPhotos` reads all photos, `showNewest` may refresh once more), which grows with the catalog and has not been measured.

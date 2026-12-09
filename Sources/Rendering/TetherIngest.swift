@@ -114,13 +114,42 @@ enum TetherIngest {
             && !RenameEngine.itemExists(XMPSidecarStore.sidecarURL(for: candidate))
     }
 
-    /// The destination may not be the watched folder or inside it (new files would be reported again), and a destination that contains the
-    /// watched folder is refused too, so a session never writes into the folder it reads.
+    /// The destination and the watched folder may not overlap in EITHER direction (symlinks resolved, case- and Unicode-insensitive): a
+    /// destination that is, or sits inside, the watched folder would have every copy reported again; a watched folder that sits inside the
+    /// destination (date subfolders are created there) would have every copy land in the folder being watched. A session never writes into
+    /// the folder it reads.
     static func destinationProblem(_ destination: URL, source: URL?) -> String? {
         guard let source else { return nil }
         func key(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased() }
         let d = key(destination), s = key(source)
         if d == s || d.hasPrefix(s + "/") { return "Choose a destination outside the folder the camera software saves into." }
+        if s.hasPrefix(d + "/") { return "Choose a destination that does not contain the folder the camera software saves into." }
         return nil
+    }
+
+    // MARK: Stale temp files
+
+    /// A hidden temp file this tool names: `.<UUID>.tether.tmp`. Nothing else matches (a user file would have to be called exactly that).
+    static func isStaleTempName(_ name: String) -> Bool {
+        let suffix = ".tether.tmp"
+        guard name.hasPrefix("."), name.hasSuffix(suffix) else { return false }
+        let middle = name.dropFirst().dropLast(suffix.count)
+        return UUID(uuidString: String(middle)) != nil
+    }
+
+    /// Removes this tool's own leftover temp files (a quit or crash mid-download) from the TOP of `destination` only: exact name pattern,
+    /// regular files, untouched for `minimumAge` seconds (a download of another session is never that old). Returns how many went.
+    @discardableResult
+    static func sweepStaleTempFiles(in destination: URL, minimumAge: TimeInterval = 60, now: Date = Date()) -> Int {
+        let fm = FileManager.default
+        var removed = 0
+        for name in (try? fm.contentsOfDirectory(atPath: destination.path)) ?? [] where isStaleTempName(name) {
+            let stale = destination.appendingPathComponent(name)
+            guard let values = try? stale.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true, let modified = values.contentModificationDate,
+                  now.timeIntervalSince(modified) >= minimumAge else { continue }
+            if (try? fm.removeItem(at: stale)) != nil { removed += 1 }
+        }
+        return removed
     }
 }

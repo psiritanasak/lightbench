@@ -9,16 +9,24 @@ final class FakeTetherSource: TetherSource, @unchecked Sendable {
     private var handler: (@Sendable (TetherEvent) -> Void)?
     private var finishedLog: [(id: String, success: Bool)] = []
     private var stops = 0
+    private var buffered: [TetherEvent] = []
     var startResult: TetherStartResult = .started
 
-    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
-        lock.lock(); handler = onEvent; lock.unlock()
+    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult { begin(onEvent) }
+    private func begin(_ onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
+        lock.lock(); handler = onEvent; let early = buffered; buffered = []; lock.unlock()
+        for event in early { onEvent(event) }   // events the test emitted right after pressing Start, before the async start ran
         return startResult
     }
     func stop() { lock.lock(); stops += 1; lock.unlock() }
     func finished(_ file: TetherRemoteFile, success: Bool) { lock.lock(); finishedLog.append((file.id, success)); lock.unlock() }
 
-    func emit(_ event: TetherEvent) { lock.lock(); let h = handler; lock.unlock(); h?(event) }
+    func emit(_ event: TetherEvent) {
+        lock.lock(); let h = handler
+        if h == nil { buffered.append(event) }
+        lock.unlock()
+        h?(event)
+    }
     var finishedFiles: [(id: String, success: Bool)] { lock.lock(); defer { lock.unlock() }; return finishedLog }
     var stopCount: Int { lock.lock(); defer { lock.unlock() }; return stops }
 
@@ -199,32 +207,103 @@ final class TetherIngestTests: XCTestCase {
     private func source(_ path: String) throws -> String {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let text = try String(contentsOf: repo.appendingPathComponent(path), encoding: .utf8)
-        // Code only: comments may name what is NOT used.
-        return text.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { line in line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line) }.joined(separator: "\n")
+        // Code only: comments may name what is NOT used. A `//` inside a string literal (a URL) does not start a comment.
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { Self.stripComment(String($0)) }.joined(separator: "\n")
+    }
+
+    static func stripComment(_ line: String) -> String {
+        var inString = false
+        var escaped = false
+        var previous: Character?
+        var result = ""
+        for ch in line {
+            if inString {
+                result.append(ch)
+                if escaped { escaped = false } else if ch == "\\" { escaped = true } else if ch == "\"" { inString = false }
+            } else if ch == "/" && previous == "/" {
+                result.removeLast()
+                return result
+            } else {
+                result.append(ch)
+                if ch == "\"" { inString = true }
+            }
+            previous = ch
+        }
+        return result
+    }
+
+    func testCommentStrippingKeepsStringsThatContainSlashes() {
+        XCTAssertEqual(Self.stripComment("let u = \"http://x\" // note"), "let u = \"http://x\" ")
+        XCTAssertEqual(Self.stripComment("a // b // c"), "a ")
+        XCTAssertEqual(Self.stripComment("let s = \"say \\\"//\\\"\" + x"), "let s = \"say \\\"//\\\"\" + x")
     }
 
     func testNoTetherCodeCanDeleteFromACameraOrTheWatchedFolder() throws {
         // Names are assembled so this test file does not itself contain the strings it forbids.
         let forbiddenEverywhere = ["request" + "Delete", "Delete" + "AfterSuccessful", "delete" + "AfterSuccessful", "trash" + "Item", "format" + "Storage",
-                                   "ICOverwrite", "remove" + "Item"]
+                                   "ICOverwrite", ".overwrite: " + "true", "replace" + "Item"]
+        // POSIX calls, matched as calls (not as part of a longer name such as `removeFirst(` or `commitExclusively`).
+        let posix = ["(?<![A-Za-z.])unl" + "ink\\(", "(?<![A-Za-z.])ren" + "ame\\(", "(?<![A-Za-z.])rem" + "ove\\("]
         func callsMoveItem(_ text: String) -> Bool { text.range(of: "(?<![A-Za-z])move" + "Item", options: .regularExpression) != nil }
-        for file in ["Sources/Rendering/CameraTetherSource.swift", "Sources/Rendering/FolderTetherSource.swift", "Sources/UI/TetherModel.swift",
-                     "Sources/Catalog/Tether.swift"] {
+        let files = ["Sources/Rendering/CameraTetherSource.swift", "Sources/Rendering/FolderTetherSource.swift", "Sources/UI/TetherModel.swift",
+                     "Sources/Catalog/Tether.swift", "Sources/Rendering/TetherIngest.swift"]
+        for file in files {
             let text = try source(file)
             for needle in forbiddenEverywhere { XCTAssertFalse(text.contains(needle), "\(file) must not contain \(needle)") }
+            for pattern in posix { XCTAssertNil(text.range(of: pattern, options: .regularExpression), "\(file) must not call \(pattern)") }
             XCTAssertFalse(callsMoveItem(text), "\(file) must not move files")
+            // The only removal anywhere is of this tool's own hidden temp files (staged / stale / the camera's abandoned staging file).
+            for line in text.split(separator: "\n") where line.contains("remove" + "Item") {
+                XCTAssertTrue(line.contains("temp") || line.contains("staged") || line.contains("stale"), "\(file): only own temp files are removed: \(line)")
+            }
         }
-        // The one file that removes anything removes only its own hidden temp file.
         let ingest = try source("Sources/Rendering/TetherIngest.swift")
-        XCTAssertFalse(ingest.contains("trash" + "Item") || callsMoveItem(ingest))
-        for line in ingest.split(separator: "\n") where line.contains("remove" + "Item") {
-            XCTAssertTrue(line.contains("temp") || line.contains("staged"), "only the staged temp file is removed: \(line)")
-        }
         // The camera download never overwrites.
         XCTAssertTrue(try source("Sources/Rendering/CameraTetherSource.swift").contains(".overwrite: false"))
         // Publishing goes through the shared never-overwrite commit.
         XCTAssertTrue(ingest.contains("PhotoEnhancer.commitExclusively"))
+        // Stopping asks the camera to abandon a download in flight (unverified on hardware).
+        XCTAssertTrue(try source("Sources/Rendering/CameraTetherSource.swift").contains("cancelDownload()"))
+    }
+
+    func testOnlyOurOwnTempNamesAreSweptAndOnlyWhenOldEnough() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("TetherSweep-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let ours = ".\(UUID().uuidString).tether.tmp"
+        let fresh = ".\(UUID().uuidString).tether.tmp"
+        let lookalikes = [".notauuid.tether.tmp", "\(UUID().uuidString).tether.tmp", ".\(UUID().uuidString).importcopy.tmp", "photo.jpg", ".tether.tmp"]
+        for name in [ours, fresh] + lookalikes { try Data("x".utf8).write(to: root.appendingPathComponent(name)) }
+        try fm.createDirectory(at: root.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        let inSub = root.appendingPathComponent("sub/.\(UUID().uuidString).tether.tmp")
+        try Data("x".utf8).write(to: inSub)
+        let old = Date().addingTimeInterval(-3600)
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: root.appendingPathComponent(ours).path)
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: inSub.path)
+        XCTAssertEqual(TetherIngest.sweepStaleTempFiles(in: root), 1)
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(ours).path), "an old temp of ours goes")
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(fresh).path), "a recent one may belong to a running download")
+        XCTAssertTrue(fm.fileExists(atPath: inSub.path), "only the top of the destination is swept")
+        for name in lookalikes { XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(name).path), "\(name) is not ours") }
+    }
+
+    func testTheDestinationAndTheWatchedFolderMayNotOverlapInEitherDirection() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("TetherOverlap-\(UUID().uuidString)", isDirectory: true)
+        let library = base.appendingPathComponent("Library", isDirectory: true)
+        let watched = library.appendingPathComponent("2026/12-09", isDirectory: true)
+        try fm.createDirectory(at: watched, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        XCTAssertNotNil(TetherIngest.destinationProblem(library, source: watched), "the watched folder inside the destination: copies land in it")
+        XCTAssertNotNil(TetherIngest.destinationProblem(watched, source: library), "the destination inside the watched folder")
+        XCTAssertNil(TetherIngest.destinationProblem(base.appendingPathComponent("Other"), source: watched))
+        // Spelled differently: case, and a symlink to the folder.
+        let link = base.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: library)
+        XCTAssertNotNil(TetherIngest.destinationProblem(link, source: watched), "a symlink to the destination is the same folder")
+        XCTAssertNotNil(TetherIngest.destinationProblem(URL(fileURLWithPath: library.path.uppercased()), source: watched), "case-insensitive")
+        XCTAssertNotNil(TetherIngest.destinationProblem(library, source: link.appendingPathComponent("2026/12-09")), "a symlinked spelling of the watched folder")
     }
 
     func testTheCameraSourceIsMarkedUnverifiedAndTheEntitlementIsDeclaredAsAGuess() throws {
@@ -262,7 +341,8 @@ final class FolderTetherSourceTests: XCTestCase {
         try Data("old".utf8).write(to: root.appendingPathComponent("old.jpg"))
         let source = FolderTetherSource(folder: root, debounce: 0.1)
         let box = EventBox()
-        XCTAssertEqual(source.start { box.add($0) }, .started)
+        let started = await source.start { box.add($0) }
+        XCTAssertEqual(started, .started)
         defer { source.stop() }
         try Data("new-bytes".utf8).write(to: root.appendingPathComponent("new.jpg"))
         try Data("x".utf8).write(to: root.appendingPathComponent("notes.txt"))
@@ -280,9 +360,24 @@ final class FolderTetherSourceTests: XCTestCase {
         XCTAssertEqual(box.files.count, 1, "reported once")
     }
 
-    func testAMissingFolderCannotStart() {
+    func testASymlinkIsNeverReportedOnlyRegularFiles() async throws {
+        let outside = root.deletingLastPathComponent().appendingPathComponent("outside-\(UUID().uuidString).jpg")
+        try Data("target".utf8).write(to: outside)
+        defer { try? fm.removeItem(at: outside) }
+        let source = FolderTetherSource(folder: root, debounce: 0.1)
+        let box = EventBox()
+        _ = await source.start { box.add($0) }
+        defer { source.stop() }
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link.jpg"), withDestinationURL: outside)
+        try Data("real".utf8).write(to: root.appendingPathComponent("real.jpg"))
+        for _ in 0..<400 where box.files.isEmpty { try await Task.sleep(nanoseconds: 25_000_000) }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(box.files.map(\.name), ["real.jpg"])
+    }
+
+    func testAMissingFolderCannotStart() async {
         let source = FolderTetherSource(folder: root.appendingPathComponent("nope"))
-        guard case .failed(let reason) = source.start(onEvent: { _ in }) else { return XCTFail("should not start") }
+        guard case .failed(let reason) = await source.start(onEvent: { _ in }) else { return XCTFail("should not start") }
         XCTAssertTrue(reason.contains("could not be found"))
     }
 }
@@ -542,8 +637,10 @@ final class TetherModelTests: XCTestCase {
         busyBox.value = nil
         fake.startResult = .failed("The folder could not be watched.")
         model.start(providers: providers, catalog: catalog)
+        try await waitUntil(model.sheetError == "The folder could not be watched.")
         XCTAssertFalse(model.isRunning)
         XCTAssertEqual(model.sheetError, "The folder could not be watched.")
+        XCTAssertFalse(model.canStart == false, "the user can try again")
     }
 
     func testFolderModeNeedsAWatchedFolderOutsideTheDestination() async throws {
@@ -572,5 +669,62 @@ final class TetherModelTests: XCTestCase {
         model.dismiss()
         XCTAssertFalse(catalog.tetherSheetPresented)
         XCTAssertFalse(catalog.toolSheetIsBusy)
+    }
+
+    // MARK: Stop while a photo is being copied
+
+    func testStopWaitsForThePhotoBeingCopiedAndTheSummaryCountsIt() async throws {
+        let gate = DownloadGate()
+        startSession()
+        let slow = TetherRemoteFile(id: "slow", name: "slow.jpg", size: 2, captureDate: nil, download: { staging in
+            await gate.wait()
+            try Data("ab".utf8).write(to: staging)
+        })
+        fake.emit(.newFile(slow))
+        try await waitUntil(model.isIngesting)
+        model.stop()
+        XCTAssertNil(model.feedback, "the summary waits for the photo in flight")
+        XCTAssertTrue(catalog.tetherBusy, "the destination is still being written to")
+        XCTAssertEqual(fake.stopCount, 1)
+        // A restart during the copy is refused: it would share the folder and the counters with the old session.
+        panelAnswers = [dest]
+        model.start(providers: providers, catalog: catalog)
+        XCTAssertEqual(model.sheetError, "The previous session is still finishing its last photo. Try again in a moment.")
+        gate.open()
+        try await waitUntil(model.feedback != nil)
+        XCTAssertEqual(model.feedback?.kind, .done)
+        XCTAssertTrue(model.feedback?.message.contains("1 photo added") == true, model.feedback?.message ?? "")
+        XCTAssertTrue(fm.fileExists(atPath: dest.appendingPathComponent("slow.jpg").path))
+        XCTAssertFalse(catalog.tetherBusy)
+        // Now a new session may start, from zero.
+        startSession()
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.receivedCount, 0)
+    }
+
+    func testAFolderThatTheLibraryAlreadyWatchesIsRefused() async throws {
+        var options = model.options
+        options.source = .folder
+        model.options = options
+        panelAnswers = [dest]
+        model.chooseDestination()
+        panelAnswers = [watched]
+        model.chooseSourceFolder()
+        catalog.watchedFolderPaths = [watched.path]
+        model.start(providers: providers, catalog: catalog)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertTrue(model.sheetError?.contains("Watch for New Photos") == true)
+    }
+}
+
+private final class DownloadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    func open() { lock.withLock { isOpen = true } }
+    func wait() async {
+        while true {
+            if lock.withLock({ isOpen }) { return }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
     }
 }

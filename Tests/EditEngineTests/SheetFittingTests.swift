@@ -34,6 +34,8 @@ final class SheetFittingTests: XCTestCase {
         let view = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportOptionsView.swift"), encoding: .utf8)
         XCTAssertTrue(view.contains("SheetFitting.scrollHeight(preferred: 480, windowHeight: SheetFitting.parentWindowHeight)"))
         XCTAssertFalse(view.contains("NSApp.keyWindow"), "the sheet's parent is the main window, not whichever window is key")
+        let scaffold = try String(contentsOf: root.appendingPathComponent("Sources/UI/SheetScaffold.swift"), encoding: .utf8)
+        XCTAssertTrue(scaffold.contains("(NSApp.mainWindow ?? NSApp.keyWindow)?.frame.height"), "the window lookup prefers the main window")
         XCTAssertTrue(view.contains("ScrollView { options }.frame(height: scrollHeight)"))
         XCTAssertFalse(view.contains(".frame(height: 480)"), "a literal scroll height would clip the footer in a small window")
     }
@@ -44,9 +46,11 @@ final class SheetFittingTests: XCTestCase {
         func source(_ f: String) throws -> String { try String(contentsOf: root.appendingPathComponent("Sources/UI/" + f), encoding: .utf8) }
         let people = try source("PeopleSheetView.swift")
         XCTAssertTrue(people.contains(".frame(height: listHeight)")); XCTAssertFalse(people.contains(".frame(height: 360)"))
+        XCTAssertTrue(people.contains("SheetFitting.scrollHeight(") && people.contains("SheetFitting.parentWindowHeight"))
         for f in ["DuplicatesSheetView.swift", "RecentlyDeletedSheetView.swift"] {
             let text = try source(f)
             XCTAssertTrue(text.contains("maxHeight: listMaxHeight"), f); XCTAssertFalse(text.contains("maxHeight: 420"), f)
+            XCTAssertTrue(text.contains("SheetFitting.scrollHeight(") && text.contains("SheetFitting.parentWindowHeight"), f + ": the state is fitted, not a literal")
         }
     }
 }

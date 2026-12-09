@@ -30,7 +30,11 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
 
     // MARK: TetherSource
 
-    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult { startSync(onEvent) }
+    /// ICDeviceBrowser delivers its callbacks through the run loop of the thread it was created on, so it is created and started on the MAIN
+    /// actor (a cooperative-pool thread has no run loop). UNVERIFIED ON HARDWARE: this threading was reasoned from the documentation.
+    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult {
+        await MainActor.run { startSync(onEvent) }
+    }
 
     private func startSync(_ onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
         lock.lock()
@@ -57,7 +61,11 @@ final class CameraTetherSource: NSObject, TetherSource, ICDeviceBrowserDelegate,
         self.onEvent = nil
         let waiting = pendingDownloads
         pendingDownloads = [:]
+        let stagedFiles = Array(stagingByFile.values)
+        stagingByFile = [:]
         lock.unlock()
+        // Whatever the camera had already written of an abandoned download is this tool's own temp file.
+        for staged in stagedFiles { try? FileManager.default.removeItem(at: staged) }
         // UNVERIFIED ON HARDWARE: asks the camera to abandon a download in flight (cancelDownload is documented as "if supported").
         if !waiting.isEmpty { camera?.cancelDownload() }
         browser?.stop()

@@ -151,7 +151,9 @@ final class TetherModel: ObservableObject {
         let folderForSource = options.source == .folder ? sourceFolder : nil
         if let problem = TetherIngest.destinationProblem(destination, source: folderForSource) { sheetError = problem; return }
         // A folder the Library already watches for new photos would import the camera's originals as well as the copies.
-        if let folderForSource, catalog.watchedFolderPaths.contains(folderForSource.path) {
+        // Compared by the same key as the destination check (symlinks resolved, standardized, NFC, case-insensitive). Turning "Watch for New
+        // Photos" ON for this folder after the session has started is not guarded (see docs/TETHERING_NOTES.md).
+        if let folderForSource, catalog.watchedFolderPaths.contains(where: { TetherIngest.folderKey(URL(fileURLWithPath: $0)) == TetherIngest.folderKey(folderForSource) }) {
             sheetError = "That folder is also set to \u{201C}Watch for New Photos\u{201D} in the Library, which would import the originals as well as the copies. Turn that off first, or choose another folder."
             return
         }
@@ -302,7 +304,10 @@ final class TetherModel: ObservableObject {
         let staged = await Task.detached { await TetherIngest.stage(file, in: destination, environment: environment) }.value
         let temp: URL
         switch staged {
-        case .failure(let reason): return fail(file, reason.text)
+        case .failure(let reason):
+            // Pressing Stop abandons the download in flight: that is not a failure, the photo simply was not downloaded.
+            if pendingFinish != nil { pendingFinish?.notDownloaded += 1; return false }
+            return fail(file, reason.text)
         case .success(let url): temp = url
         }
         let startNamer = namer
@@ -311,7 +316,7 @@ final class TetherModel: ObservableObject {
             let outcome = TetherIngest.commit(staged: temp, file: file, destination: destination, options: options, namer: &namer, environment: environment)
             return (outcome, namer)
         }.value
-        guard myToken == token else { return false }   // a result of an older session never touches this one's namer or counts
+        guard myToken == token else { return false }   // defensive: start() is refused while a copy is in flight, so this cannot happen today
         namer = endNamer
         let url: URL
         switch outcome {
@@ -326,7 +331,7 @@ final class TetherModel: ObservableObject {
             return fail(file, "Saved as \u{201C}\(url.lastPathComponent)\u{201D} but could not be added to the Library: \(error.localizedDescription)")
         }
         await showNewest(url, catalog: catalog)
-        guard myToken == token else { return false }
+        guard myToken == token else { return false }   // defensive, as above
         // Counted once the photo is saved, in the Library AND shown, so a status that says "added" is true in every respect.
         receivedCount += 1
         lastName = url.lastPathComponent

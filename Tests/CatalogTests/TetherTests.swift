@@ -10,9 +10,14 @@ final class FakeTetherSource: TetherSource, @unchecked Sendable {
     private var finishedLog: [(id: String, success: Bool)] = []
     private var stops = 0
     private var buffered: [TetherEvent] = []
+    /// When set, `start` waits for this gate (a start that has not finished yet).
+    var startGate: DownloadGate?
     var startResult: TetherStartResult = .started
 
-    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult { begin(onEvent) }
+    func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult {
+        if let startGate { await startGate.wait() }
+        return begin(onEvent)
+    }
     private func begin(_ onEvent: @escaping @Sendable (TetherEvent) -> Void) -> TetherStartResult {
         lock.lock(); handler = onEvent; let early = buffered; buffered = []; lock.unlock()
         for event in early { onEvent(event) }   // events the test emitted right after pressing Start, before the async start ran
@@ -243,7 +248,8 @@ final class TetherIngestTests: XCTestCase {
         let forbiddenEverywhere = ["request" + "Delete", "Delete" + "AfterSuccessful", "delete" + "AfterSuccessful", "trash" + "Item", "format" + "Storage",
                                    "ICOverwrite", ".overwrite: " + "true", "replace" + "Item"]
         // POSIX calls, matched as calls (not as part of a longer name such as `removeFirst(` or `commitExclusively`).
-        let posix = ["(?<![A-Za-z.])unl" + "ink\\(", "(?<![A-Za-z.])ren" + "ame\\(", "(?<![A-Za-z.])rem" + "ove\\("]
+        // (also catches `Darwin.unlink(` and `fm.remove(`: only a letter or underscore in front makes it a longer name)
+        let posix = ["(?<![A-Za-z_])unl" + "ink\\(", "(?<![A-Za-z_])ren" + "ame\\(", "(?<![A-Za-z_])rem" + "ove\\("]
         func callsMoveItem(_ text: String) -> Bool { text.range(of: "(?<![A-Za-z])move" + "Item", options: .regularExpression) != nil }
         let files = ["Sources/Rendering/CameraTetherSource.swift", "Sources/Rendering/FolderTetherSource.swift", "Sources/UI/TetherModel.swift",
                      "Sources/Catalog/Tether.swift", "Sources/Rendering/TetherIngest.swift"]
@@ -254,7 +260,8 @@ final class TetherIngestTests: XCTestCase {
             XCTAssertFalse(callsMoveItem(text), "\(file) must not move files")
             // The only removal anywhere is of this tool's own hidden temp files (staged / stale / the camera's abandoned staging file).
             for line in text.split(separator: "\n") where line.contains("remove" + "Item") {
-                XCTAssertTrue(line.contains("temp") || line.contains("staged") || line.contains("stale"), "\(file): only own temp files are removed: \(line)")
+                XCTAssertNotNil(String(line).range(of: "remove" + "Item\\(at: (temp|staged|stale)\\)", options: .regularExpression),
+                                "\(file): only the exact own temp variables are removed: \(line)")
             }
         }
         let ingest = try source("Sources/Rendering/TetherIngest.swift")
@@ -715,9 +722,64 @@ final class TetherModelTests: XCTestCase {
         XCTAssertFalse(model.isRunning)
         XCTAssertTrue(model.sheetError?.contains("Watch for New Photos") == true)
     }
+
+    func testAStopDuringTheDownloadIsNotAFailure() async throws {
+        let gate = DownloadGate()
+        startSession()
+        struct Abandoned: Error {}
+        let file = TetherRemoteFile(id: "cut", name: "cut.jpg", size: 2, captureDate: nil, download: { _ in
+            await gate.wait()
+            throw Abandoned()   // what a camera source does when Stop abandons the transfer
+        })
+        fake.emit(.newFile(file))
+        try await waitUntil(model.isIngesting)
+        model.stop()
+        gate.open()
+        try await waitUntil(model.feedback != nil)
+        XCTAssertEqual(model.failedCount, 0)
+        XCTAssertTrue(catalog.postedFeedback.isEmpty, "no error alert after pressing Stop")
+        XCTAssertEqual(model.feedback?.kind, .incomplete)
+        XCTAssertTrue(model.feedback?.message.contains("1 photo had not been downloaded") == true, model.feedback?.message ?? "")
+        XCTAssertFalse(model.feedback?.message.contains("failed") == true)
+    }
+
+    func testStopBeforeTheSourceHasFinishedStartingStopsItAndIgnoresEverythingAfter() async throws {
+        let gate = DownloadGate()
+        fake.startGate = gate
+        startSession()
+        XCTAssertTrue(model.isRunning)
+        model.stop()
+        XCTAssertFalse(model.isRunning)
+        XCTAssertEqual(model.feedback?.kind, .done)
+        gate.open()
+        try await waitUntil(fake.stopCount == 2)   // the late start is told to stop again
+        XCTAssertEqual(fake.stopCount, 2)
+        fake.emit(.newFile(FakeTetherSource.file("after.jpg")))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(model.receivedCount, 0)
+        XCTAssertFalse(fm.fileExists(atPath: dest.appendingPathComponent("after.jpg").path), "an event after Stop is ignored")
+    }
+
+    func testTheWatchedFolderRefusalComparesFoldersNotSpellings() async throws {
+        var options = model.options
+        options.source = .folder
+        model.options = options
+        panelAnswers = [dest]
+        model.chooseDestination()
+        panelAnswers = [watched]
+        model.chooseSourceFolder()
+        let link = root.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: root)
+        for spelling in [watched.path.uppercased(), link.appendingPathComponent("watched").path] {
+            catalog.watchedFolderPaths = [spelling]
+            model.start(providers: providers, catalog: catalog)
+            XCTAssertFalse(model.isRunning, spelling)
+            XCTAssertTrue(model.sheetError?.contains("Watch for New Photos") == true, spelling)
+        }
+    }
 }
 
-private final class DownloadGate: @unchecked Sendable {
+final class DownloadGate: @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false
     func open() { lock.withLock { isOpen = true } }

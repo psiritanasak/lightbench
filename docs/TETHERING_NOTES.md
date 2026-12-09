@@ -32,6 +32,12 @@ not-yet-downloaded ones where they are. A failed photo is an alert (it was asked
 - RAW+JPG "pairs" are only recognised by equal base names within one session.
 - The camera's HEIF/JPEG conversion preference (`mediaPresentation`) is left at the device default.
 
+## Round 2 additions
+- Camera mode creates and starts its `ICDeviceBrowser` on the main actor (run loop); unverified on hardware.
+- Pressing Stop during a download is counted as "not downloaded", never as a failure (no alert, no "failed" in the summary).
+- Not guarded: turning on "Watch for New Photos" for the source folder AFTER a session has started.
+- A hung folder copy (a network volume that went away) keeps the session finishing: the Stop summary stays pending and `tetherBusy` stays set until the OS call returns or fails.
+
 ## Review follow-ups (what changed, what is a known limit)
 - The destination and the watched folder may not overlap in either direction (symlink-resolved, case-insensitive).
 - Stop waits for a photo already being copied: the folders stay open and the summary is written after that photo is counted; a new session cannot start until then, and results carry the session token.

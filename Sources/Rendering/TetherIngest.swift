@@ -114,14 +114,18 @@ enum TetherIngest {
             && !RenameEngine.itemExists(XMPSidecarStore.sidecarURL(for: candidate))
     }
 
+    /// How folders are compared: symlinks resolved, standardized, Unicode-normalised and case-insensitive (the file system's own view).
+    static func folderKey(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
     /// The destination and the watched folder may not overlap in EITHER direction (symlinks resolved, case- and Unicode-insensitive): a
     /// destination that is, or sits inside, the watched folder would have every copy reported again; a watched folder that sits inside the
     /// destination (date subfolders are created there) would have every copy land in the folder being watched. A session never writes into
     /// the folder it reads.
     static func destinationProblem(_ destination: URL, source: URL?) -> String? {
         guard let source else { return nil }
-        func key(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased() }
-        let d = key(destination), s = key(source)
+        let d = folderKey(destination), s = folderKey(source)
         if d == s || d.hasPrefix(s + "/") { return "Choose a destination outside the folder the camera software saves into." }
         if s.hasPrefix(d + "/") { return "Choose a destination that does not contain the folder the camera software saves into." }
         return nil

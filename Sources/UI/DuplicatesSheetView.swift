@@ -8,7 +8,7 @@ struct DuplicatesSheetView: View {
     @ObservedObject var model: DuplicatesModel
     let onDone: () -> Void
 
-    /// The groups list's maximum height: 420 pt, shrunk to fit the window (the 355 pt around it, including the row below the list and its 52 pt window gap and 20 pt margin, comes from an offscreen replica of the non-list content, about +-10 pt, not measured on the real sheet; the 160 pt floor keeps the list usable).
+    /// The groups list's maximum height: 420 pt, shrunk to fit the window (the 355 pt around it, including the row below the list and its 52 pt window gap and 20 pt margin, comes from an offscreen replica of the non-list content, about +-10 pt, not measured on the real sheet; the 60 pt floor keeps a scrollable sliver of the list at the 412 pt minimum window).
     @State private var listMaxHeight = SheetFitting.scrollHeight(preferred: 420, windowHeight: SheetFitting.parentWindowHeight, minimum: 60, chrome: 355)
 
     @State private var confirmAll = false

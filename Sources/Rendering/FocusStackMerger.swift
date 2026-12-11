@@ -76,11 +76,17 @@ enum FocusStackMerger {
                 guard let registration = FeatureMatcher.register(target: target.gray, reference: reference.gray) else {
                     throw PhotoMergeError.alignmentFailed(sourceURLs[step.frame].lastPathComponent)
                 }
-                let composed = toReference[step.neighbour] * registration.homography
-                guard FeatureMatcher.isPlausible(composed, width: target.gray.width, height: target.gray.height) else {
-                    throw PhotoMergeError.alignmentFailed(sourceURLs[step.frame].lastPathComponent)
+                switch FocusStackChain.compose(
+                    previous: toReference,
+                    step: .init(frame: step.frame, neighbour: step.neighbour, homography: registration.homography),
+                    width: target.gray.width, height: target.gray.height
+                ) {
+                case .success(let composed): toReference[step.frame] = composed
+                case .failure(let failure):
+                    switch failure {
+                    case .implausible(let index): throw PhotoMergeError.alignmentDrifted(sourceURLs[index].lastPathComponent)
+                    }
                 }
-                toReference[step.frame] = composed
                 alignment.append(.init(name: sourceURLs[step.frame].lastPathComponent, inlierCount: registration.inlierCount, matchCount: registration.matchCount))
             }
             let factor = Float(extent.width) / Float(try await proxy(referenceIndex).width)

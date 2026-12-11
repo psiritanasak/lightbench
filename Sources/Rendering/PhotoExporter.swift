@@ -552,7 +552,7 @@ enum PhotoExporter {
     /// output colour space — flattened over black exactly like the unlimited writer does — then only the encode repeats,
     /// in memory, at different qualities (metadata, keywords and the ICC tag ride along on the image's own properties, a
     /// fixed cost). `EditPipeline` is never re-run per step. Memory: a full-size RGBA8 CGImage is held while the encodes
-    /// run (peak not measured). Throws `encodingFailed` when the image cannot be rendered/encoded.
+    /// run (peak not measured). Throws `encoderFailed` when the image cannot be rendered, and `encodingFailed` when no quality fits the limit.
     static func writeLimited(
         _ image: CIImage, format: ExportFormat, maxQuality: CGFloat, colorSpace: ExportColorSpace, limitBytes: Int, pathForError: String = ""
     ) throws -> FileSizeLimiter.Result {
@@ -560,7 +560,7 @@ enum PhotoExporter {
         let flattened = flattenedOverBlack(image, outputColorSpace: outputColorSpace)
         guard !flattened.extent.isInfinite,
               let cgImage = context.createCGImage(flattened, from: flattened.extent, format: .RGBA8, colorSpace: outputColorSpace)
-        else { throw PhotoExportError.encodingFailed(pathForError) }
+        else { throw PhotoExportError.encoderFailed(pathForError, format) }
         let reloaded = CIImage(cgImage: cgImage).settingProperties(image.properties)
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
         let result = FileSizeLimiter.search(limitBytes: limitBytes, maxQuality: maxQuality) { quality in

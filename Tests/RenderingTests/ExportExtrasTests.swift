@@ -427,6 +427,19 @@ final class ExportExtrasTests: XCTestCase {
         XCTAssertEqual(try bytes(url), try bytes(direct))
     }
 
+    /// A render failure (an infinite extent cannot be rendered) is an encoder failure naming the format, not a "size limit" failure.
+    func testLimitedExportRenderFailureIsAnEncoderFailureNotASizeLimitOne() {
+        let infinite = CIImage(color: .red)
+        for format in [ExportFormat.jpeg, .heic] {
+            XCTAssertThrowsError(try PhotoExporter.writeLimited(infinite, format: format, maxQuality: 1, colorSpace: .sRGB, limitBytes: 1_000_000, pathForError: "/p/a.jpg")) { error in
+                guard case PhotoExportError.encoderFailed(let path, let f) = error else { return XCTFail("wrong error: \(error)") }
+                XCTAssertEqual(path, "/p/a.jpg")
+                XCTAssertEqual(f, format)
+                XCTAssertFalse((error.localizedDescription).contains("size limit"))
+            }
+        }
+    }
+
     func testLimitedExportKeepsFlatteningColourSpaceAndKeywords() async throws {
         // Half-transparent red over nothing: JPEG/HEIC flatten over black; the limited path must match the writer.
         let half = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))

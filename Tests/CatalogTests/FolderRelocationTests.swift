@@ -155,7 +155,7 @@ final class FolderRelocationTests: XCTestCase {
             )
         }
         let collections = try await db.dbQueue.read { try PhotoCollection.fetchAll($0) }.map {
-            FolderRelocationPlan.CollectionInput(id: $0.id ?? 0, name: $0.name, folderPath: $0.folderPath, isFolder: $0.isFolder)
+            FolderRelocationPlan.CollectionInput(id: $0.id ?? 0, name: $0.name, folderPath: $0.folderPath, isFolder: $0.isFolder, parentId: $0.parentId)
         }
         let outside = Set(photos.filter { $0.versionKey == nil && !$0.path.hasPrefix(old + "/") }.map(\.path))
         return try FolderRelocationPlan.make(
@@ -299,8 +299,8 @@ final class FolderRelocationTests: XCTestCase {
         let b = try await insertPhoto(db, "/r/b.jpg")
         let relocation = FolderRelocationPlan(
             oldRoot: "/r", newRoot: "/s",
-            moves: [.init(photoID: a, oldPath: "/r/a.jpg", newPath: "/r/b.jpg", fileSize: 10),
-                    .init(photoID: b, oldPath: "/r/b.jpg", newPath: "/r/c.jpg", fileSize: 10)],
+            moves: [.init(photoID: a, oldPath: "/r/a.jpg", newPath: "/r/b.jpg", catalogSize: 10, fileSize: 10),
+                    .init(photoID: b, oldPath: "/r/b.jpg", newPath: "/r/c.jpg", catalogSize: 10, fileSize: 10)],
             stillMissing: [], collides: [], copiesFollowing: 0, ignoredOutsideRoot: 0,
             collectionRewrites: [], collectionCollisions: []
         )
@@ -333,5 +333,228 @@ final class FolderRelocationTests: XCTestCase {
         }
         let after = try await snapshot(db)
         XCTAssertEqual(after, before)
+    }
+
+    // MARK: - Review round 1: pure plan
+
+    func testOnlyTheLeadingPrefixIsReplaced() throws {
+        let plan = try makePlan(
+            photos: [input(1, "/old/Trip/x/old/Trip/y.jpg")],
+            disk: ["/new/Holiday/x/old/Trip/y.jpg": 10]
+        )
+        XCTAssertEqual(plan.moves.map(\.newPath), ["/new/Holiday/x/old/Trip/y.jpg"])
+    }
+
+    func testTwoInputsMappingToOnePathCollide() throws {
+        // Duplicated stored paths cannot exist among masters; the plan still must not move both onto one destination.
+        let plan = try makePlan(
+            photos: [input(1, "/old/Trip/a.jpg"), input(2, "/old/Trip/a.jpg")],
+            disk: ["/new/Holiday/a.jpg": 10]
+        )
+        XCTAssertEqual(plan.moves.map(\.photoID), [1])
+        XCTAssertEqual(plan.collides, [2])
+        // Paths differing only by ASCII case are one file on a case-insensitive volume.
+        let folded = try makePlan(
+            photos: [input(1, "/old/Trip/a.jpg"), input(2, "/old/Trip/A.jpg")],
+            disk: ["/new/Holiday/a.jpg": 10, "/new/Holiday/A.jpg": 10]
+        )
+        XCTAssertEqual(folded.collides, [2])
+    }
+
+    func testMoveCarriesTheCataloguedSize() throws {
+        let plan = try makePlan(photos: [input(1, "/old/Trip/a.jpg", size: 10)], disk: ["/new/Holiday/a.jpg": 10])
+        XCTAssertEqual(plan.moves.first?.catalogSize, 10)
+    }
+
+    func testCanonicallyEquivalentSpellingIsMappedButSuffixKeptAndLeadingMarkIsNot() throws {
+        // NFD stored path under an NFC root: Swift hasPrefix uses canonical equivalence, so it maps; the suffix is kept as stored.
+        let nfcRoot = "/old/Caf\u{E9}"
+        let nfdPath = "/old/Cafe\u{301}/a\u{301}.jpg"
+        let mappedPath = "/new/Holiday/a\u{301}.jpg"
+        let plan = try makePlan(old: nfcRoot, photos: [input(1, nfdPath)], disk: [mappedPath: 10])
+        XCTAssertEqual(plan.moves.map(\.newPath), [mappedPath])
+        // A combining mark right after the slash joins it into one character: no match, counted outside the root.
+        let odd = try makePlan(photos: [input(1, "/old/Trip/\u{301}x.jpg")], disk: ["/new/Holiday/\u{301}x.jpg": 10])
+        XCTAssertTrue(odd.moves.isEmpty)
+        XCTAssertEqual(odd.ignoredOutsideRoot, 1)
+    }
+
+    func testNestedRootKeepsItsParentOnlyInsideTheParentFolder() throws {
+        let collections: [FolderRelocationPlan.CollectionInput] = [
+            .init(id: 1, name: "old", folderPath: "/old", isFolder: true),
+            .init(id: 2, name: "Trip", folderPath: "/old/Trip", isFolder: true, parentId: 1)
+        ]
+        let away = try makePlan(photos: [input(1, "/old/Trip/a.jpg")], collections: collections, disk: ["/new/Holiday/a.jpg": 10])
+        XCTAssertEqual(away.collectionRewrites.first?.clearsParent, true)
+        let inside = try makePlan(
+            new: "/old/Other", photos: [input(1, "/old/Trip/a.jpg")], collections: collections, disk: ["/old/Other/a.jpg": 10]
+        )
+        XCTAssertEqual(inside.collectionRewrites.first?.clearsParent, false)
+        let topLevel = try makePlan(
+            photos: [input(1, "/old/Trip/a.jpg")],
+            collections: [.init(id: 2, name: "Trip", folderPath: "/old/Trip", isFolder: true)], disk: ["/new/Holiday/a.jpg": 10]
+        )
+        XCTAssertEqual(topLevel.collectionRewrites.first?.clearsParent, false, "a top-level root has no parent to clear")
+    }
+
+    // MARK: - Review round 1: database
+
+    private func writeEditRows(_ db: CatalogDatabase, keys: [String], pending: Bool, snapshot: Bool) async throws {
+        try await db.dbQueue.write { database in
+            for key in keys {
+                if pending {
+                    try PendingEdit(editKey: key, photoId: nil, payloadFile: "p", baseSidecarFingerprint: nil, updatedAt: Date()).insert(database)
+                }
+                if snapshot {
+                    try SidecarSnapshot(
+                        editKey: key, photoId: nil, ownerId: 1, fileName: nil, fingerprint: "none", capturedAt: Date()
+                    ).insert(database)
+                }
+            }
+        }
+    }
+
+    private func assertThrows(_ expected: FolderRelocationWriteError, _ db: CatalogDatabase, _ plan: FolderRelocationPlan,
+                              file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await db.relocateFolder(plan: plan)
+            XCTFail("expected \(expected)", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? FolderRelocationWriteError, expected, file: file, line: line)
+        }
+    }
+
+    func testExistingPendingEditAtANewKeyIsATypedRefusalAndChangesNothing() async throws {
+        let db = try makeDatabase()
+        let a = try await insertPhoto(db, "/old/Trip/a.jpg")
+        try await insertPhoto(db, "/old/Trip/a.jpg", master: a, key: "0a1b2c3d")
+        try await writeEditRows(db, keys: ["/old/Trip/a.jpg"], pending: true, snapshot: false)
+        let copyNew = Photo.editKey(path: "/new/Trip/a.jpg", versionKey: "0a1b2c3d")
+        try await writeEditRows(db, keys: [copyNew], pending: true, snapshot: false)
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        let before = try await snapshot(db)
+        await assertThrows(.pendingEditKeyTaken(copyNew), db, relocation)
+        let after = try await snapshot(db)
+        XCTAssertEqual(after, before)
+        let keys = try await editKeys(db, table: "pending_edit")
+        XCTAssertEqual(keys, [copyNew, "/old/Trip/a.jpg"].sorted(), "no key was re-keyed")
+    }
+
+    func testExistingSnapshotAtANewKeyIsATypedRefusalAndChangesNothing() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        try await writeEditRows(db, keys: ["/old/Trip/a.jpg"], pending: false, snapshot: true)
+        try await writeEditRows(db, keys: ["/new/Trip/a.jpg"], pending: false, snapshot: true)
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        let before = try await snapshot(db)
+        await assertThrows(.snapshotKeyTaken("/new/Trip/a.jpg"), db, relocation)
+        let after = try await snapshot(db)
+        XCTAssertEqual(after, before)
+    }
+
+    func testDestinationOwnedByADifferentlyCasedMasterIsRefused() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/n/Trip", disk: ["/n/Trip/a.jpg": 10])
+        try await insertPhoto(db, "/N/Trip/a.jpg")
+        await assertThrows(.destinationTaken("/n/Trip/a.jpg"), db, relocation)
+    }
+
+    func testACopyAtTheDestinationDoesNotBlock() async throws {
+        // Copies never own a path (they share their master's): only MASTER rows block a destination.
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        let other = try await insertPhoto(db, "/elsewhere/z.jpg")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        try await insertPhoto(db, "/new/Trip/a.jpg", master: other, key: "0a1b2c3d")
+        let result = try await db.relocateFolder(plan: relocation)
+        XCTAssertEqual(result.movedMasters, 1)
+    }
+
+    func testCollectionDestinationWithTrailingSlashIsRefused() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        _ = try await insertFolder(db, "Trip", "/old/Trip")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        _ = try await insertFolder(db, "Trip", "/new/Trip/")
+        await assertThrows(.collectionPathTaken("/new/Trip"), db, relocation)
+    }
+
+    func testStaleCollectionIsRefused() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        let root = try await insertFolder(db, "Trip", "/old/Trip")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        try await db.dbQueue.write { try $0.execute(sql: "UPDATE collection SET folderPath = '/else' WHERE id = ?", arguments: [root]) }
+        await assertThrows(.collectionChanged(root), db, relocation)
+    }
+
+    func testAPlanNamingAVirtualCopyIsRefused() async throws {
+        let db = try makeDatabase()
+        let a = try await insertPhoto(db, "/old/Trip/a.jpg")
+        let copy = try await insertPhoto(db, "/old/Trip/a.jpg", master: a, key: "0a1b2c3d")
+        let relocation = FolderRelocationPlan(
+            oldRoot: "/old/Trip", newRoot: "/new/Trip",
+            moves: [.init(photoID: copy, oldPath: "/old/Trip/a.jpg", newPath: "/new/Trip/a.jpg", catalogSize: 10, fileSize: 10)],
+            stillMissing: [], collides: [], copiesFollowing: 0, ignoredOutsideRoot: 0, collectionRewrites: [], collectionCollisions: []
+        )
+        await assertThrows(.photoChanged(copy), db, relocation)
+    }
+
+    func testPlannedFileSizeIsWritten() async throws {
+        let db = try makeDatabase()
+        let a = try await insertPhoto(db, "/old/Trip/a.jpg", size: 10)
+        let relocation = FolderRelocationPlan(
+            oldRoot: "/old/Trip", newRoot: "/new/Trip",
+            moves: [.init(photoID: a, oldPath: "/old/Trip/a.jpg", newPath: "/new/Trip/a.jpg", catalogSize: 10, fileSize: 77)],
+            stillMissing: [], collides: [], copiesFollowing: 0, ignoredOutsideRoot: 0, collectionRewrites: [], collectionCollisions: []
+        )
+        try await db.relocateFolder(plan: relocation)
+        let rows = try await snapshot(db)
+        XCTAssertEqual(rows, ["/new/Trip/a.jpg|a.jpg|77"])
+    }
+
+    func testChangedCataloguedSizeIsRefused() async throws {
+        let db = try makeDatabase()
+        let a = try await insertPhoto(db, "/old/Trip/a.jpg", size: 10)
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        try await db.dbQueue.write { try $0.execute(sql: "UPDATE photo SET fileSize = 11 WHERE id = ?", arguments: [a]) }
+        await assertThrows(.photoChanged(a), db, relocation)
+    }
+
+    func testPlanWithNothingToApplyIsRefusedAndRewritesNoFolder() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        _ = try await insertFolder(db, "Trip", "/old/Trip")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: [:])
+        XCTAssertTrue(relocation.moves.isEmpty)
+        XCTAssertFalse(relocation.collectionRewrites.isEmpty)
+        await assertThrows(.nothingToApply, db, relocation)
+        let collections = try await collectionPaths(db)
+        XCTAssertEqual(collections, ["Trip|/old/Trip"])
+    }
+
+    func testFolderCollectionCreatedAfterPlanningIsRefused() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        _ = try await insertFolder(db, "Trip", "/old/Trip")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        let late = try await insertFolder(db, "late", "/old/Trip/late")
+        await assertThrows(.unplannedFolderCollection(late), db, relocation)
+        let collections = try await collectionPaths(db)
+        XCTAssertEqual(collections, ["Trip|/old/Trip", "late|/old/Trip/late"])
+    }
+
+    func testNestedRootBecomesTopLevelOrKeepsItsParent() async throws {
+        for (new, expectParent) in [("/new/Holiday", false), ("/old/Other", true)] {
+            let db = try makeDatabase()
+            try await insertPhoto(db, "/old/Trip/a.jpg")
+            let parent = try await insertFolder(db, "old", "/old")
+            let child = try await insertFolder(db, "Trip", "/old/Trip", parent: parent)
+            let relocation = try await plan(for: db, old: "/old/Trip", new: new, disk: ["\(new)/a.jpg": 10])
+            try await db.relocateFolder(plan: relocation)
+            let parentID = try await db.dbQueue.read { try PhotoCollection.fetchOne($0, key: child)?.parentId }
+            XCTAssertEqual(parentID, expectParent ? parent : nil, "new root \(new)")
+        }
     }
 }

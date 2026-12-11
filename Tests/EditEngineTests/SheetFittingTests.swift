@@ -53,4 +53,17 @@ final class SheetFittingTests: XCTestCase {
             XCTAssertTrue(text.contains("SheetFitting.scrollHeight(") && text.contains("SheetFitting.parentWindowHeight"), f + ": the state is fitted, not a literal")
         }
     }
+
+    /// At the 412 pt minimum window the three list sheets stay inside the window: non-list height (offscreen replica) + list + the 52 pt gap above the sheet
+    /// + a 20 pt margin <= 412, and the default 536 pt window keeps its previous list heights.
+    func testTheListSheetsFitTheMinimumWindow() {
+        let sheets: [(name: String, nonList: CGFloat, preferred: CGFloat, floor: CGFloat, chrome: CGFloat)] = [
+            ("Duplicates", 279, 420, 60, 355), ("People", 256, 360, 80, 330), ("Recently Deleted", 187, 420, 150, 260)]
+        for s in sheets {
+            let small = SheetFitting.scrollHeight(preferred: s.preferred, windowHeight: 412, minimum: s.floor, chrome: s.chrome)
+            XCTAssertLessThanOrEqual(s.nonList + small + 52 + 20, 412, s.name)
+            let normal = SheetFitting.scrollHeight(preferred: s.preferred, windowHeight: 536, minimum: s.floor, chrome: s.chrome)
+            XCTAssertEqual(normal, 536 - s.chrome, s.name + ": 536 pt unchanged")
+        }
+    }
 }

@@ -480,6 +480,119 @@ final class CatalogDatabase: Sendable {
         }
     }
 
+    // MARK: - Relocate a whole folder
+
+    /// Applies a `FolderRelocationPlan` in ONE transaction: for the FOUND masters only (a partial match is fine, the rest stay as
+    /// they are) it rewrites `path` / `filename` / `fileSize` (copies follow their master), re-keys the offline-edit rows that are
+    /// keyed by `Photo.editKey` (`pending_edit`, `preview_sidecar_snapshot`: a master's key is its path, a copy's adds the version
+    /// key), and rewrites the folder collections' `folderPath` (the root's `name` too; a nested root whose parent folder does not
+    /// contain the new location becomes top-level). Everything is re-checked against the live tables inside the transaction;
+    /// any mismatch or collision throws a `FolderRelocationWriteError` and nothing changes: a plan with nothing to apply, a photo
+    /// row that changed (gone, a copy, other path, other size), another MASTER at a destination (ASCII-case-insensitive like a
+    /// rename; copies never count), a changed or colliding collection (trailing slashes ignored), a folder collection under the old
+    /// root that the plan does not know, and an existing `pending_edit` / `preview_sidecar_snapshot` row at a new key (those tables
+    /// have no foreign key, so rows outlive photos). Paths are written in two passes (park on unique temporary values, then
+    /// finals) so the unique index cannot trip mid-update. `smart_preview.cacheKey` is left alone (it hashes the path and
+    /// rebuilds). Rows keyed by photo id need no change. No file on disk is touched.
+    @discardableResult
+    func relocateFolder(plan: FolderRelocationPlan) async throws -> FolderRelocationResult {
+        guard plan.canApply else { throw FolderRelocationWriteError.nothingToApply }
+        return try await dbQueue.write { db in
+            let movingIDs = Set(plan.moves.map(\.photoID))
+            var masters: [Int64: Photo] = [:]
+            var keyPairs: [Int64: [(old: String, new: String)]] = [:]
+            var copyCounts: [Int64: Int] = [:]
+            let oldKeys = Set(plan.moves.map(\.oldPath))
+            for move in plan.moves {
+                guard let photo = try Photo.filter(Photo.Columns.id == move.photoID).fetchOne(db),
+                      !photo.isVirtualCopy, photo.path == move.oldPath, photo.fileSize == move.catalogSize
+                else { throw FolderRelocationWriteError.photoChanged(move.photoID) }
+                // Another MASTER outside the moving set already owns the destination (ASCII-case-insensitive, like a rename).
+                let taken = try Photo.filter(Photo.Columns.path.collating(.nocase) == move.newPath)
+                    .filter(Photo.Columns.versionKey == nil)
+                    .filter(!movingIDs.contains(Photo.Columns.id))
+                    .fetchCount(db)
+                guard taken == 0 else { throw FolderRelocationWriteError.destinationTaken(move.newPath) }
+                masters[move.photoID] = photo
+
+                var pairs: [(old: String, new: String)] = [(move.oldPath, move.newPath)]
+                let copies = try Photo.filter(Photo.Columns.masterId == move.photoID).fetchAll(db)
+                for copy in copies {
+                    guard let key = copy.versionKey else { continue }
+                    pairs.append((Photo.editKey(path: move.oldPath, versionKey: key), Photo.editKey(path: move.newPath, versionKey: key)))
+                }
+                copyCounts[move.photoID] = copies.count
+                // A row already at a NEW key would trip the primary key mid-update.
+                for pair in pairs where !oldKeys.contains(pair.new) {
+                    if try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pending_edit WHERE editKey = ?", arguments: [pair.new]) != 0 {
+                        throw FolderRelocationWriteError.pendingEditKeyTaken(pair.new)
+                    }
+                    if try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM preview_sidecar_snapshot WHERE editKey = ?", arguments: [pair.new]) != 0 {
+                        throw FolderRelocationWriteError.snapshotKeyTaken(pair.new)
+                    }
+                }
+                keyPairs[move.photoID] = pairs
+            }
+
+            let rewrittenIDs = Set(plan.collectionRewrites.map(\.id))
+            let otherCollections = try PhotoCollection.filter(PhotoCollection.Columns.folderPath != nil).fetchAll(db)
+                .filter { !rewrittenIDs.contains($0.id ?? -1) }
+            for rewrite in plan.collectionRewrites {
+                guard let collection = try PhotoCollection.filter(PhotoCollection.Columns.id == rewrite.id).fetchOne(db),
+                      collection.isFolder, collection.folderPath.map(FolderRelocationPlan.trimmedRoot) == rewrite.oldPath
+                else { throw FolderRelocationWriteError.collectionChanged(rewrite.id) }
+                if otherCollections.contains(where: { $0.folderPath.map(FolderRelocationPlan.trimmedRoot) == rewrite.newPath }) {
+                    throw FolderRelocationWriteError.collectionPathTaken(rewrite.newPath)
+                }
+            }
+            // A folder collection created after planning (under the old root, not in the plan) would be left behind.
+            for collection in otherCollections where collection.isFolder {
+                guard let path = collection.folderPath.map(FolderRelocationPlan.trimmedRoot) else { continue }
+                if path == plan.oldRoot || path.hasPrefix(plan.oldRoot + "/") {
+                    throw FolderRelocationWriteError.unplannedFolderCollection(collection.id ?? -1)
+                }
+            }
+
+            // Pass 1: park every master on a unique temporary path. Pass 2: final paths.
+            for move in plan.moves {
+                guard var photo = masters[move.photoID] else { continue }
+                photo.path = "\(move.oldPath).relocating-\(move.photoID)"
+                try photo.update(db)
+                masters[move.photoID] = photo
+            }
+            var result = FolderRelocationResult()
+            for move in plan.moves {
+                guard var photo = masters[move.photoID] else { continue }
+                photo.path = move.newPath
+                photo.filename = URL(fileURLWithPath: move.newPath).lastPathComponent
+                photo.fileSize = move.fileSize
+                try photo.update(db)
+                try Self.followMaster(photo, in: db)
+                result.movedMasters += 1
+                result.copiesFollowed += copyCounts[move.photoID] ?? 0
+                for pair in keyPairs[move.photoID] ?? [] {
+                    try db.execute(sql: "UPDATE pending_edit SET editKey = ? WHERE editKey = ?", arguments: [pair.new, pair.old])
+                    result.pendingEditsRekeyed += db.changesCount
+                    try db.execute(sql: "UPDATE preview_sidecar_snapshot SET editKey = ? WHERE editKey = ?", arguments: [pair.new, pair.old])
+                    result.snapshotsRekeyed += db.changesCount
+                }
+            }
+            for rewrite in plan.collectionRewrites {
+                try db.execute(
+                    sql: "UPDATE collection SET folderPath = ? WHERE id = ?", arguments: [rewrite.newPath, rewrite.id]
+                )
+                if let name = rewrite.newName {
+                    try db.execute(sql: "UPDATE collection SET name = ? WHERE id = ?", arguments: [name, rewrite.id])
+                }
+                if rewrite.clearsParent {
+                    try db.execute(sql: "UPDATE collection SET parentId = NULL WHERE id = ?", arguments: [rewrite.id])
+                }
+                result.collectionsRewritten += 1
+            }
+            return result
+        }
+    }
+
     // MARK: - Batch rename (Library "Rename Files…")
 
     /// Points each catalog row at its renamed file and logs the batch, in ONE

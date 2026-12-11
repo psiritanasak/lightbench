@@ -520,6 +520,51 @@ final class RelocateFolderModelTests: XCTestCase {
         XCTAssertEqual(model.feedback?.message, RelocateFolderModel.editorPhotoMessage)
     }
 
+    /// `busyReason` answers nil except at ONE chosen call after the panel (1 = right after the panel, 2 = after the plan was built), so each
+    /// checkpoint is proven by itself, not covered by the next one.
+    private func assertRefusedAtCheckpoint(_ checkpoint: Int) async throws {
+        let oldID = try await importTrip()
+        let newRoot = base.appendingPathComponent("Holiday").path
+        try write("Holiday/a.jpg", bytes: 10)
+        let model = catalog.relocateFolder
+        var afterPanel = 0
+        var panelRan = false
+        model.chooseNewFolder = { _ in panelRan = true; return URL(fileURLWithPath: newRoot) }
+        let providers = RenameProviders(openPhotoPath: { nil }, busyReason: {
+            guard panelRan else { return nil }
+            afterPanel += 1
+            return afterPanel == checkpoint ? "Checkpoint \(checkpoint) refused." : nil
+        })
+        await model.request(collectionID: oldID, providers: providers, catalog: catalog)
+        XCTAssertNil(model.pending, "checkpoint \(checkpoint): no sheet")
+        XCTAssertEqual(model.feedback?.message, "Checkpoint \(checkpoint) refused.")
+        XCTAssertFalse(catalog.relocateFolderBusy)
+    }
+
+    func testEachCheckpointAfterThePanelRefusesOnItsOwn() async throws {
+        try await assertRefusedAtCheckpoint(1)
+    }
+
+    func testTheCheckpointAfterThePlanIsBuiltRefusesOnItsOwn() async throws {
+        try await assertRefusedAtCheckpoint(2)
+    }
+
+    func testTheRequestChecksTwiceAfterThePanel() async throws {
+        let oldID = try await importTrip()
+        let newRoot = base.appendingPathComponent("Holiday").path
+        try write("Holiday/a.jpg", bytes: 10)
+        let model = catalog.relocateFolder
+        var afterPanel = 0
+        var panelRan = false
+        model.chooseNewFolder = { _ in panelRan = true; return URL(fileURLWithPath: newRoot) }
+        await model.request(collectionID: oldID, providers: RenameProviders(openPhotoPath: { nil }, busyReason: {
+            if panelRan { afterPanel += 1 }
+            return nil
+        }), catalog: catalog)
+        XCTAssertNotNil(model.pending)
+        XCTAssertEqual(afterPanel, 2, "one check right after the panel and one after the plan was built (a pause there can change anything)")
+    }
+
     func testOpenPhotoRefusalIsCaseInsensitive() async throws {
         let oldID = try await importTrip()
         let model = catalog.relocateFolder

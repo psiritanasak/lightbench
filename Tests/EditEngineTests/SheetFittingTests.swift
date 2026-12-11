@@ -100,7 +100,8 @@ final class SheetFittingTests: XCTestCase {
     func testTheScaffoldUsesTheCappedWidth() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/SheetScaffold.swift"), encoding: .utf8)
-        XCTAssertTrue(text.contains(".frame(width: SheetFitting.width(preferred: size.width, windowWidth: SheetFitting.parentWindowWidth))"))
+        XCTAssertTrue(text.contains(".frame(width: SheetFitting.width(preferred: size.width, windowWidth: windowWidth))"))
+        XCTAssertTrue(text.contains("@State private var windowWidth = SheetFitting.parentWindowWidth"), "read once, not on every body pass")
         XCTAssertFalse(text.contains(".frame(width: size.width)"), "a fixed sheet width clips in a narrow window")
     }
 

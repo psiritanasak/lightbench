@@ -116,6 +116,10 @@ struct SheetScaffold<Leading: View, Content: View>: View {
     var onPrimary: () -> Void = {}
     @ViewBuilder var leading: Leading
     @ViewBuilder var content: Content
+    /// The parent window's width, read ONCE when the sheet is first presented (the parent is main then), like the list heights: reading it on every
+    /// body pass would follow whichever window is main or key at that moment (none while the app is inactive, or the Keyboard Shortcuts window).
+    /// The sheet therefore does not follow a resize of its parent while it is up.
+    @State private var windowWidth = SheetFitting.parentWindowWidth
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
@@ -128,7 +132,7 @@ struct SheetScaffold<Leading: View, Content: View>: View {
             footer
         }
         .padding(Theme.Metrics.sheetPadding)
-        .frame(width: SheetFitting.width(preferred: size.width, windowWidth: SheetFitting.parentWindowWidth))
+        .frame(width: SheetFitting.width(preferred: size.width, windowWidth: windowWidth))
         .frame(height: height)
     }
 

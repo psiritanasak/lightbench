@@ -43,6 +43,8 @@ final class TetherModel: ObservableObject {
     private let environment: TetherIngest.Environment
     /// Seconds between busy re-checks (a by-eye convention).
     var retryDelay: TimeInterval = 3
+    /// Reads the destination to find where `{seq}` continues; injectable so a test can hold the scan.
+    var sequenceScan: @Sendable (TetherOptions, URL) -> Int = TetherSequenceScan.sequenceStart
     /// Opens a photo in the Editor; returns false when that is not possible right now (set by `TetherDialogModifier`).
     var openPhoto: ((URL) -> Bool)?
 
@@ -51,6 +53,9 @@ final class TetherModel: ObservableObject {
     private var token = UUID()
     private var queue: [TetherRemoteFile] = []
     private var seen: Set<String> = []
+    /// Failed attempts per file id in this session (a failure is retried, up to `maxAttempts`, before it is reported).
+    private var attempts: [String: Int] = [:]
+    nonisolated static let maxAttempts = 3
     private var namer = TetherNamer()
     private var draining = false
     private var drainTask: Task<Void, Never>?
@@ -166,7 +171,9 @@ final class TetherModel: ObservableObject {
         self.source = source
         queue = []
         seen = []
+        attempts = [:]
         namer = TetherNamer()
+        let startOptions = options
         receivedCount = 0
         failedCount = 0
         waitingCount = 0
@@ -177,11 +184,20 @@ final class TetherModel: ObservableObject {
         isRunning = true
         // Sweeping and starting the source touch the disk (a card, a network volume): off the main thread.
         Task { [weak self] in
-            await Task.detached { TetherIngest.sweepStaleTempFiles(in: destination) }.value
+            // The destination's own listing (to continue `{seq}` after the numbers already there) is blocking disk I/O too.
+            let scan = self?.sequenceScan ?? TetherSequenceScan.sequenceStart
+            let sequenceStart = await Task.detached { () -> Int in
+                TetherIngest.sweepStaleTempFiles(in: destination)
+                return scan(startOptions, destination)
+            }.value
+            // Stopped (or restarted) while the destination was being read: the source is never started for a session that is over.
+            guard let self, self.token == newToken else { return }
+            // No event can arrive before the source starts below, so the namer is in place before the first photo.
+            self.namer = TetherNamer(sequenceStart: sequenceStart)
             let result = await source.start { [weak self] event in
                 Task { @MainActor in self?.handle(event, token: newToken) }
             }
-            guard let self, self.token == newToken else {
+            guard self.token == newToken else {
                 if result == .started { source.stop() }   // stopped while it was starting
                 return
             }
@@ -279,9 +295,31 @@ final class TetherModel: ObservableObject {
             queue.removeFirst()
             waitingCount = queue.count
             isIngesting = true
-            let ok = await ingest(next, catalog: catalog)
+            let outcome = await ingest(next, catalog: catalog)
             isIngesting = false
-            source?.finished(next, success: ok)
+            switch outcome {
+            case .added, .skipped:
+                attempts[next.id] = nil
+                source?.finished(next, success: true)
+            case .abandoned:
+                source?.finished(next, success: false)
+            case .failed(let reason, let retryable):
+                let tries = (attempts[next.id] ?? 0) + 1
+                if retryable && tries < Self.maxAttempts && isRunning {
+                    // Offered again here, at the back of the queue, after the usual pause (still counted as waiting, so a Stop reports it).
+                    attempts[next.id] = tries
+                    queue.append(next)
+                    waitingCount = queue.count
+                    try? await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000))
+                } else {
+                    // The last attempt: reported ONCE, and the source is told the file is handled so it never offers it again.
+                    attempts[next.id] = nil
+                    failedCount += 1
+                    // A failed file is a result the user asked for and did not get: an alert, never a toast.
+                    catalog.post(.error(Self.feedbackTitle, "\u{201C}\(next.name)\u{201D} was not added.\n\(reason)\nNothing was deleted from the camera or the watched folder."))
+                    source?.finished(next, success: true)
+                }
+            }
             waitingCount = queue.count
         }
     }
@@ -295,9 +333,19 @@ final class TetherModel: ObservableObject {
         return nil
     }
 
-    /// Downloads, names and registers one photo. Returns whether it ended up in the destination (and the Library).
-    private func ingest(_ file: TetherRemoteFile, catalog: CatalogModel) async -> Bool {
-        guard let destination else { return false }
+    private enum IngestOutcome {
+        case added
+        /// Not a photo this app imports (nothing to do, nothing wrong).
+        case skipped
+        /// The download was abandoned because the session was stopped, or the session changed: neither a failure nor a retry.
+        case abandoned
+        /// `retryable` is false once the file is already in the destination (a retry would save a second copy).
+        case failed(String, retryable: Bool)
+    }
+
+    /// Downloads, names and registers one photo.
+    private func ingest(_ file: TetherRemoteFile, catalog: CatalogModel) async -> IngestOutcome {
+        guard let destination else { return .abandoned }
         let myToken = token
         let environment = self.environment
         let options = self.options
@@ -307,8 +355,8 @@ final class TetherModel: ObservableObject {
         case .failure(let reason):
             // Pressing Stop abandons the download in flight: that is not a failure, the photo simply was not downloaded.
             // Only the source's own stop error counts: any other error during a pending stop (a full disk, a vanished source) is real.
-            if pendingFinish != nil, reason.abandonedByStop { pendingFinish?.notDownloaded += 1; return false }
-            return fail(file, reason.text)
+            if pendingFinish != nil, reason.abandonedByStop { pendingFinish?.notDownloaded += 1; return .abandoned }
+            return .failed(reason.text, retryable: true)
         case .success(let url): temp = url
         }
         let startNamer = namer
@@ -317,33 +365,26 @@ final class TetherModel: ObservableObject {
             let outcome = TetherIngest.commit(staged: temp, file: file, destination: destination, options: options, namer: &namer, environment: environment)
             return (outcome, namer)
         }.value
-        guard myToken == token else { return false }   // defensive: start() is refused while a copy is in flight, so this cannot happen today
+        guard myToken == token else { return .abandoned }   // defensive: start() is refused while a copy is in flight, so this cannot happen today
         namer = endNamer
         let url: URL
         switch outcome {
         case .saved(let saved): url = saved
-        case .skipped: return true
-        case .failed(let reason): return fail(file, reason)
+        case .skipped: return .skipped
+        case .failed(let reason): return .failed(reason, retryable: true)
         }
         do {
             _ = try await catalog.registerCopiedPhotos([url], under: destination)
         } catch {
             // The file is safely in the destination; only the Library row is missing (a later import of the folder adds it).
-            return fail(file, "Saved as \u{201C}\(url.lastPathComponent)\u{201D} but could not be added to the Library: \(error.localizedDescription)")
+            return .failed("Saved as \u{201C}\(url.lastPathComponent)\u{201D} but could not be added to the Library: \(error.localizedDescription)", retryable: false)
         }
         await showNewest(url, catalog: catalog)
-        guard myToken == token else { return false }   // defensive, as above
+        guard myToken == token else { return .abandoned }   // defensive, as above
         // Counted once the photo is saved, in the Library AND shown, so a status that says "added" is true in every respect.
         receivedCount += 1
         lastName = url.lastPathComponent
-        return true
-    }
-
-    private func fail(_ file: TetherRemoteFile, _ reason: String) -> Bool {
-        failedCount += 1
-        // A failed file is a result the user asked for and did not get: an alert, never a toast.
-        catalog?.post(.error(Self.feedbackTitle, "\u{201C}\(file.name)\u{201D} was not added.\n\(reason)\nNothing was deleted from the camera or the watched folder."))
-        return false
+        return .added
     }
 
     // MARK: - The newest photo

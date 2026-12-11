@@ -99,6 +99,54 @@ struct CompiledNamingTemplate: Sendable {
         }
     }
 
+    /// A regular expression (anchored, one capture group = the `{seq}` number) that matches base names this template renders when the
+    /// photo has no color label and no flag (a tethered photo has neither, so `{label}` and `{flag}` are EMPTY and are left out of the
+    /// pattern), with an optional trailing " (N)" collision suffix. Nil (the caller keeps its old behaviour) unless the template holds
+    /// EXACTLY ONE `{seq}`, at most ONE `{name}` (a wildcard; two separated ones can make a regular expression take exponential time on
+    /// a long name), and `{name}` does not touch `{seq}` directly or through digit-only literal text (`DSC_1234` + 1 is `DSC_12341`).
+    /// `{date}`, `{datetime}` and `{rating}` (0 here) are fixed width and matched exactly. Literals are NFC-normalised like the names
+    /// they are matched against.
+    var sequenceMatchPattern: String? {
+        let seqIndices = segments.indices.filter { if case .token(.seq) = segments[$0] { return true } else { return false } }
+        guard seqIndices.count == 1, let seqIndex = seqIndices.first else { return nil }
+        let nameCount = segments.filter { if case .token(.name) = $0 { return true } else { return false } }.count
+        guard nameCount <= 1 else { return nil }
+
+        /// Walks away from `{seq}`: true when `{name}` is reached before any literal character that is not a digit.
+        func ambiguous(_ indices: [Int]) -> Bool {
+            for index in indices {
+                switch segments[index] {
+                case .literal(let text):
+                    if text.contains(where: { !$0.isASCII || !$0.isNumber }) { return false }
+                case .token(let token):
+                    if token == .name { return true }
+                }
+            }
+            return false
+        }
+        let left = Array(segments.indices[..<seqIndex].reversed())
+        let right = Array(segments.indices[(seqIndex + 1)...])
+        if ambiguous(left) || ambiguous(right) { return nil }
+
+        var pattern = "^"
+        for segment in segments {
+            switch segment {
+            case .literal(let text):
+                pattern += NSRegularExpression.escapedPattern(for: text.precomposedStringWithCanonicalMapping)
+            case .token(let token):
+                switch token {
+                case .seq(let width): pattern += "(\\d{\(width),})"
+                case .name: pattern += ".+?"
+                case .label, .flag: break
+                case .date: pattern += "\\d{4}-\\d{2}-\\d{2}"
+                case .datetime: pattern += "\\d{8}-\\d{6}"
+                case .rating: pattern += "\\d"
+                }
+            }
+        }
+        return pattern + "(?: \\(\\d+\\))?$"
+    }
+
     /// The full file name (rendered, sanitized base name + `.` + original
     /// extension) for one photo.
     func render(context: NamingContext) -> Result<String, NamingError> {

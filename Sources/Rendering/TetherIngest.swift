@@ -85,22 +85,35 @@ enum TetherIngest {
             return .failed("Could not create the folder: \(error.localizedDescription)")
         }
         let ext = URL(fileURLWithPath: file.name).pathExtension
-        func url(_ attempt: Int) -> URL {
-            let text = attempt == 0 ? base : PhotoExporter.baseNameFitting(base, suffix: " (\(attempt + 1))", fileExtension: ext)
-            return ext.isEmpty ? folder.appendingPathComponent(text) : folder.appendingPathComponent(text).appendingPathExtension(ext)
+        func text(_ attempt: Int) -> String {
+            attempt == 0 ? base : PhotoExporter.baseNameFitting(base, suffix: " (\(attempt + 1))", fileExtension: ext)
         }
+        func url(_ text: String) -> URL {
+            ext.isEmpty ? folder.appendingPathComponent(text) : folder.appendingPathComponent(text).appendingPathExtension(ext)
+        }
+        // The other member of a RAW+JPG pair tries the name its partner was saved under first. A FIRST file also treats a base as taken when
+        // any file with that base exists (any extension), so the partner that follows finds the shared name free.
+        var remembered = namer.rememberedBase(forFileName: file.name)
+        let isFirstOfPair = remembered == nil
         var attempt = 0
         func nextFree() -> URL {
-            while attempt < 1000 {
-                let candidate = url(attempt)
-                attempt += 1
+            if let shared = remembered {
+                remembered = nil
+                let candidate = url(shared)
                 if isFree(candidate) { return candidate }
+            }
+            while attempt < 1000 {
+                let name = text(attempt)
+                attempt += 1
+                let candidate = url(name)
+                if isFree(candidate) && (!isFirstOfPair || !baseInUse(name, in: folder)) { return candidate }
             }
             // No free name in 1000 tries: hand the commit a name that cannot be created (the temp file itself), so it fails cleanly.
             return staged
         }
         do {
             let final = try PhotoEnhancer.commitExclusively(staged, nextCandidate: nextFree)
+            namer.recordSaved(base: final.deletingPathExtension().lastPathComponent, forFileName: file.name)
             return .saved(final)
         } catch {
             return .failed("Could not save the photo: \(error.localizedDescription)")
@@ -114,6 +127,14 @@ enum TetherIngest {
             && !RenameEngine.itemExists(SidecarStore.sidecarURL(for: candidate))
             && !RenameEngine.itemExists(XMPSidecarStore.alternateSidecarURL(for: candidate))
             && !RenameEngine.itemExists(XMPSidecarStore.sidecarURL(for: candidate))
+    }
+
+    /// Whether any file in `folder` (any extension) already has this base name, compared the way the file system does (Unicode-normalised,
+    /// case-insensitive). A listing failure counts as "not in use": the exclusive commit still never overwrites.
+    static func baseInUse(_ base: String, in folder: URL) -> Bool {
+        let key = TetherNamer.key(base)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.contains { !$0.hasPrefix(".") && TetherNamer.key(URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent) == key }
     }
 
     /// How folders are compared: symlinks resolved, standardized, Unicode-normalised and case-insensitive (the file system's own view).

@@ -87,8 +87,8 @@ final class CatalogModelWatchedFoldersTests: XCTestCase {
         try await waitUntil("moved to away") { model.watchedFolders.queue.isEmpty && !model.watchedFolders.isDraining }
         XCTAssertEqual(model.watchedFolders.away[dir.path]?.count, WatchedFolderCenter.maxAwayFiles, "bounded, no duplicates")
         XCTAssertEqual(model.watchedFolders.away[dir.path]?.first?.path, files[0].path)
-        let warning = model.postedFeedback.first { $0.kind == .warning }
-        XCTAssertTrue(warning?.message.hasPrefix("20 new photos could not be kept") == true, "the dropped extras are announced, not silent: \(String(describing: warning?.message))")
+        let warning = model.postedFeedback.first { $0.kind == .incomplete }
+        XCTAssertTrue(warning?.message.hasPrefix("20 new photos could not be kept") == true, "the dropped extras are announced as an ALERT (work the user asked for that was not written is never a toast), not silent: \(String(describing: warning?.message))")
 
         // It returns with one real photo among the kept names: that one is imported, the vanished names are not.
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -220,7 +220,7 @@ extension CatalogModel {
             }
             watchedFolders.isDraining = false
             if droppedAway > 0 {
-                post(Feedback(kind: .warning, title: Self.feedbackTitle,
+                post(Feedback(kind: .incomplete, title: Self.feedbackTitle,
                               message: "\(droppedAway) new photo\(droppedAway == 1 ? "" : "s") could not be kept while a watched folder was unavailable (limit \(WatchedFolderCenter.maxAwayFiles)). Import the folder again to add them."))
             }
             if let text = WatchedFolderToastText.message(added) {

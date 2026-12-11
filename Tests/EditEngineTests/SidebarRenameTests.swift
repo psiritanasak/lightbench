@@ -61,6 +61,7 @@ final class SidebarRenameTests: XCTestCase {
         let source = try String(contentsOfFile: path, encoding: .utf8)
         XCTAssertTrue(source.contains("editQueue.request(edit, commitInFlight: isCommitting)"))
         XCTAssertTrue(source.contains("editQueue.release()"))
+        XCTAssertTrue(source.contains("SidebarRename.targetExists("), "begin must keep refusing a queued rename of a deleted row")
         XCTAssertFalse(source.contains("guard !isCommitting else { return }\n        // An edit"), "begin must not drop a click made during a commit")
     }
 

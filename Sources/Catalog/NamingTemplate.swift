@@ -99,6 +99,31 @@ struct CompiledNamingTemplate: Sendable {
         }
     }
 
+    /// A regular expression (anchored, one capture group = the `{seq}` number) that matches base names this template can produce, with an
+    /// optional trailing " (N)" collision suffix; nil unless the template holds EXACTLY ONE `{seq}`. Wildcards are lazy so the digit group
+    /// takes as many digits as it can: an ambiguous split can only OVER-estimate a number, never under-estimate it.
+    var sequenceMatchPattern: String? {
+        var pattern = "^"
+        var seqCount = 0
+        for segment in segments {
+            switch segment {
+            case .literal(let text):
+                pattern += NSRegularExpression.escapedPattern(for: text)
+            case .token(let token):
+                switch token {
+                case .seq(let width): seqCount += 1; pattern += "(\\d{\(width),})"
+                case .name: pattern += ".+?"
+                case .date: pattern += "\\d{4}-\\d{2}-\\d{2}"
+                case .datetime: pattern += "\\d{8}-\\d{6}"
+                case .rating: pattern += "\\d"
+                case .label, .flag: pattern += ".*?"
+                }
+            }
+        }
+        guard seqCount == 1 else { return nil }
+        return pattern + "(?: \\(\\d+\\))?$"
+    }
+
     /// The full file name (rendered, sanitized base name + `.` + original
     /// extension) for one photo.
     func render(context: NamingContext) -> Result<String, NamingError> {

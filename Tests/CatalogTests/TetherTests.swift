@@ -44,6 +44,13 @@ final class FakeTetherSource: TetherSource, @unchecked Sendable {
     }
 }
 
+private final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    @discardableResult func increment() -> Int { lock.lock(); defer { lock.unlock() }; count += 1; return count }
+}
+
 private final class StringBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: String?
@@ -139,6 +146,88 @@ final class TetherIngestTests: XCTestCase {
         XCTAssertEqual(raw, .saved(root.appendingPathComponent("Shoot-001.NEF")))
         XCTAssertEqual(jpg, .saved(root.appendingPathComponent("Shoot-001.JPG")))
         XCTAssertEqual(next, .saved(root.appendingPathComponent("Shoot-002.NEF")))
+    }
+
+    // MARK: Numbering across sessions
+
+    private func compiled(_ template: String) throws -> CompiledNamingTemplate {
+        guard case .success(let value) = NamingTemplate.compile(template) else { throw XCTSkip("template did not compile") }
+        return value
+    }
+
+    func testTheNextSequenceStartIsOnePastTheHighestNumberInTheNames() throws {
+        let template = try compiled("Shoot-{seq:3}")
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: template, baseNames: []), 1)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: template, baseNames: ["Shoot-001", "Shoot-007 (2)", "Shoot-004", "other", "Shoot-x"]), 8)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: template, baseNames: ["Shoot-1234"]), 1235, "wider than the pad still counts")
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("{name}_{seq:2}"), baseNames: ["DSC_0001_05", "DSC_0002_11"]), 12)
+        // Several {seq} or none: the shape cannot be continued.
+        XCTAssertNil(TetherSequenceScan.nextStart(template: try compiled("{seq}-{seq}"), baseNames: ["001-002"]))
+        XCTAssertNil(TetherSequenceScan.nextStart(template: try compiled("{name}"), baseNames: ["DSC_0001"]))
+        // Literal characters of the template are not regular-expression syntax.
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("a.b+{seq}"), baseNames: ["a.b+005", "aXb+009"]), 6)
+    }
+
+    func testTheScanReadsTheDateFoldersTheCommitStepWrites() throws {
+        func touch(_ path: String) throws {
+            let url = root.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+        }
+        try touch("Shoot-003.JPG")
+        try touch("2026/12-05/Shoot-009.NEF")
+        try touch("2026-12-06/Shoot-012.NEF")
+        try touch(".hidden/Shoot-500.NEF")
+        var options = TetherOptions()
+        options.renameTemplate = "Shoot-{seq:3}"
+        options.subfolders = .none
+        XCTAssertEqual(TetherSequenceScan.sequenceStart(options: options, destination: root), 4)
+        options.subfolders = .yearMonthDay
+        XCTAssertEqual(TetherSequenceScan.sequenceStart(options: options, destination: root), 10)
+        options.subfolders = .isoDate
+        XCTAssertEqual(TetherSequenceScan.sequenceStart(options: options, destination: root), 13)
+        options.renameTemplate = "{name}"
+        XCTAssertEqual(TetherSequenceScan.sequenceStart(options: options, destination: root), 1, "no {seq}: the old behaviour")
+    }
+
+    func testANamerWithAStartOffsetNumbersFromThere() async throws {
+        var options = TetherOptions()
+        options.renameTemplate = "Shoot-{seq:3}"
+        var namer = TetherNamer(sequenceStart: 8)
+        let first = await ingest(FakeTetherSource.file("A.JPG"), options: options, namer: &namer)
+        XCTAssertEqual(first, .saved(root.appendingPathComponent("Shoot-008.JPG")))
+    }
+
+    // MARK: A RAW+JPG pair keeps one name
+
+    func testAPairWhoseFirstMemberCollidesShareTheSameNumberedName() async throws {
+        try Data("old".utf8).write(to: root.appendingPathComponent("DSC_0001.NEF"))
+        var namer = TetherNamer()
+        let raw = await ingest(FakeTetherSource.file("DSC_0001.NEF"), namer: &namer)
+        let jpg = await ingest(FakeTetherSource.file("DSC_0001.JPG"), namer: &namer)
+        XCTAssertEqual(raw, .saved(root.appendingPathComponent("DSC_0001 (2).NEF")))
+        XCTAssertEqual(jpg, .saved(root.appendingPathComponent("DSC_0001 (2).JPG")), "the partner follows its RAW, not the free plain name")
+    }
+
+    func testAFirstMemberAvoidsABaseAnotherExtensionAlreadyHasSoThePairStaysTogether() async throws {
+        // Only the JPG name is taken: the RAW alone would have been free as DSC_0001.NEF, and the JPG would then have had to become (2).
+        try Data("old".utf8).write(to: root.appendingPathComponent("DSC_0001.JPG"))
+        var namer = TetherNamer()
+        let raw = await ingest(FakeTetherSource.file("DSC_0001.NEF"), namer: &namer)
+        let jpg = await ingest(FakeTetherSource.file("DSC_0001.JPG"), namer: &namer)
+        XCTAssertEqual(raw, .saved(root.appendingPathComponent("DSC_0001 (2).NEF")))
+        XCTAssertEqual(jpg, .saved(root.appendingPathComponent("DSC_0001 (2).JPG")))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("DSC_0001.JPG"), encoding: .utf8), "old")
+    }
+
+    func testTheSecondMemberMovesToTheNextSharedNumberWhenItsOwnNameIsTaken() async throws {
+        var namer = TetherNamer()
+        let raw = await ingest(FakeTetherSource.file("DSC_0005.NEF"), namer: &namer)
+        // Something else takes the partner's name in the meantime.
+        try Data("other".utf8).write(to: root.appendingPathComponent("DSC_0005.JPG"))
+        let jpg = await ingest(FakeTetherSource.file("DSC_0005.JPG"), namer: &namer)
+        XCTAssertEqual(raw, .saved(root.appendingPathComponent("DSC_0005.NEF")))
+        XCTAssertEqual(jpg, .saved(root.appendingPathComponent("DSC_0005 (2).JPG")), "never overwritten; the closest free name")
     }
 
     func testDateSubfoldersFollowTheCaptureDate() async throws {
@@ -626,10 +715,69 @@ final class TetherModelTests: XCTestCase {
         XCTAssertTrue(posted.message.contains("Nothing was deleted"))
         XCTAssertFalse(fm.fileExists(atPath: dest.appendingPathComponent("short.jpg").path))
         try await waitUntil(!fake.finishedFiles.isEmpty)
-        XCTAssertEqual(fake.finishedFiles.map(\.success), [false])
+        // Retried (three attempts, one alert), then handed back as handled so a folder watcher never offers it again.
+        XCTAssertEqual(fake.finishedFiles.map(\.success), [true])
+        XCTAssertEqual(catalog.postedFeedback.count, 1)
         // The session goes on: the next photo still arrives.
         fake.emit(.newFile(FakeTetherSource.file("ok.jpg")))
         try await waitUntil(model.receivedCount == 1)
+    }
+
+    /// A file whose download fails `failures` times and then works.
+    private func flakyFile(_ name: String, failures: Int, counter: CounterBox) -> TetherRemoteFile {
+        TetherRemoteFile(id: name, name: name, size: 5, captureDate: nil, download: { staging in
+            if counter.increment() <= failures { throw NSError(domain: "flaky", code: 1) }
+            try Data("bytes".utf8).write(to: staging)
+        })
+    }
+
+    func testAFailedFileIsTriedAgainAndAddedWithoutAnyAlertWhenALaterAttemptWorks() async throws {
+        startSession()
+        let counter = CounterBox()
+        fake.emit(.newFile(flakyFile("flaky.jpg", failures: 2, counter: counter)))
+        try await waitUntil(model.receivedCount == 1)
+        XCTAssertEqual(model.receivedCount, 1)
+        XCTAssertEqual(counter.value, 3)
+        XCTAssertEqual(model.failedCount, 0)
+        XCTAssertTrue(catalog.postedFeedback.isEmpty, "a failure that was recovered is never reported")
+        try await waitUntil(!fake.finishedFiles.isEmpty)
+        XCTAssertEqual(fake.finishedFiles.map(\.success), [true])
+        XCTAssertTrue(fm.fileExists(atPath: dest.appendingPathComponent("flaky.jpg").path))
+    }
+
+    func testAFileThatKeepsFailingIsTriedThreeTimesAndReportedOnce() async throws {
+        startSession()
+        let counter = CounterBox()
+        fake.emit(.newFile(flakyFile("bad.jpg", failures: 100, counter: counter)))
+        try await waitUntil(model.failedCount == 1)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(counter.value, TetherModel.maxAttempts)
+        XCTAssertEqual(model.failedCount, 1)
+        XCTAssertEqual(catalog.postedFeedback.count, 1)
+        XCTAssertEqual(fake.finishedFiles.map(\.success), [true])
+        XCTAssertEqual(model.waitingCount, 0)
+        // Offered again by the source after that: the session already handled it, it stays dropped.
+        fake.emit(.newFile(flakyFile("bad.jpg", failures: 100, counter: counter)))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(counter.value, TetherModel.maxAttempts)
+    }
+
+    func testASecondSessionIntoTheSameDestinationContinuesTheNumbering() async throws {
+        var options = model.options
+        options.renameTemplate = "Wedding-{seq:3}"
+        model.options = options
+        startSession()
+        fake.emit(.newFile(FakeTetherSource.file("DSC_0001.JPG")))
+        fake.emit(.newFile(FakeTetherSource.file("DSC_0002.JPG")))
+        try await waitUntil(model.receivedCount == 2)
+        model.stop()
+        try await waitUntil(!model.isRunning && !model.isIngesting)
+        startSession()
+        try await Task.sleep(nanoseconds: 150_000_000)   // the fake keeps the first session's handler until the new start has run
+        fake.emit(.newFile(FakeTetherSource.file("DSC_0003.JPG")))
+        try await waitUntil(model.receivedCount == 1)
+        let names = ((try? fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        XCTAssertEqual(names, ["Wedding-001.JPG", "Wedding-002.JPG", "Wedding-003.JPG"])
     }
 
     func testTheSameFileIsNeverIngestedTwiceAndOtherFileTypesAreIgnored() async throws {

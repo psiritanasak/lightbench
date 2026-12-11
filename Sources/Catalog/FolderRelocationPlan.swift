@@ -63,7 +63,8 @@ enum FolderRelocationWriteError: Error, Equatable, Sendable {
 /// Destination ownership rule (shared by the plan and the transaction): another MASTER row owning the new path blocks it,
 /// compared ASCII-case-insensitively (SQLite NOCASE), like a rename, because APFS is usually case-insensitive and `/N/a.jpg`
 /// and `/n/a.jpg` can be one file. Virtual copies never count (they share their master's path). The `isOwnedByOtherMaster`
-/// closure that batch 2 passes MUST apply the same rule.
+/// closure that batch 2 passes MUST apply the same rule (`RelocateFolderRules.ownerCheck`). `collides` collisions are therefore
+/// ASCII-case-folded, while the COLLECTION collision check (`collectionCollisions`) is exact-case apart from trailing slashes.
 struct FolderRelocationPlan: Equatable, Sendable {
     /// One catalogued photo row under the old root (masters and virtual copies).
     struct PhotoInput: Equatable, Sendable {
@@ -193,7 +194,7 @@ struct FolderRelocationPlan: Equatable, Sendable {
                 var clearsParent = false
                 if let parentID = collection.parentId {
                     let parentPath = foldersByID[parentID]?.folderPath.map(trimmed)
-                    clearsParent = parentPath.map { !newRoot.hasPrefix($0 + "/") } ?? true
+                    clearsParent = parentPath.map { !newRoot.hasPrefix($0 == "/" ? "/" : $0 + "/") } ?? true
                 }
                 rewrites.append(CollectionRewrite(
                     id: collection.id, oldPath: path, newPath: newRoot, newName: lastComponent(of: newRoot),

@@ -44,7 +44,10 @@ struct ContentView: View {
     /// The same checks for Tether…, which must not count ITS OWN busy flag.
     private var tetherProviders: RenameProviders { providers(includingTrash: true, includingTether: false) }
 
-    private func providers(includingTrash: Bool, includingImportCopy: Bool = true, includingTether: Bool = true) -> RenameProviders {
+    /// The same checks for Relocate Folder…, which must not count ITS OWN busy flag.
+    private var relocateFolderProviders: RenameProviders { providers(includingTrash: true, includingRelocateFolder: false) }
+
+    private func providers(includingTrash: Bool, includingImportCopy: Bool = true, includingTether: Bool = true, includingRelocateFolder: Bool = true) -> RenameProviders {
         RenameProviders(
             openPhotoPath: { document.currentURL?.path },
             busyReason: {
@@ -62,7 +65,8 @@ struct ContentView: View {
                     isBackupBusy: catalog.backupBusy,
                     isTrashBusy: includingTrash && catalog.trashBusy,
                     isImportCopyBusy: includingImportCopy && catalog.importCopyBusy,
-                    isTetherBusy: includingTether && catalog.tetherBusy
+                    isTetherBusy: includingTether && catalog.tetherBusy,
+                    isRelocateFolderBusy: includingRelocateFolder && catalog.relocateFolderBusy
                 ).reason
             }
         )
@@ -1334,7 +1338,7 @@ struct ContentView: View {
         mainContent
             .modifier(LibraryToolSheetsModifier(
                 catalog: catalog, blocked: otherSheetIsPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders,
-                tetherProviders: tetherProviders, openTetheredPhoto: openTetheredPhoto
+                tetherProviders: tetherProviders, relocateFolderProviders: relocateFolderProviders, openTetheredPhoto: openTetheredPhoto
             ))
             .sheet(isPresented: $exportModel.isPresentingOptions) {
                 ExportOptionsView(
@@ -1414,6 +1418,7 @@ struct ContentView: View {
         exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
             || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented
+            || catalog.relocateFolderSheetPresented
             || pasteModel.pendingTargets != nil || document.offlineConflict != nil
     }
 

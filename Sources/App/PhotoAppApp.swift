@@ -71,6 +71,8 @@ struct PhotoAppApp: App {
                 document: document, catalog: catalog, pasteModel: pasteModel, renameModel: renameModel, cull: cull, bridge: bridge,
                 showLibrary: $showLibrary
             )
+            // A floor under the window height: see `Theme.Metrics.windowMinHeight`.
+            .frame(minHeight: Theme.Metrics.windowMinHeight)
             .environmentObject(toasts)
             // Drag a folder or photo onto the window, or open one from Finder / the Dock.
             .modifier(DropAndOpenModifier(document: document, catalog: catalog, renameModel: renameModel, cull: cull, showLibrary: $showLibrary))

@@ -116,6 +116,10 @@ struct SheetScaffold<Leading: View, Content: View>: View {
     var onPrimary: () -> Void = {}
     @ViewBuilder var leading: Leading
     @ViewBuilder var content: Content
+    /// The parent window's width, read ONCE when the sheet is first presented (the parent is main then), like the list heights: reading it on every
+    /// body pass would follow whichever window is main or key at that moment (none while the app is inactive, or the Keyboard Shortcuts window).
+    /// The sheet therefore does not follow a resize of its parent while it is up.
+    @State private var windowWidth = SheetFitting.parentWindowWidth
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
@@ -128,7 +132,7 @@ struct SheetScaffold<Leading: View, Content: View>: View {
             footer
         }
         .padding(Theme.Metrics.sheetPadding)
-        .frame(width: size.width)
+        .frame(width: SheetFitting.width(preferred: size.width, windowWidth: windowWidth))
         .frame(height: height)
     }
 
@@ -191,6 +195,17 @@ enum SheetFitting {
     /// The height of the window a sheet hangs from: the main window (a sheet's parent), not whichever window is key (Preferences, the
     /// shortcuts window). Nil when there is none.
     @MainActor static var parentWindowHeight: CGFloat? { (NSApp.mainWindow ?? NSApp.keyWindow)?.frame.height }
+
+    /// The width of the window a sheet hangs from (same window rule as `parentWindowHeight`). Nil when there is none.
+    @MainActor static var parentWindowWidth: CGFloat? { (NSApp.mainWindow ?? NSApp.keyWindow)?.frame.width }
+
+    /// A sheet cannot be wider than its window: at the Library's smallest window (666 pt wide, seen on screen 2026-12-11) the 780 pt
+    /// Duplicates / People sheets were clipped on the right and their Done button was off-screen. The width is the preferred one, capped to
+    /// the window minus a margin on each side, never below `minimumWidth`. Nil, non-finite or non-positive window width: the preferred width.
+    static func width(preferred: CGFloat, windowWidth: CGFloat?, margin: CGFloat = 20, minimumWidth: CGFloat = 400) -> CGFloat {
+        guard let windowWidth, windowWidth.isFinite, windowWidth > 0 else { return preferred }
+        return min(preferred, max(minimumWidth, windowWidth - 2 * margin))
+    }
 
     /// `chrome` defaults to the Export sheet's measurement; a sheet with more text around its scroll area passes a larger value taken from an offscreen replica of its non-list content (about +-10 pt, not measured on the real sheet).
     static func scrollHeight(preferred: CGFloat, windowHeight: CGFloat?, minimum: CGFloat = 160, chrome: CGFloat = SheetFitting.chrome) -> CGFloat {

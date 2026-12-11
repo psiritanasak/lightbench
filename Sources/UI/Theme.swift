@@ -6,6 +6,9 @@ import SwiftUI
 enum Theme {
     /// Layout constants that more than one place must agree on (or that carry a long explanation at their one use).
     enum Metrics {
+        /// The main window's minimum CONTENT height (applied as `.frame(minHeight:)` on the root view, so the window FRAME's minimum is about 52 pt more: 464 pt seen on screen). The Library used to shrink to 300 pt, where the Duplicates / People / Recently
+        /// Deleted sheets lose their footer (seen on screen 2026-12-11); 412 pt is the size the sheet list floors in `SheetFitting` are sized for.
+        static let windowMinHeight: CGFloat = 412
         /// The Library's collection sidebar.
         static let sidebarMinWidth: CGFloat = 160, sidebarIdealWidth: CGFloat = 200, sidebarMaxWidth: CGFloat = 260
         /// The Editor's Adjust panel (`ContentView` explains why the minimum is a hard floor, not an ideal width). 2026-11-05: 360/420 -> 300/380 because the panel took about half of a small window; checked for clipping at window widths of 837 / 1100 / 1440 pt (Retouch with spots placed, Point Color instance detail and the Info popover were not checked).

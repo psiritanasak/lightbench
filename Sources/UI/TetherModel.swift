@@ -43,6 +43,8 @@ final class TetherModel: ObservableObject {
     private let environment: TetherIngest.Environment
     /// Seconds between busy re-checks (a by-eye convention).
     var retryDelay: TimeInterval = 3
+    /// Reads the destination to find where `{seq}` continues; injectable so a test can hold the scan.
+    var sequenceScan: @Sendable (TetherOptions, URL) -> Int = TetherSequenceScan.sequenceStart
     /// Opens a photo in the Editor; returns false when that is not possible right now (set by `TetherDialogModifier`).
     var openPhoto: ((URL) -> Bool)?
 
@@ -183,16 +185,19 @@ final class TetherModel: ObservableObject {
         // Sweeping and starting the source touch the disk (a card, a network volume): off the main thread.
         Task { [weak self] in
             // The destination's own listing (to continue `{seq}` after the numbers already there) is blocking disk I/O too.
+            let scan = self?.sequenceScan ?? TetherSequenceScan.sequenceStart
             let sequenceStart = await Task.detached { () -> Int in
                 TetherIngest.sweepStaleTempFiles(in: destination)
-                return TetherSequenceScan.sequenceStart(options: startOptions, destination: destination)
+                return scan(startOptions, destination)
             }.value
+            // Stopped (or restarted) while the destination was being read: the source is never started for a session that is over.
+            guard let self, self.token == newToken else { return }
             // No event can arrive before the source starts below, so the namer is in place before the first photo.
-            if let self, self.token == newToken { self.namer = TetherNamer(sequenceStart: sequenceStart) }
+            self.namer = TetherNamer(sequenceStart: sequenceStart)
             let result = await source.start { [weak self] event in
                 Task { @MainActor in self?.handle(event, token: newToken) }
             }
-            guard let self, self.token == newToken else {
+            guard self.token == newToken else {
                 if result == .started { source.stop() }   // stopped while it was starting
                 return
             }

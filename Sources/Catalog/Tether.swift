@@ -125,14 +125,21 @@ struct TetherNamer: Equatable, Sendable {
 enum TetherSequenceScan {
     /// One past the highest `{seq}` number found among `baseNames` (file names without extension); 1 when none match. Nil when the template
     /// has no single `{seq}` to continue (the numbering then behaves as before).
+    static let maxPlausible = 1_000_000_000
+
     static func nextStart(template: CompiledNamingTemplate, baseNames: [String]) -> Int? {
-        guard let pattern = template.sequenceMatchPattern, let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard let pattern = template.sequenceMatchPattern,
+              let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         var highest = 0
         for name in baseNames {
+            // The file system compares names case-insensitively and Unicode-normalised; so does this.
+            let name = name.precomposedStringWithCanonicalMapping
+            guard name.utf8.count <= 1024 else { continue }
             let range = NSRange(name.startIndex..., in: name)
             guard let match = regex.firstMatch(in: name, range: range), match.numberOfRanges > 1,
                   let digits = Range(match.range(at: 1), in: name), let number = Int(name[digits]) else { continue }
-            highest = max(highest, number)
+            // A foreign file with an enormous number would push `{seq}` out of range for every later photo: ignore implausible values.
+            if number <= maxPlausible { highest = max(highest, number) }
         }
         let (next, overflow) = highest.addingReportingOverflow(1)
         return overflow ? nil : next

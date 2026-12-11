@@ -100,27 +100,55 @@ struct CompiledNamingTemplate: Sendable {
     }
 
     /// A regular expression (anchored, one capture group = the `{seq}` number) that matches base names this template can produce, with an
-    /// optional trailing " (N)" collision suffix; nil unless the template holds EXACTLY ONE `{seq}`. Wildcards are lazy so the digit group
-    /// takes as many digits as it can: an ambiguous split can only OVER-estimate a number, never under-estimate it.
+    /// optional trailing " (N)" collision suffix; nil unless the template holds EXACTLY ONE `{seq}` and its number can be told apart from
+    /// the text around it. A variable-width token (`{name}`, `{label}`, `{flag}`) touching `{seq}` (directly, or only through literal text
+    /// made of digits) makes the split ambiguous (`DSC_1234` + 1 is `DSC_12341`), so the answer is nil and the numbering keeps its old
+    /// behaviour. Fixed-width tokens (`{date}`, `{datetime}`, `{rating}`) are matched exactly. Runs of adjacent wildcards are one wildcard
+    /// (no polynomial backtracking). Literals are Unicode-normalised (NFC) like the names they are matched against.
     var sequenceMatchPattern: String? {
+        let seqIndices = segments.indices.filter { if case .token(.seq) = segments[$0] { return true } else { return false } }
+        guard seqIndices.count == 1, let seqIndex = seqIndices.first else { return nil }
+
+        func isVariable(_ segment: NamingSegment) -> Bool {
+            if case .token(let token) = segment { return token == .name || token == .label || token == .flag }
+            return false
+        }
+        /// Walks away from `{seq}`: true when a variable token is reached before any literal character that is not a digit.
+        func ambiguous(_ indices: [Int]) -> Bool {
+            for index in indices {
+                switch segments[index] {
+                case .literal(let text):
+                    if text.contains(where: { !$0.isASCII || !$0.isNumber }) { return false }
+                case .token(let token):
+                    if isVariable(segments[index]) { return true }
+                    if token == .rating || token == .date || token == .datetime { continue }
+                }
+            }
+            return false
+        }
+        let left = Array(segments.indices[..<seqIndex].reversed())
+        let right = Array(segments.indices[(seqIndex + 1)...])
+        if ambiguous(left) || ambiguous(right) { return nil }
+
         var pattern = "^"
-        var seqCount = 0
+        var lastWasWildcard = false
         for segment in segments {
             switch segment {
             case .literal(let text):
-                pattern += NSRegularExpression.escapedPattern(for: text)
+                pattern += NSRegularExpression.escapedPattern(for: text.precomposedStringWithCanonicalMapping)
+                lastWasWildcard = false
             case .token(let token):
                 switch token {
-                case .seq(let width): seqCount += 1; pattern += "(\\d{\(width),})"
-                case .name: pattern += ".+?"
-                case .date: pattern += "\\d{4}-\\d{2}-\\d{2}"
-                case .datetime: pattern += "\\d{8}-\\d{6}"
-                case .rating: pattern += "\\d"
-                case .label, .flag: pattern += ".*?"
+                case .seq(let width): pattern += "(\\d{\(width),})"; lastWasWildcard = false
+                case .name, .label, .flag:
+                    if !lastWasWildcard { pattern += ".+?" }
+                    lastWasWildcard = true
+                case .date: pattern += "\\d{4}-\\d{2}-\\d{2}"; lastWasWildcard = false
+                case .datetime: pattern += "\\d{8}-\\d{6}"; lastWasWildcard = false
+                case .rating: pattern += "\\d"; lastWasWildcard = false
                 }
             }
         }
-        guard seqCount == 1 else { return nil }
         return pattern + "(?: \\(\\d+\\))?$"
     }
 

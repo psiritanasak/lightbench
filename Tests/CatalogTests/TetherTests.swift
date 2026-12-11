@@ -14,7 +14,12 @@ final class FakeTetherSource: TetherSource, @unchecked Sendable {
     var startGate: DownloadGate?
     var startResult: TetherStartResult = .started
 
+    private var starts = 0
+    private func noteStart() { lock.lock(); starts += 1; lock.unlock() }
+    var startCount: Int { lock.lock(); defer { lock.unlock() }; return starts }
+
     func start(onEvent: @escaping @Sendable (TetherEvent) -> Void) async -> TetherStartResult {
+        noteStart()
         if let startGate { await startGate.wait() }
         return begin(onEvent)
     }
@@ -188,6 +193,44 @@ final class TetherIngestTests: XCTestCase {
         XCTAssertEqual(TetherSequenceScan.sequenceStart(options: options, destination: root), 13)
         options.renameTemplate = "{name}"
         XCTAssertEqual(TetherSequenceScan.sequenceStart(options: options, destination: root), 1, "no {seq}: the old behaviour")
+    }
+
+    func testAVariableWidthTokenTouchingSeqCannotBeContinued() throws {
+        // `DSC_1234` + 1 is `DSC_12341`: the split is ambiguous, so the numbering keeps its old behaviour instead of counting the name's digits.
+        XCTAssertNil(try compiled("{name}{seq}").sequenceMatchPattern)
+        XCTAssertNil(try compiled("{seq}{name}").sequenceMatchPattern)
+        XCTAssertNil(try compiled("{label}{seq:2}").sequenceMatchPattern)
+        XCTAssertNil(try compiled("{flag}{seq}").sequenceMatchPattern)
+        XCTAssertNil(try compiled("{name}12{seq}").sequenceMatchPattern, "a literal of digits is no boundary")
+        XCTAssertNil(try compiled("{name}{label}{flag}{seq}").sequenceMatchPattern)
+        XCTAssertNotNil(try compiled("{name}-{seq}").sequenceMatchPattern)
+        XCTAssertNotNil(try compiled("{name}_{seq}_{label}").sequenceMatchPattern)
+        XCTAssertNotNil(try compiled("{date}{seq}").sequenceMatchPattern, "fixed-width tokens are matched exactly")
+        XCTAssertNil(TetherSequenceScan.nextStart(template: try compiled("{name}{seq}"), baseNames: ["DSC_12341"]))
+    }
+
+    func testAnImplausiblyLargeForeignNumberDoesNotPoisonTheStart() throws {
+        let template = try compiled("Shoot-{seq:3}")
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: template, baseNames: ["Shoot-007", "Shoot-123456789012345678"]), 8)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: template, baseNames: ["Shoot-9223372036854775807"]), 1)
+    }
+
+    func testMatchingIsCaseAndNormalizationInsensitive() throws {
+        // The template has a precomposed e-acute; the file name is decomposed and upper case.
+        let template = try compiled("Caf\u{E9}-{seq:3}")
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: template, baseNames: ["CAFE\u{301}-004"]), 5)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("Shoot-{seq:3}"), baseNames: ["SHOOT-010"]), 11)
+    }
+
+    func testAdjacentWildcardsCannotStallTheScanOnALongName() throws {
+        let template = try compiled("{name}-{label}-{flag}-{seq}")
+        let long = String(repeating: "a-", count: 120) + "x"
+        let started = Date()
+        _ = TetherSequenceScan.nextStart(template: template, baseNames: [long, long + "-1"])
+        let merged = try compiled("{name}{label}-{seq}")
+        _ = TetherSequenceScan.nextStart(template: merged, baseNames: [String(repeating: "a", count: 250) + "!"])
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        XCTAssertEqual(try XCTUnwrap(merged.sequenceMatchPattern).components(separatedBy: ".+?").count, 2, "adjacent wildcards are one")
     }
 
     func testANamerWithAStartOffsetNumbersFromThere() async throws {
@@ -780,6 +823,57 @@ final class TetherModelTests: XCTestCase {
         XCTAssertEqual(names, ["Wedding-001.JPG", "Wedding-002.JPG", "Wedding-003.JPG"])
     }
 
+    func testARegistrationFailureIsNotRetriedBecauseTheFileIsAlreadySaved() async throws {
+        startSession()
+        try db.dbQueue.close()   // the Library can no longer be written: registering the saved file throws
+        let counter = CounterBox()
+        let file = TetherRemoteFile(id: "reg.jpg", name: "reg.jpg", size: 5, captureDate: nil, download: { staging in
+            counter.increment()
+            try Data("bytes".utf8).write(to: staging)
+        })
+        fake.emit(.newFile(file))
+        try await waitUntil(model.failedCount == 1)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(counter.value, 1, "downloaded exactly once")
+        XCTAssertEqual(model.failedCount, 1)
+        XCTAssertEqual(catalog.postedFeedback.count, 1)
+        XCTAssertEqual(((try? fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { !$0.hasPrefix(".") }, ["reg.jpg"])
+    }
+
+    func testStopDuringARetryWaitCountsTheFileAsNotDownloadedAndAllowsANewSession() async throws {
+        model.retryDelay = 2
+        startSession()
+        let counter = CounterBox()
+        fake.emit(.newFile(flakyFile("later.jpg", failures: 100, counter: counter)))
+        try await waitUntil(counter.value == 1 && model.waitingCount == 1)
+        XCTAssertEqual(model.waitingCount, 1, "the retry waits in the queue")
+        model.stop()
+        XCTAssertFalse(model.isRunning)
+        let message = try XCTUnwrap(model.feedback?.message)
+        XCTAssertTrue(message.contains("1 photo had not been downloaded"), message)
+        XCTAssertEqual(model.failedCount, 0)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(counter.value, 1, "no download after Stop")
+        XCTAssertTrue(catalog.postedFeedback.isEmpty)
+        for _ in 0..<100 where !model.isRunning {
+            model.start(providers: providers, catalog: catalog)
+            if !model.isRunning { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        XCTAssertTrue(model.isRunning, "a new session is accepted once the old drain has ended")
+        XCTAssertFalse(model.isIngesting)
+    }
+
+    func testStopWhileTheDestinationIsBeingReadNeverStartsTheSource() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        model.sequenceScan = { _, _ in gate.wait(); return 1 }
+        startSession()
+        model.stop()
+        gate.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(fake.startCount, 0, "a session that is already over opens no source")
+        XCTAssertFalse(model.isRunning)
+    }
+
     func testTheSameFileIsNeverIngestedTwiceAndOtherFileTypesAreIgnored() async throws {
         startSession()
         fake.emit(.newFile(FakeTetherSource.file("a.jpg", id: "same")))
@@ -977,6 +1071,7 @@ final class TetherModelTests: XCTestCase {
         fake.startGate = gate
         startSession()
         XCTAssertTrue(model.isRunning)
+        try await waitUntil(fake.startCount == 1)   // the scan is done and the source is inside its (gated) start
         model.stop()
         XCTAssertFalse(model.isRunning)
         XCTAssertEqual(model.feedback?.kind, .done)

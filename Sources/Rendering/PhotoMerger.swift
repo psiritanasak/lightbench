@@ -48,6 +48,8 @@ enum PhotoMergeError: LocalizedError {
     case noOverlap(String, String)
     case sizeMismatch(String)
     case alignmentFailed(String)
+    /// The chained registration of this frame composed into an implausible homography (the frames drifted too far apart).
+    case alignmentDrifted(String)
     case mergeFailed
     /// The caller passed a different number of orientations than sources (a programming error: refused, never merged unturned).
     case orientationCountMismatch
@@ -76,6 +78,7 @@ enum PhotoMergeError: LocalizedError {
         case .noOverlap(let a, let b): return "Couldn't match “\(a)” with “\(b)”: they need to overlap by at least about half and share detail. Photos taken in a different order, or with too little overlap, can't be joined."
         case .sizeMismatch(let name): return "\"\(name)\" has a different size than the others (after any turning); merging needs photos of identical dimensions."
         case .alignmentFailed(let name): return "Couldn't align \"\(name)\" with the others (not enough matching detail). If the camera was on a tripod, turn off Auto-align."
+        case .alignmentDrifted(let name): return "Couldn't align \"\(name)\": the frames drifted too far apart. If the camera was on a tripod, turn off Auto-align."
         case .mergeFailed: return "Couldn't merge these photos."
         case .orientationCountMismatch: return "Couldn't work out how each photo is turned, so nothing was merged."
         case .focusStackFrameCount(let n): return n < 2 ? "Select at least two photos taken at different focus distances." : "A focus stack supports at most \(FocusStackMath.maxFrames) photos; \(n) are selected."

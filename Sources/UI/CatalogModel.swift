@@ -272,6 +272,8 @@ final class CatalogModel: ObservableObject {
     /// Folder-mirrored collections whose saved path does not exist while their drive is connected (an unplugged drive is offline, not missing).
     /// Computed off the main actor by `refreshMissingFolders()`, never per redraw.
     @Published var missingFolderPaths: Set<String> = []
+    /// Counts `refreshMissingFolders()` runs: only the LAST STARTED run may publish (an older, slower one must not overwrite a newer answer).
+    var missingFoldersGeneration = 0
 
     /// Folder paths marked "Watch for New Photos" (see `CatalogModel+WatchedFolders.swift`); persisted in `AppPreferences.watchedFolderPaths`.
     @Published var watchedFolderPaths: Set<String> = []
@@ -1497,13 +1499,13 @@ final class CatalogModel: ObservableObject {
     /// brand-new path the grid has never shown before, where this same
     /// mechanism still matters for a reused path (see
     /// `PhotoExporter.uniqueFileURL`'s own collision handling).
-    @Published private(set) var thumbnailRevisions: [String: Int] = [:]
+    @Published var thumbnailRevisions: [String: Int] = [:]
 
     /// Justified-rows layout only: the shape (width / height) of a photo's decoded thumbnail, for photos whose saved edit (rotation, crop) makes it differ
     /// from the file's own shape beyond `ThumbnailAspect.tolerance`. Keyed like `thumbnailRevisions` (`Photo.editKey`). Unedited photos never appear
     /// here, so loading thumbnails causes no re-layout for them; an entry is replaced or removed when the photo's thumbnail is decoded again
     /// (a `thumbnailRevisions` bump re-runs the cell's load).
-    @Published private(set) var measuredThumbnailAspects: [String: Double] = [:]
+    @Published var measuredThumbnailAspects: [String: Double] = [:]
 
     /// Called by a justified-rows cell after its thumbnail decoded (never from a view update). Publishes only when `ThumbnailAspect.update` says the
     /// remembered shape changes.

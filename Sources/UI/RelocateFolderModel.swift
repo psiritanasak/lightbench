@@ -62,6 +62,8 @@ final class RelocateFolderModel: ObservableObject {
         guard let picked = chooseNewFolder(URL(fileURLWithPath: oldRoot)) else { return }
         // A modal panel pumps the run loop: anything may have started meanwhile.
         if let reason = refusal(oldRoot: oldRoot, providers: providers, catalog: catalog) { statusMessage = reason; return }
+        // Note: the new folder's saved access (`activateFolderAccess`) persists even if the user cancels the sheet. That is harmless: it is the
+        // user's own pick, and the folder is only read.
         // A warning does not stop the plan: the panel's own grant lets this session read the folder.
         if let warning = catalog.activateFolderAccess(for: picked) {
             catalog.post(Feedback(kind: .warning, title: RelocateFolderRules.feedbackTitle, message: warning))
@@ -92,7 +94,13 @@ final class RelocateFolderModel: ObservableObject {
             if let reason = refusal(oldRoot: preview.plan.oldRoot, providers: providers, catalog: catalog) { statusMessage = reason; return }
             switch await catalog.applyFolderRelocation(preview) {
             case .success(let result):
-                feedback = RelocateFolderRules.notice(newRoot: preview.plan.newRoot, plan: preview.plan, result: result)
+                var notice = RelocateFolderRules.notice(newRoot: preview.plan.newRoot, plan: preview.plan, result: result)
+                // The Editor is not gated on this tool's busy flag, so a photo under the old folder may have been opened during the write:
+                // its paths are stale until it is reopened.
+                if let open = providers.openPhotoPath(), RelocateFolderRules.openPhotoIsUnder(open, root: preview.plan.oldRoot) {
+                    notice.message += " A photo from this folder was opened in the Editor while this ran: go back to the Library and reopen it before editing."
+                }
+                feedback = notice
             case .failure(let error):
                 statusMessage = Self.message(for: error)
             }

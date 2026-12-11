@@ -94,7 +94,7 @@ final class RelocateFolderRulesTests: XCTestCase {
         XCTAssertTrue(RelocateFolderRules.identityNote.contains("different file of the same size would be accepted"))
         XCTAssertEqual(
             RelocateFolderRules.filesNote,
-            "Your files are not moved or changed; only the catalog is updated. To undo, relocate the folder back.")
+            "Your files are not moved or changed; only the catalog is updated. To undo, relocate the folder back after moving the files back (a folder taken out of its parent stays top-level).")
     }
 
     func testBlockedReasonAndCanApply() {
@@ -160,7 +160,7 @@ final class RelocateFolderWiringTests: XCTestCase {
     func testNewFilesNeverCallAFileMoveCopyOrDeleteAPI() throws {
         for name in ["RelocateFolderModel", "RelocateFolderSheetView", "CatalogModel+RelocateFolder"] {
             let text = try source("Sources/UI/\(name).swift")
-            for forbidden in ["removeItem", "moveItem", "trashItem", "copyItem", "linkItem", "createFile", "write(to"] {
+            for forbidden in ["removeItem", "moveItem", "trashItem", "copyItem", "linkItem", "createFile", "write(to", "replaceItem", "unlink", "rename(", "recycle", "NSWorkspace", "setAttributes"] {
                 XCTAssertFalse(text.contains(forbidden), "\(name) must not call \(forbidden): the app only rewrites the catalog")
             }
         }
@@ -254,8 +254,11 @@ final class RelocateFolderModelTests: XCTestCase {
         let copyKey = Photo.editKey(path: master.path, versionKey: "0a1b2c3d")
         try await db.savePendingEdit(PendingEdit(
             editKey: copyKey, photoId: copy.id, payloadFile: "p.json", baseSidecarFingerprint: nil, updatedAt: Date()))
-        catalog.folderBookmarks = [oldRoot: Data([1, 2, 3]), base.path: Data([9])]
-        catalog.activeFolders = [oldRoot, base.path]
+        catalog.folderBookmarks = [oldRoot: Data([1, 2, 3]), base.path: Data([9]), oldRoot + "2": Data([5]), oldRoot + "/sub": Data([6])]
+        catalog.activeFolders = [oldRoot, base.path, oldRoot + "2"]
+        // In-memory caches under the old root and under a sibling that merely shares its prefix.
+        catalog.thumbnailRevisions = [oldRoot + "/a.jpg": 1, oldRoot + "/sub/b.jpg": 2, oldRoot + "2/x.jpg": 3]
+        catalog.measuredThumbnailAspects = [oldRoot + "/a.jpg": 1.5, oldRoot + "2/x.jpg": 0.5]
         catalog.preferences.watchedFolderPaths = [oldRoot + "/sub", "/elsewhere"]
         catalog.watchedFolderPaths = Set(catalog.preferences.watchedFolderPaths)
         // The user moves the folder in Finder (the test, not the app, does this).
@@ -268,6 +271,8 @@ final class RelocateFolderModelTests: XCTestCase {
         XCTAssertEqual(preview.plan.moves.count, 2)
         XCTAssertEqual(preview.plan.copiesFollowing, 1)
         XCTAssertTrue(catalog.relocateFolderBusy && catalog.relocateFolderSheetPresented, "the sheet is up and the tool is busy")
+        await Task.yield()
+        try await Task.sleep(nanoseconds: 100_000_000)
         let before = try await db.allPhotos().map(\.path).sorted()
         XCTAssertTrue(before.allSatisfy { $0.hasPrefix(oldRoot) }, "nothing is written before Relocate")
 
@@ -289,6 +294,22 @@ final class RelocateFolderModelTests: XCTestCase {
         XCTAssertEqual(folders.first { $0.id == oldID }?.name, "Holiday")
         XCTAssertEqual(catalog.folderBookmarks[oldRoot], nil, "the old folder's saved permission is dropped")
         XCTAssertEqual(catalog.folderBookmarks[base.path], Data([9]), "a parent folder's permission stays")
+        XCTAssertEqual(catalog.folderBookmarks[oldRoot + "2"], Data([5]), "a sibling sharing the name prefix keeps its permission")
+        XCTAssertNil(catalog.folderBookmarks[oldRoot + "/sub"], "a bookmark under the old root goes too")
+        XCTAssertTrue(catalog.activeFolders.contains(oldRoot + "2"))
+        XCTAssertEqual(catalog.thumbnailRevisions[oldRoot + "2/x.jpg"], 3, "the sibling's cache entries stay")
+        XCTAssertEqual(catalog.measuredThumbnailAspects[oldRoot + "2/x.jpg"], 0.5)
+        XCTAssertNil(catalog.thumbnailRevisions[oldRoot + "/a.jpg"])
+        XCTAssertNil(catalog.thumbnailRevisions[oldRoot + "/sub/b.jpg"])
+        XCTAssertNil(catalog.measuredThumbnailAspects[oldRoot + "/a.jpg"])
+        // The watcher for the moved watched folder is really being started for the NEW path, not only saved.
+        let center = catalog.watchedFolders
+        XCTAssertTrue(
+            center.starting.contains(newRoot + "/sub") || center.watchers[newRoot + "/sub"] != nil || catalog.activeWatchedFolderPaths.contains(newRoot + "/sub")
+                || center.inactiveRetryTask != nil,
+            "a watch attempt exists for the new path")
+        XCTAssertNil(center.watchers[oldRoot + "/sub"])
+        XCTAssertFalse(catalog.activeWatchedFolderPaths.contains(oldRoot + "/sub"))
         XCTAssertFalse(catalog.activeFolders.contains(oldRoot))
         XCTAssertTrue(catalog.activeFolders.contains(base.path))
         XCTAssertEqual(Set(catalog.preferences.watchedFolderPaths), [newRoot + "/sub", "/elsewhere"])
@@ -410,6 +431,145 @@ final class RelocateFolderModelTests: XCTestCase {
         XCTAssertFalse(catalog.relocateFolderBusy)
         let collections = try await db.allCollections().compactMap(\.folderPath)
         XCTAssertTrue(collections.allSatisfy { $0.contains("/Trip") })
+    }
+
+    // MARK: reviewer round: refusals at every checkpoint
+
+    /// Opens the sheet for a fully found Trip folder (moved to Holiday).
+    private func openedSheet() async throws -> (RelocateFolderModel, RelocateFolderRules.Preview, Int64, String, String) {
+        let oldID = try await importTrip()
+        let oldRoot = base.appendingPathComponent("Trip").path
+        let newRoot = base.appendingPathComponent("Holiday").path
+        try FileManager.default.moveItem(atPath: oldRoot, toPath: newRoot)
+        let model = catalog.relocateFolder
+        model.chooseNewFolder = { _ in URL(fileURLWithPath: newRoot) }
+        await model.request(collectionID: oldID, providers: idle, catalog: catalog)
+        return (model, try XCTUnwrap(model.pending), oldID, oldRoot, newRoot)
+    }
+
+    private func assertNothingChanged(_ oldRoot: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let paths = try await db.allPhotos().map(\.path)
+        XCTAssertTrue(paths.allSatisfy { $0.hasPrefix(oldRoot + "/") }, "no row was repointed", file: file, line: line)
+        let folders = try await db.allCollections().compactMap(\.folderPath)
+        XCTAssertTrue(folders.allSatisfy { $0.hasPrefix(oldRoot) }, file: file, line: line)
+    }
+
+    func testConfirmRefusesWhenTheEditorOpenedAPhotoUnderTheFolderWhileTheSheetWasUp() async throws {
+        let (model, preview, _, oldRoot, _) = try await openedSheet()
+        let open = oldRoot + "/a.jpg"
+        model.confirm(preview, providers: RenameProviders(openPhotoPath: { open }, busyReason: { nil }), catalog: catalog)
+        try await waitForResult(model)
+        XCTAssertEqual(model.feedback?.kind, .error)
+        XCTAssertEqual(model.feedback?.message, RelocateFolderModel.editorPhotoMessage)
+        try await assertNothingChanged(oldRoot)
+        XCTAssertFalse(catalog.relocateFolderBusy)
+    }
+
+    func testConfirmRefusesWhenAnotherToolStartedWhileTheSheetWasUp() async throws {
+        let (model, preview, _, oldRoot, _) = try await openedSheet()
+        catalog.xmpBusy = true
+        model.confirm(preview, providers: idle, catalog: catalog)
+        try await waitForResult(model)
+        XCTAssertEqual(model.feedback?.kind, .error)
+        try await assertNothingChanged(oldRoot)
+        catalog.xmpBusy = false
+    }
+
+    func testConfirmRefusesWhileARenameIsInProgress() async throws {
+        let (model, preview, _, oldRoot, _) = try await openedSheet()
+        catalog.isRenameInProgress = true
+        model.confirm(preview, providers: idle, catalog: catalog)
+        try await waitForResult(model)
+        XCTAssertEqual(model.feedback?.message, CatalogModel.renameInProgressMessage)
+        try await assertNothingChanged(oldRoot)
+        catalog.isRenameInProgress = false
+    }
+
+    func testRequestRefusesWhileARenameIsInProgress() async throws {
+        let oldID = try await importTrip()
+        catalog.isRenameInProgress = true
+        let model = catalog.relocateFolder
+        var panels = 0
+        model.chooseNewFolder = { _ in panels += 1; return nil }
+        await model.request(collectionID: oldID, providers: idle, catalog: catalog)
+        XCTAssertEqual(panels, 0)
+        XCTAssertEqual(model.feedback?.message, CatalogModel.renameInProgressMessage)
+        catalog.isRenameInProgress = false
+    }
+
+    func testAToolStartingWhileThePanelIsUpStopsTheRequestBeforeAnyPlan() async throws {
+        let oldID = try await importTrip()
+        let newRoot = base.appendingPathComponent("Holiday").path
+        try write("Holiday/a.jpg", bytes: 10)
+        let model = catalog.relocateFolder
+        var busy = false
+        model.chooseNewFolder = { _ in busy = true; return URL(fileURLWithPath: newRoot) }
+        await model.request(
+            collectionID: oldID, providers: RenameProviders(openPhotoPath: { nil }, busyReason: { busy ? "An export is running." : nil }),
+            catalog: catalog)
+        XCTAssertNil(model.pending, "no preview after the panel")
+        XCTAssertEqual(model.feedback?.message, "An export is running.")
+        XCTAssertFalse(catalog.relocateFolderBusy)
+        // The editor opening a photo under the folder while the panel is up is refused the same way.
+        model.feedback = nil
+        var open: String?
+        let tripPhoto = base.appendingPathComponent("Trip/a.jpg").path
+        model.chooseNewFolder = { _ in open = tripPhoto; return URL(fileURLWithPath: newRoot) }
+        await model.request(collectionID: oldID, providers: RenameProviders(openPhotoPath: { open }, busyReason: { nil }), catalog: catalog)
+        XCTAssertNil(model.pending)
+        XCTAssertEqual(model.feedback?.message, RelocateFolderModel.editorPhotoMessage)
+    }
+
+    func testOpenPhotoRefusalIsCaseInsensitive() async throws {
+        let oldID = try await importTrip()
+        let model = catalog.relocateFolder
+        var panels = 0
+        model.chooseNewFolder = { _ in panels += 1; return nil }
+        let shouted = base.appendingPathComponent("Trip/a.jpg").path.uppercased()
+        await model.request(collectionID: oldID, providers: RenameProviders(openPhotoPath: { shouted }, busyReason: { nil }), catalog: catalog)
+        XCTAssertEqual(panels, 0, "a different spelling of the same folder still refuses")
+        XCTAssertEqual(model.feedback?.message, RelocateFolderModel.editorPhotoMessage)
+    }
+
+    func testAnEditorPhotoOpenedDuringTheWriteIsReportedInTheNotice() async throws {
+        let (model, preview, _, oldRoot, _) = try await openedSheet()
+        var calls = 0
+        // Clear at the confirm-time check, under the old folder when asked after the write.
+        let providers = RenameProviders(openPhotoPath: { calls += 1; return calls <= 1 ? nil : oldRoot + "/a.jpg" }, busyReason: { nil })
+        model.confirm(preview, providers: providers, catalog: catalog)
+        try await waitForResult(model)
+        XCTAssertEqual(model.feedback?.kind, .notice)
+        XCTAssertTrue(model.feedback?.message.contains("reopen it before editing") ?? false)
+    }
+
+    func testMissingMarkOfflineRuleAtTheCallSite() async throws {
+        try await db.dbQueue.write { database in
+            for path in ["/Volumes/GoneDrive/Trip", "/Volumes/HereDrive/Trip"] {
+                var collection = PhotoCollection(id: nil, name: "Trip", createdAt: Date(), isFolder: true, folderPath: path)
+                try collection.insert(database)
+            }
+        }
+        await catalog.refresh()
+        await catalog.refreshMissingFolders(mounts: { [.init(mountPoint: "/", isLocal: true), .init(mountPoint: "/Volumes/HereDrive", isLocal: true)] })
+        XCTAssertEqual(catalog.missingFolderPaths, ["/Volumes/HereDrive/Trip"], "the connected drive's absent folder is missing; the unplugged drive's is offline")
+        await catalog.refreshMissingFolders(mounts: { [.init(mountPoint: "/", isLocal: true)] })
+        XCTAssertTrue(catalog.missingFolderPaths.isEmpty, "unplugging the drive clears the mark")
+    }
+
+    func testAnOlderMissingFolderRunNeverOverwritesANewerOne() async throws {
+        try await db.dbQueue.write { database in
+            var collection = PhotoCollection(id: nil, name: "Trip", createdAt: Date(), isFolder: true, folderPath: "/Volumes/HereDrive/Trip")
+            try collection.insert(database)
+        }
+        await catalog.refresh()
+        let mounted: @Sendable () -> [ProbeVolume.Mount] = { [.init(mountPoint: "/", isLocal: true), .init(mountPoint: "/Volumes/HereDrive", isLocal: true)] }
+        // The first run is slow (its mount list takes a while); a second run starts and finishes meanwhile with the drive gone.
+        let catalogRef = catalog!
+        let slow = Task { await catalogRef.refreshMissingFolders(mounts: { Thread.sleep(forTimeInterval: 0.4); return mounted() }) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await catalog.refreshMissingFolders(mounts: { [.init(mountPoint: "/", isLocal: true)] })
+        await slow.value
+        XCTAssertTrue(catalog.missingFolderPaths.isEmpty, "the last started run wins")
     }
 
     func testMissingMarkNeedsAMissingFolderOnAMountedDrive() async throws {

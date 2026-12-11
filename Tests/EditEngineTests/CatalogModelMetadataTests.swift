@@ -118,7 +118,7 @@ final class CatalogModelMetadataTests: XCTestCase {
     }
 
     func testFolderAccessActivationRequestsARetry() throws {
-        // `activateFolderAccess` needs a real security-scoped folder), so pin the wiring in the source.
+        // `activateFolderAccess` needs a real security-scoped folder, so pin the wiring in the source.
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/UI/CatalogModel.swift")

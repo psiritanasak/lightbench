@@ -10,6 +10,9 @@ enum RelocateFolderRules {
     /// The closure `FolderRelocationPlan.make` takes as `isOwnedByOtherMaster`: true when a MASTER row outside the old root already holds the
     /// path, compared ASCII-case-insensitively (SQLite NOCASE), exactly like `CatalogDatabase.relocateFolder`'s transaction. Only rows actually
     /// UNDER the old root are excluded (they are the rows being moved); every other master, whatever its spelling, counts. Pass MASTER paths only.
+    /// Note: this treats EVERY row under the old root as a non-owner, while `CatalogDatabase.relocateFolder` excludes only the rows that actually move.
+    /// They can disagree only for ASCII-case-fold-equal or nested roots, and then the transaction refuses the write (`destinationTaken`), never
+    /// writes a wrong one.
     static func ownerCheck(masterPaths: [String], oldRoot rawOldRoot: String) -> (String) -> Bool {
         let prefix = FolderRelocationPlan.trimmedRoot(rawOldRoot) + "/"
         let owned = Set(masterPaths.filter { !$0.hasPrefix(prefix) }.map(FolderRelocationPlan.asciiFolded))
@@ -106,7 +109,7 @@ enum RelocateFolderRules {
         var canApply: Bool { plan.canApply }
     }
 
-    static let filesNote = "Your files are not moved or changed; only the catalog is updated. To undo, relocate the folder back."
+    static let filesNote = "Your files are not moved or changed; only the catalog is updated. To undo, relocate the folder back after moving the files back (a folder taken out of its parent stays top-level)."
     static let identityNote = "A photo counts as found when a file of the same size is at the same place under the new folder. The files themselves are not compared, so a different file of the same size would be accepted."
 
     /// The count lines of the sheet, in order, omitting zero lines except "found".

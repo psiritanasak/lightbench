@@ -12,7 +12,7 @@ extension CatalogModel {
         let everything = try await database.allPhotos()
         let allCollections = try await database.allCollections()
         let prefix = FolderRelocationPlan.trimmedRoot(oldRoot) + "/"
-        let masterPaths = everything.filter { !$0.isVirtualCopy }.map(\.path)
+        let masterPaths = everything.filter { !$0.isVirtualCopy }.map(\.path) // the O(N) fold into the owner set happens inside the detached task
         let underRoot = everything.filter { $0.path.hasPrefix(prefix) }
         let inputs = underRoot.compactMap { photo -> FolderRelocationPlan.PhotoInput? in
             guard let id = photo.id else { return nil }
@@ -23,9 +23,9 @@ extension CatalogModel {
             guard let id = collection.id, collection.folderPath != nil else { return nil }
             return .init(id: id, name: collection.name, folderPath: collection.folderPath, isFolder: collection.isFolder, parentId: collection.parentId)
         }
-        let owner = RelocateFolderRules.ownerCheck(masterPaths: masterPaths, oldRoot: oldRoot)
         let plan = try await Task.detached(priority: .userInitiated) {
-            try FolderRelocationPlan.make(
+            let owner = RelocateFolderRules.ownerCheck(masterPaths: masterPaths, oldRoot: oldRoot)
+            return try FolderRelocationPlan.make(
                 oldRoot: oldRoot, newRoot: newRoot, photos: inputs, collections: collections,
                 exists: { Self.isRegularFile($0) }, size: { Self.fileSize($0) }, isOwnedByOtherMaster: owner)
         }.value
@@ -83,10 +83,12 @@ extension CatalogModel {
     }
 
     /// Recomputes `missingFolderPaths` off the main actor. A folder on a drive that is not connected is never statted and never marked.
-    func refreshMissingFolders() async {
+    func refreshMissingFolders(mounts mountProvider: @escaping @Sendable () -> [ProbeVolume.Mount] = { ProbeVolume.currentMounts() }) async {
+        missingFoldersGeneration += 1
+        let generation = missingFoldersGeneration
         let paths = collections.filter(\.isFolder).compactMap(\.folderPath)
         let missing = await Task.detached(priority: .utility) { () -> Set<String> in
-            let mounts = ProbeVolume.currentMounts()
+            let mounts = mountProvider()
             return RelocateFolderRules.missingFolderPaths(
                 paths,
                 volumeMounted: { SidecarFolderAccess.volumeIsMounted(forFolder: $0, mounts: mounts) },
@@ -95,6 +97,7 @@ extension CatalogModel {
                     return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
                 })
         }.value
+        guard generation == missingFoldersGeneration else { return } // a newer run started meanwhile and owns the answer
         if missing != missingFolderPaths { missingFolderPaths = missing }
     }
 

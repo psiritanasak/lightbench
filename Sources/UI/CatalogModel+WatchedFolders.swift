@@ -32,15 +32,6 @@ final class WatchedFolderCenter {
     /// Seconds between attempts to resume a saved folder that is not active (by eye).
     var inactiveRetryDelay: TimeInterval = 30
     var debounce: TimeInterval = 2
-
-    func stopAll() {
-        retryTask?.cancel()
-        retryTask = nil
-        inactiveRetryTask?.cancel()
-        inactiveRetryTask = nil
-        for running in watchers.values { running.watcher.stop() }
-        watchers.removeAll()
-    }
 }
 
 extension CatalogModel {
@@ -192,6 +183,7 @@ extension CatalogModel {
         Task { [weak self] in
             guard let self else { return }
             var added: [(name: String, count: Int)] = []
+            var droppedAway = 0
             var failures: [String] = []
             for (path, urls) in batches.sorted(by: { $0.key < $1.key }) {
                 let folder = URL(fileURLWithPath: path)
@@ -201,9 +193,17 @@ extension CatalogModel {
                     // Folder away (unmounted volume): keep the files for when it returns, bounded and without duplicates.
                     var kept = watchedFolders.away[path] ?? []
                     let have = Set(kept.map(\.path))
-                    for url in urls where !have.contains(url.path) && kept.count < WatchedFolderCenter.maxAwayFiles { kept.append(url) }
+                    for url in urls where !have.contains(url.path) {
+                        if kept.count < WatchedFolderCenter.maxAwayFiles { kept.append(url) } else { droppedAway += 1 }
+                    }
                     watchedFolders.away[path] = kept
                     continue
+                }
+                // The folder is here: files parked earlier (it was missing at an earlier check but its watcher never ended) join this batch.
+                var urls = urls
+                if let parked = watchedFolders.away.removeValue(forKey: path) {
+                    let have = Set(urls.map(\.path))
+                    urls = parked.filter { !have.contains($0.path) } + urls
                 }
                 // A file that vanished since it was reported has nothing to import (and is not offered again).
                 let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -219,6 +219,10 @@ extension CatalogModel {
                 }
             }
             watchedFolders.isDraining = false
+            if droppedAway > 0 {
+                post(Feedback(kind: .warning, title: Self.feedbackTitle,
+                              message: "\(droppedAway) new photo\(droppedAway == 1 ? "" : "s") could not be kept while a watched folder was unavailable (limit \(WatchedFolderCenter.maxAwayFiles)). Import the folder again to add them."))
+            }
             if let text = WatchedFolderToastText.message(added) {
                 post(Feedback(kind: .done, title: Self.feedbackTitle, message: text))
             }

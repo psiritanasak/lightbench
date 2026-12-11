@@ -174,6 +174,9 @@ struct CollectionSidebarView: View {
         if editing != nil { submit(keepOpenOnInvalid: false) }
         // The settle above may have started a commit (a valid draft): this edit waits for it, then runs from `commitEnded`.
         guard let edit = editQueue.request(edit, commitInFlight: isCommitting) else { return }
+        // A queued rename may name a row deleted while the commit ran.
+        guard SidebarRename.targetExists(edit, collectionIDs: Set(catalog.collections.compactMap(\.id)),
+                                         smartIDs: Set(catalog.smartCollections.compactMap(\.id))) else { return }
         switch edit {
         case .newCollection, .newSmart: editText = ""
         case .renameCollection(let id): editText = catalog.collections.first { $0.id == id }?.name ?? ""

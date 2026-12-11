@@ -9,6 +9,8 @@ enum WatchedFileFilter {
         let name = url.lastPathComponent
         let lower = name.lowercased()
         if name.hasPrefix(".") { return false }   // hidden: .DS_Store, ._AppleDouble, .photoapp-* temp files
+        // The Finder hidden flag (UF_HIDDEN), which folder import also skips (`.skipsHiddenFiles`). A file that cannot be stat'ed is not hidden here.
+        if (try? url.resourceValues(forKeys: [.isHiddenKey]))?.isHidden == true { return false }
         if lower.hasSuffix(".photoapp.json") { return false }
         if lower.hasSuffix(".xmp") || lower.hasSuffix(".part") || lower.hasSuffix(".crdownload") || lower.hasSuffix(".tmp") { return false }
         return PhotoImporter.isSupportedImage(url)

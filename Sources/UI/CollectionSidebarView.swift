@@ -24,6 +24,8 @@ struct CollectionSidebarView: View {
     @State private var editText = ""
     @State private var editError: String?
     @State private var isCommitting = false
+    /// A Rename / "+" clicked while the draft's commit was still writing: runs when it ends (it used to be ignored, needing a second click).
+    @State private var editQueue = SidebarEditQueue()
     /// Focus is keyed per edit, so a field that loses focus can only ever submit ITS OWN edit (never a newer one that replaced it).
     @FocusState private var focusedEdit: SidebarEdit?
 
@@ -159,11 +161,19 @@ struct CollectionSidebarView: View {
 
     // MARK: In-place naming
 
+    /// The end of a commit that was in flight: clears the flag and starts the edit that was requested meanwhile.
+    private func commitEnded() {
+        isCommitting = false
+        editing = nil
+        if let next = editQueue.release() { begin(next) }
+    }
+
     private func begin(_ edit: SidebarEdit) {
-        guard !isCommitting else { return }
+        guard let edit = editQueue.request(edit, commitInFlight: isCommitting) else { return }
         // An edit already open is settled first (a valid name commits, anything else is dropped), never silently overwritten.
         if editing != nil { submit(keepOpenOnInvalid: false) }
-        guard !isCommitting else { return }
+        // The settle above may have started a commit (a valid draft): this edit waits for it, then runs from `commitEnded`.
+        guard let edit = editQueue.request(edit, commitInFlight: isCommitting) else { return }
         switch edit {
         case .newCollection, .newSmart: editText = ""
         case .renameCollection(let id): editText = catalog.collections.first { $0.id == id }?.name ?? ""
@@ -224,15 +234,13 @@ struct CollectionSidebarView: View {
                 isCommitting = true
                 Task {
                     await catalog.createCollection(name: name)
-                    isCommitting = false
-                    editing = nil
+                    commitEnded()
                 }
             case .newSmart:
                 isCommitting = true
                 Task {
                     await catalog.saveFiltersAsSmartCollection(name: name)
-                    isCommitting = false
-                    editing = nil
+                    commitEnded()
                 }
             case .renameCollection(let id):
                 editing = nil

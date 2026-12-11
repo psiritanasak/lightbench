@@ -41,3 +41,23 @@ private extension SidebarEdit {
         }
     }
 }
+
+/// A request to start a sidebar edit that arrives while another edit's commit is still writing (the draft's focus loss commits it the moment
+/// the user right-clicks a row, so the context menu's "Rename" lands inside that write). The request is remembered, not dropped, and runs when the
+/// commit ends; only the latest request is kept. Pure.
+struct SidebarEditQueue: Equatable {
+    private(set) var queued: SidebarEdit?
+
+    /// The edit to start now, or nil when it was queued behind a commit in flight.
+    mutating func request(_ edit: SidebarEdit, commitInFlight: Bool) -> SidebarEdit? {
+        if commitInFlight { queued = edit; return nil }
+        queued = nil
+        return edit
+    }
+
+    /// Called when a commit ends: the queued edit, once.
+    mutating func release() -> SidebarEdit? {
+        defer { queued = nil }
+        return queued
+    }
+}

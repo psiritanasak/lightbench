@@ -27,9 +27,16 @@ struct SheetStatus: Equatable {
     /// a Rename in progress) is `.caution`, anything else is a plain `.info` result.
     static func classifying(_ text: String?) -> SheetStatus? {
         guard let text else { return nil }
+        // Typographic apostrophes and quotes read as their ASCII forms, so "Couldn\u{2019}t" matches "couldn't".
         let lower = text.lowercased()
-        let errors = ["couldn't", "failed", "didn't work", "isn't ready"]
-        let cautions = ["nothing to", "cancelled", "could not be compared", "no face print", "gap changed", "no photos to", "in progress"]
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{02BC}", with: "'")
+        // These two stay cautions although they contain "could not": a face that could not be compared is a limit, not a failure.
+        let cautionsFirst = ["could not be compared", "no face print"]
+        let errors = ["couldn't", "failed", "didn't work", "isn't ready", "could not", "unable", "not written", "can't", "cannot", "unreadable"]
+        let cautions = ["nothing to", "cancelled", "gap changed", "no photos to", "in progress"]
+        if cautionsFirst.contains(where: lower.contains) { return SheetStatus(text: text, tone: .caution) }
         if errors.contains(where: lower.contains) { return SheetStatus(text: text, tone: .error) }
         if cautions.contains(where: lower.contains) { return SheetStatus(text: text, tone: .caution) }
         return SheetStatus(text: text, tone: .info)

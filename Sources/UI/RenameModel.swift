@@ -43,6 +43,9 @@ struct RenameBusyState {
     /// A tethered photo is being downloaded and added to the Library (a rename would move the file it is about to register). Left false in the
     /// providers the tether itself uses.
     var isTetherBusy = false
+    /// A Relocate Folder… panel or preview sheet is up, or the catalog is being repointed (a rename would move files under the plan). Left false in
+    /// the providers that tool uses itself.
+    var isRelocateFolderBusy = false
 
     var reason: String? {
         if hasModalPanel { return "Finish or cancel the open dialog first." }
@@ -53,6 +56,7 @@ struct RenameBusyState {
         if isBackupBusy { return "A catalog backup or restore is in progress — wait for it to finish." }
         if isTrashBusy { return "Photos are being moved to the Trash — wait for it to finish." }
         if isImportCopyBusy { return "Photos are being copied into the Library — wait for it to finish." }
+        if isRelocateFolderBusy { return "A folder is being relocated — wait for it to finish." }
         if isTetherBusy { return "A tethered photo is being added — wait a moment." }
         if isXMPBusy { return "XMP metadata is being read or written — wait for it to finish." }
         if isImporting { return "An import is running — wait for it to finish." }

@@ -397,6 +397,20 @@ final class FolderRelocationTests: XCTestCase {
         XCTAssertEqual(topLevel.collectionRewrites.first?.clearsParent, false, "a top-level root has no parent to clear")
     }
 
+    func testParentAtVolumeRootKeepsItsChildAndAMissingParentClearsIt() throws {
+        let rootParent: [FolderRelocationPlan.CollectionInput] = [
+            .init(id: 1, name: "/", folderPath: "/", isFolder: true),
+            .init(id: 2, name: "Trip", folderPath: "/old/Trip", isFolder: true, parentId: 1)
+        ]
+        let kept = try makePlan(new: "/Holiday", photos: [input(1, "/old/Trip/a.jpg")], collections: rootParent, disk: ["/Holiday/a.jpg": 10])
+        XCTAssertEqual(kept.collectionRewrites.first?.clearsParent, false, "everything is inside a parent at /")
+        let orphan = try makePlan(
+            photos: [input(1, "/old/Trip/a.jpg")],
+            collections: [.init(id: 2, name: "Trip", folderPath: "/old/Trip", isFolder: true, parentId: 99)], disk: ["/new/Holiday/a.jpg": 10]
+        )
+        XCTAssertEqual(orphan.collectionRewrites.first?.clearsParent, true, "a parent missing from the inputs clears the parent")
+    }
+
     // MARK: - Review round 1: database
 
     private func writeEditRows(_ db: CatalogDatabase, keys: [String], pending: Bool, snapshot: Bool) async throws {

@@ -263,6 +263,17 @@ final class CatalogModel: ObservableObject {
     @Published var tetherRequested = false
     @Published var tetherBusy = false
     @Published var tetherSheetPresented = false
+    /// Relocate Folder… (see `RelocateFolderModel`): the sidebar sets `relocateFolderRequested` (a folder collection id), `RelocateFolderDialogModifier`
+    /// performs it. `relocateFolderBusy` mirrors "a folder panel or the preview sheet is up, or the catalog is being rewritten";
+    /// `relocateFolderSheetPresented` is exactly while the preview sheet is up (the toast clock pauses under it).
+    @Published var relocateFolderRequested: Int64?
+    @Published var relocateFolderBusy = false
+    @Published var relocateFolderSheetPresented = false
+    /// Folder-mirrored collections whose saved path does not exist while their drive is connected (an unplugged drive is offline, not missing).
+    /// Computed off the main actor by `refreshMissingFolders()`, never per redraw.
+    @Published var missingFolderPaths: Set<String> = []
+    /// Counts `refreshMissingFolders()` runs: only the LAST STARTED run may publish (an older, slower one must not overwrite a newer answer).
+    var missingFoldersGeneration = 0
 
     /// Folder paths marked "Watch for New Photos" (see `CatalogModel+WatchedFolders.swift`); persisted in `AppPreferences.watchedFolderPaths`.
     @Published var watchedFolderPaths: Set<String> = []
@@ -285,7 +296,10 @@ final class CatalogModel: ObservableObject {
     @Published var postedFeedback: [Feedback] = []
     func post(_ feedback: Feedback) { postedFeedback.append(feedback) }
     /// A file tool (XMP read/write, Move to Trash, Copy Photos) is up or running: the menus that act on the selection's files wait for it.
-    var fileToolBusy: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy || tetherBusy }
+    var fileToolBusy: Bool { fileToolBusyExceptRelocate || relocateFolderBusy }
+    /// `fileToolBusy` without Relocate Folder's OWN flag.
+    var fileToolBusyExceptRelocate: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy || tetherBusy }
+    let relocateFolder = RelocateFolderModel()
     let xmp = XMPModel()
     let trash = TrashModel()
     /// "Create Virtual Copy" (Photo menu, grid cell menu).
@@ -496,6 +510,17 @@ final class CatalogModel: ObservableObject {
 
     private let thumbnailCache = ThumbnailCache()
 
+    /// Drops every in-memory entry keyed by a path or edit key under `root` (after the folder was relocated: those keys name a place that no
+    /// longer exists in the catalog). The thumbnail cache needs nothing: it is keyed by path and the new paths are new keys.
+    func forgetPathCaches(under root: String) {
+        func under(_ key: String) -> Bool { RelocateFolderRules.isUnder(key, root: root) }
+        thumbnailRevisions = thumbnailRevisions.filter { !under($0.key) }
+        measuredThumbnailAspects = measuredThumbnailAspects.filter { !under($0.key) }
+        for (key, task) in thumbnailRecoveryTasks where under(key) { task.cancel(); thumbnailRecoveryTasks[key] = nil }
+        silentRecoveryTried = silentRecoveryTried.filter { !under($0) }
+        thumbnailFailureNotSandbox = thumbnailFailureNotSandbox.filter { !under($0) }
+    }
+
     // MARK: - Ordered catalog writes (D94)
 
     /// The tail of the serial write chain. Every "local-first" metadata setter (in-memory change first, database write after) queues its
@@ -506,7 +531,7 @@ final class CatalogModel: ObservableObject {
     /// Queues `operation` behind every write queued before it and returns its task. Called on the main actor, so queue order is call
     /// order; each operation starts only after the previous one has finished, and runs off the main actor.
     @discardableResult
-    private func enqueueWrite<T: Sendable>(_ operation: @escaping @Sendable () async -> T) -> Task<T, Never> {
+    func enqueueWrite<T: Sendable>(_ operation: @escaping @Sendable () async -> T) -> Task<T, Never> {
         let previous = pendingWrite
         let task = Task.detached { () -> T in
             await previous?.value
@@ -1474,13 +1499,13 @@ final class CatalogModel: ObservableObject {
     /// brand-new path the grid has never shown before, where this same
     /// mechanism still matters for a reused path (see
     /// `PhotoExporter.uniqueFileURL`'s own collision handling).
-    @Published private(set) var thumbnailRevisions: [String: Int] = [:]
+    @Published var thumbnailRevisions: [String: Int] = [:]
 
     /// Justified-rows layout only: the shape (width / height) of a photo's decoded thumbnail, for photos whose saved edit (rotation, crop) makes it differ
     /// from the file's own shape beyond `ThumbnailAspect.tolerance`. Keyed like `thumbnailRevisions` (`Photo.editKey`). Unedited photos never appear
     /// here, so loading thumbnails causes no re-layout for them; an entry is replaced or removed when the photo's thumbnail is decoded again
     /// (a `thumbnailRevisions` bump re-runs the cell's load).
-    @Published private(set) var measuredThumbnailAspects: [String: Double] = [:]
+    @Published var measuredThumbnailAspects: [String: Double] = [:]
 
     /// Called by a justified-rows cell after its thumbnail decoded (never from a view update). Publishes only when `ThumbnailAspect.update` says the
     /// remembered shape changes.
@@ -1766,11 +1791,17 @@ final class CatalogModel: ObservableObject {
     }
 
     /// True while a Library tool sheet (keywords, duplicates, people) is up or one of their scans runs; batch rename must not start then.
-    var toolSheetIsBusy: Bool { toolSheetIsBusyExceptDropImport || dropImportBusy }
+    var toolSheetIsBusy: Bool { toolSheetIsBusyCore || dropImportBusy || relocateFolderBusy }
+
+    /// `toolSheetIsBusy` without Relocate Folder's OWN flag (what that tool checks, so it does not refuse itself).
+    var toolSheetIsBusyExceptRelocate: Bool { toolSheetIsBusyCore || dropImportBusy }
 
     /// `toolSheetIsBusy` without the drop import's OWN flag: what the drop import itself checks, so a running import does not refuse itself
     /// (the same pattern as Trash leaving `isTrashBusy` out of its own providers).
-    var toolSheetIsBusyExceptDropImport: Bool {
+    var toolSheetIsBusyExceptDropImport: Bool { toolSheetIsBusyCore || relocateFolderBusy }
+
+    /// Every busy flag except the drop import's and Relocate Folder's own.
+    private var toolSheetIsBusyCore: Bool {
         keywordSheetPhotoIDs != nil || infoSheetPhotoIDs != nil || duplicatesSheetPresented || recentlyDeletedPresented || recentlyDeleted.isWorking || duplicates.isScanning || peopleSheetPresented || autoStackSheetPresented || autoStack.isWorking || faces.isWorking || mergeBusy || xmpBusy || trashBusy || importCopyBusy || tetherBusy || tetherSheetPresented || backupBusy
     }
 
@@ -2635,7 +2666,7 @@ final class CatalogModel: ObservableObject {
     /// just-imported photos aren't viewable even THIS session, not merely
     /// that a future relaunch won't see them.
     @discardableResult
-    private func activateFolderAccess(for folder: URL) -> String? {
+    func activateFolderAccess(for folder: URL) -> String? {
         // Every import/relocate/grant passes through here, including a re-import that adds no rows: a photo the camera-data scan
         // skipped for lack of access gets another chance at the next refresh.
         requestMetadataRetry()

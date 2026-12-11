@@ -188,6 +188,8 @@ struct LibraryToolSheetsModifier: ViewModifier {
     let importCopyProviders: RenameProviders
     /// What Tether… re-checks before every photo it adds (see `TetherModel`).
     let tetherProviders: RenameProviders
+    /// What Relocate Folder… re-checks around its panel and before applying (see `RelocateFolderModel`).
+    let relocateFolderProviders: RenameProviders
     /// Opens a tethered photo in the Editor (ContentView); false when it could not be opened right now.
     let openTetheredPhoto: (URL) -> Bool
 
@@ -222,6 +224,11 @@ struct LibraryToolSheetsModifier: ViewModifier {
                 catalog: catalog, model: catalog.tether, providers: tetherProviders, openPhoto: openTetheredPhoto,
                 blocked: blocked || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.mergeBusy
                     || catalog.fileToolBusy || catalog.importCopySheetPresented
+            ))
+            .modifier(RelocateFolderDialogModifier(
+                catalog: catalog, model: catalog.relocateFolder, providers: relocateFolderProviders,
+                blocked: blocked || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.mergeBusy
+                    || catalog.fileToolBusy || catalog.importCopySheetPresented || catalog.tetherSheetPresented || catalog.backupBusy
             ))
             .modifier(CatalogBackupDialogModifier(
                 catalog: catalog, model: catalog.catalogBackup,

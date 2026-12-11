@@ -128,6 +128,7 @@ extension CatalogModel {
             await self.refreshSmartPreviewSnapshot()
             await self.runOfflineEditsPass(manual: false)
             await self.refreshSidecarSnapshots()
+            await self.refreshMissingFolders() // a drive came or went: its folders are marked missing or offline again
         }
     }
 

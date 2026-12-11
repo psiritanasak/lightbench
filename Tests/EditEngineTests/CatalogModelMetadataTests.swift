@@ -118,12 +118,12 @@ final class CatalogModelMetadataTests: XCTestCase {
     }
 
     func testFolderAccessActivationRequestsARetry() throws {
-        // `activateFolderAccess` is private (it needs a real security-scoped folder), so pin the wiring in the source.
+        // `activateFolderAccess` needs a real security-scoped folder, so pin the wiring in the source.
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/UI/CatalogModel.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        let start = try XCTUnwrap(source.range(of: "private func activateFolderAccess(for folder: URL) -> String? {"))
+        let start = try XCTUnwrap(source.range(of: "func activateFolderAccess(for folder: URL) -> String? {"))
         let body = String(source[start.upperBound...].prefix(400))
         XCTAssertTrue(body.contains("requestMetadataRetry()"), "activating folder access must request a camera-data retry")
     }

@@ -80,6 +80,12 @@ struct CollectionSidebarView: View {
         .onChange(of: catalog.collections) { _, collections in
             expandedFolders = SidebarRows.pruned(expandedFolders, collections: collections)
         }
+        // The missing marks are recomputed off the main actor when the folder list changes, when the app comes back to the front (a folder
+        // moved in Finder meanwhile) and after a volume event (`volumesChanged`), never per redraw.
+        .task(id: catalog.collections.filter(\.isFolder).compactMap(\.folderPath)) { await catalog.refreshMissingFolders() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await catalog.refreshMissingFolders() }
+        }
         .alert(
             "Delete Smart Collection?",
             isPresented: Binding(
@@ -330,6 +336,13 @@ struct CollectionSidebarView: View {
                 }
             }
             if row.isEditing { nameField(row) } else { Text(row.title).lineLimit(1) }
+            if isMissingFolder(row) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(Theme.Font.caption())
+                    .foregroundStyle(Theme.warning)
+                    .help(RelocateFolderRules.missingMarkHelp)
+                    .accessibilityLabel(RelocateFolderRules.missingMarkLabel)
+            }
             Spacer(minLength: 0)
             if let count = row.count {
                 Text("\(count)")
@@ -358,8 +371,15 @@ struct CollectionSidebarView: View {
                                            return true
                                        }))
         .modifier(ItemAccessibility(row: row, isSelected: isSelected, select: { select(row) }))
+        .accessibilityHint(isMissingFolder(row) ? RelocateFolderRules.missingMarkLabel : "")
         .modifier(DisclosureAccessibility(row: row) { if let id = row.folderID { toggle(id) } })
         .contextMenu { contextMenu(for: row) }
+    }
+
+    /// A folder row whose saved path does not exist while its drive is connected (the cached, off-main answer, never a stat per redraw).
+    private func isMissingFolder(_ row: SidebarRow) -> Bool {
+        if case .folder(let folder)? = row.source { return catalog.isFolderMissing(folder.folderPath) }
+        return false
     }
 
     /// A smart collection's hover text; a person criterion is resolved against the live people list ("Person (removed)" once
@@ -419,6 +439,8 @@ struct CollectionSidebarView: View {
             }
         case .folder(let folder):
             Toggle("Show Photos in Subfolders", isOn: $catalog.showPhotosInSubfolders)
+            Button("Relocate Folder…") { if let id = folder.id { catalog.relocateFolderRequested = id } }
+                .disabled(folder.id == nil || catalog.toolSheetIsBusy || catalog.fileToolBusy || catalog.isRenameInProgress)
             if let path = folder.folderPath {
                 Toggle(catalog.isWatchInactive(path) ? "Watch for New Photos (not active)" : "Watch for New Photos", isOn: Binding(
                     get: { catalog.isWatchingFolder(path) },

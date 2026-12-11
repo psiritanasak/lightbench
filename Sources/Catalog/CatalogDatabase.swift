@@ -480,6 +480,87 @@ final class CatalogDatabase: Sendable {
         }
     }
 
+    // MARK: - Relocate a whole folder
+
+    /// Applies a `FolderRelocationPlan` in ONE transaction: for the FOUND masters only (a partial match is fine, the rest stay as
+    /// they are) it rewrites `path` / `filename` / `fileSize` (copies follow their master), re-keys the offline-edit rows that are
+    /// keyed by `Photo.editKey` (`pending_edit`, `preview_sidecar_snapshot`: a master's key is its path, a copy's adds the version
+    /// key), and rewrites the folder collections' `folderPath` (the root's `name` too). Everything is re-checked against the live
+    /// tables inside the transaction; any mismatch or collision throws and nothing changes. Paths are written in two passes (park
+    /// on unique temporary values, then finals) so the unique index cannot trip mid-update. `smart_preview.cacheKey` is left alone
+    /// (it hashes the path and rebuilds). Rows keyed by photo id need no change. No file on disk is touched.
+    @discardableResult
+    func relocateFolder(plan: FolderRelocationPlan) async throws -> FolderRelocationResult {
+        try await dbQueue.write { db in
+            let movingIDs = Set(plan.moves.map(\.photoID))
+            var masters: [Int64: Photo] = [:]
+            for move in plan.moves {
+                guard let photo = try Photo.filter(Photo.Columns.id == move.photoID).fetchOne(db),
+                      !photo.isVirtualCopy, photo.path == move.oldPath
+                else { throw FolderRelocationWriteError.photoChanged(move.photoID) }
+                // Another MASTER outside the moving set already owns the destination (exact spelling, like the unique index).
+                let taken = try Photo.filter(Photo.Columns.path == move.newPath)
+                    .filter(Photo.Columns.versionKey == nil)
+                    .filter(!movingIDs.contains(Photo.Columns.id))
+                    .fetchCount(db)
+                guard taken == 0 else { throw FolderRelocationWriteError.destinationTaken(move.newPath) }
+                masters[move.photoID] = photo
+            }
+            let rewrittenIDs = Set(plan.collectionRewrites.map(\.id))
+            for rewrite in plan.collectionRewrites {
+                guard let collection = try PhotoCollection.filter(PhotoCollection.Columns.id == rewrite.id).fetchOne(db),
+                      collection.isFolder, collection.folderPath.map(FolderRelocationPlan.trimmedRoot) == rewrite.oldPath
+                else { throw FolderRelocationWriteError.collectionChanged(rewrite.id) }
+                let clash = try PhotoCollection.filter(PhotoCollection.Columns.folderPath == rewrite.newPath)
+                    .filter(!rewrittenIDs.contains(PhotoCollection.Columns.id))
+                    .fetchCount(db)
+                guard clash == 0 else { throw FolderRelocationWriteError.collectionPathTaken(rewrite.newPath) }
+            }
+
+            // Pass 1: park every master on a unique temporary path. Pass 2: final paths.
+            for move in plan.moves {
+                guard var photo = masters[move.photoID] else { continue }
+                photo.path = "\(move.oldPath).relocating-\(move.photoID)"
+                try photo.update(db)
+                masters[move.photoID] = photo
+            }
+            var result = FolderRelocationResult()
+            for move in plan.moves {
+                guard var photo = masters[move.photoID] else { continue }
+                photo.path = move.newPath
+                photo.filename = URL(fileURLWithPath: move.newPath).lastPathComponent
+                photo.fileSize = move.fileSize
+                try photo.update(db)
+                try Self.followMaster(photo, in: db)
+                result.movedMasters += 1
+
+                var keyPairs: [(old: String, new: String)] = [(move.oldPath, move.newPath)]
+                let copies = try Photo.filter(Photo.Columns.masterId == move.photoID).fetchAll(db)
+                for copy in copies {
+                    guard let key = copy.versionKey else { continue }
+                    keyPairs.append((Photo.editKey(path: move.oldPath, versionKey: key), Photo.editKey(path: move.newPath, versionKey: key)))
+                }
+                result.copiesFollowed += copies.count
+                for pair in keyPairs {
+                    try db.execute(sql: "UPDATE pending_edit SET editKey = ? WHERE editKey = ?", arguments: [pair.new, pair.old])
+                    result.pendingEditsRekeyed += db.changesCount
+                    try db.execute(sql: "UPDATE preview_sidecar_snapshot SET editKey = ? WHERE editKey = ?", arguments: [pair.new, pair.old])
+                    result.snapshotsRekeyed += db.changesCount
+                }
+            }
+            for rewrite in plan.collectionRewrites {
+                try db.execute(
+                    sql: "UPDATE collection SET folderPath = ? WHERE id = ?", arguments: [rewrite.newPath, rewrite.id]
+                )
+                if let name = rewrite.newName {
+                    try db.execute(sql: "UPDATE collection SET name = ? WHERE id = ?", arguments: [name, rewrite.id])
+                }
+                result.collectionsRewritten += 1
+            }
+            return result
+        }
+    }
+
     // MARK: - Batch rename (Library "Rename Files…")
 
     /// Points each catalog row at its renamed file and logs the batch, in ONE

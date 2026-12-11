@@ -63,6 +63,14 @@ final class SheetScaffoldTests: XCTestCase {
         XCTAssertEqual(SheetStatus.classifying("Photo isn't ready yet")?.tone, .error)
         XCTAssertEqual(SheetStatus.classifying("There are no photos to compare.")?.tone, .caution)
         XCTAssertEqual(SheetStatus.classifying("2 could not be compared (no face print).")?.tone, .caution)
+        // Real strings the models produce, including curly apostrophes and the other failure wordings.
+        for text in ["Couldn\u{2019}t read people: x", "Couldn't back up the catalog: x", "3 could not be copied:\nIMG_1.jpg",
+                     "2 photos could not be moved and stay in the Library", "4 failed", "Unable to open the folder.",
+                     "2 have an .xmp that couldn\u{2019}t be read (left untouched)", "Nothing was written: 2 files cannot be changed",
+                     "5 could not be read for comparison \u{2014} most often no access", "The file is unreadable."] {
+            XCTAssertEqual(SheetStatus.classifying(text)?.tone, .error, text)
+        }
+        XCTAssertEqual(SheetStatus.classifying("Rejected 3 photos. Kept 2.")?.tone, .info)
         XCTAssertEqual(SheetStatus.classifying("The gap changed; scan again.")?.tone, .caution)
         XCTAssertEqual(SheetStatus.classifying("Scan in progress")?.tone, .caution)
         XCTAssertEqual(SheetStatus.classifying("Created 3 stacks.")?.tone, .info, "a success must stay info")

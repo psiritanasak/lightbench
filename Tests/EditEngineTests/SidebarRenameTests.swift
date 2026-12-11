@@ -42,4 +42,33 @@ final class SidebarRenameTests: XCTestCase {
     func testANewRowWithTheOriginalBlankNeverCancelsAsUnchanged() {
         XCTAssertEqual(verdict(.newSmart, "High ISO"), .commit("High ISO"))
     }
+
+    func testEditRequestedDuringACommitIsQueuedOnceAndReleasedOnce() {
+        var queue = SidebarEditQueue()
+        XCTAssertEqual(queue.request(.renameCollection(2), commitInFlight: false), .renameCollection(2))
+        XCTAssertNil(queue.request(.renameCollection(3), commitInFlight: true))
+        XCTAssertNil(queue.request(.renameSmart(4), commitInFlight: true), "only the latest request is kept")
+        XCTAssertEqual(queue.release(), .renameSmart(4))
+        XCTAssertNil(queue.release())
+        // A request made while idle clears a stale queued one.
+        _ = queue.request(.newCollection, commitInFlight: true)
+        XCTAssertEqual(queue.request(.renameCollection(1), commitInFlight: false), .renameCollection(1))
+        XCTAssertNil(queue.release())
+    }
+
+    func testSidebarWiresTheQueueIntoBeginAndCommitEnd() throws {
+        let path = #filePath.replacingOccurrences(of: "Tests/EditEngineTests/SidebarRenameTests.swift", with: "Sources/UI/CollectionSidebarView.swift")
+        let source = try String(contentsOfFile: path, encoding: .utf8)
+        XCTAssertTrue(source.contains("editQueue.request(edit, commitInFlight: isCommitting)"))
+        XCTAssertTrue(source.contains("editQueue.release()"))
+        XCTAssertFalse(source.contains("guard !isCommitting else { return }\n        // An edit"), "begin must not drop a click made during a commit")
+    }
+
+    func testQueuedRenameOfADeletedRowIsNotStarted() {
+        XCTAssertTrue(SidebarRename.targetExists(.newCollection, collectionIDs: [], smartIDs: []))
+        XCTAssertTrue(SidebarRename.targetExists(.renameCollection(2), collectionIDs: [1, 2], smartIDs: []))
+        XCTAssertFalse(SidebarRename.targetExists(.renameCollection(3), collectionIDs: [1, 2], smartIDs: [3]))
+        XCTAssertTrue(SidebarRename.targetExists(.renameSmart(3), collectionIDs: [], smartIDs: [3]))
+        XCTAssertFalse(SidebarRename.targetExists(.renameSmart(9), collectionIDs: [9], smartIDs: []))
+    }
 }

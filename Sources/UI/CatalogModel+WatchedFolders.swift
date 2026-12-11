@@ -16,6 +16,12 @@ final class WatchedFolderCenter {
     var starting: Set<String> = []
     /// Files reported but not yet imported, by folder path. Kept (never dropped) while a file tool is busy.
     var queue: [String: [URL]] = [:]
+    /// Files whose folder was away (volume unmounted) when their import came up, by folder path; moved back to `queue` when a watcher for the
+    /// folder is running again. Bounded per folder (`maxAwayFiles`); cleared when the folder is no longer watched.
+    var away: [String: [URL]] = [:]
+    static let maxAwayFiles = 500
+    /// Token of the watcher whose start attempt is in flight, by path: its first report can arrive before the main actor has installed it.
+    var startingTokens: [String: UUID] = [:]
     var retryTask: Task<Void, Never>?
     var inactiveRetryTask: Task<Void, Never>?
     var isDraining = false
@@ -26,15 +32,6 @@ final class WatchedFolderCenter {
     /// Seconds between attempts to resume a saved folder that is not active (by eye).
     var inactiveRetryDelay: TimeInterval = 30
     var debounce: TimeInterval = 2
-
-    func stopAll() {
-        retryTask?.cancel()
-        retryTask = nil
-        inactiveRetryTask?.cancel()
-        inactiveRetryTask = nil
-        for running in watchers.values { running.watcher.stop() }
-        watchers.removeAll()
-    }
 }
 
 extension CatalogModel {
@@ -66,6 +63,7 @@ extension CatalogModel {
             watchedFolders.watchers[folderPath]?.watcher.stop()
             watchedFolders.watchers[folderPath] = nil
             watchedFolders.queue[folderPath] = nil
+            watchedFolders.away[folderPath] = nil
             activeWatchedFolderPaths.remove(folderPath)
         }
     }
@@ -75,11 +73,6 @@ extension CatalogModel {
         for path in watchedFolderPaths { startWatcher(for: path) }
     }
 
-    func stopWatchedFolders() {
-        watchedFolders.stopAll()
-        activeWatchedFolderPaths = []
-    }
-
     /// Non-blocking: the existence check, `open` and first listing run on a background thread; only publishing happens on the main actor.
     private func startWatcher(for folderPath: String) {
         let center = watchedFolders
@@ -87,6 +80,7 @@ extension CatalogModel {
         guard canWatchFolder(folderPath) else { attemptFailed(folderPath); return }
         center.starting.insert(folderPath)
         let token = UUID()
+        center.startingTokens[folderPath] = token
         let debounce = center.debounce
         Task.detached { [weak self] in
             var isDirectory: ObjCBool = false
@@ -106,9 +100,12 @@ extension CatalogModel {
             await MainActor.run {
                 guard let self else { watcher?.stop(); return }
                 self.watchedFolders.starting.remove(folderPath)
+                self.watchedFolders.startingTokens[folderPath] = nil
                 if let watcher, self.watchedFolderPaths.contains(folderPath), self.watchedFolders.watchers[folderPath] == nil {
                     self.watchedFolders.watchers[folderPath] = WatchedFolderCenter.Running(token: token, watcher: watcher)
                     self.activeWatchedFolderPaths.insert(folderPath)
+                    // The folder is back: offer the files kept while it was away.
+                    self.restoreAwayFiles(for: folderPath)
                 } else if let watcher {
                     watcher.stop()   // switched off while the attempt ran
                 } else {
@@ -116,6 +113,13 @@ extension CatalogModel {
                 }
             }
         }
+    }
+
+    /// Moves the files kept while `folderPath` was away back to the import queue and drains it.
+    func restoreAwayFiles(for folderPath: String) {
+        guard let kept = watchedFolders.away.removeValue(forKey: folderPath), !kept.isEmpty else { return }
+        watchedFolders.queue[folderPath, default: []].append(contentsOf: kept)
+        drainWatchedQueue()
     }
 
     /// A saved folder could not be watched: say so once (a warning toast), and try again later.
@@ -141,9 +145,10 @@ extension CatalogModel {
     func watcherEnded(_ folderPath: String, token: UUID) {
         guard watchedFolders.watchers[folderPath]?.token == token else { return }
         watchedFolders.watchers[folderPath] = nil
-        watchedFolders.queue[folderPath] = nil
+        // The queue is kept: the drain moves files of an absent folder to `away` instead of dropping them.
         activeWatchedFolderPaths.remove(folderPath)
         if watchedFolderPaths.contains(folderPath) { attemptFailed(folderPath) }
+        drainWatchedQueue()
     }
 
     /// The tools that move or rewrite files, or hold the catalog, are not running. Imports wait for this; they are never dropped.
@@ -154,7 +159,7 @@ extension CatalogModel {
     /// A watcher reported finished files (`token` nil: a test call). A report from a watcher that is no longer the current one is ignored.
     func watchedFilesArrived(_ urls: [URL], in folderPath: String, token: UUID? = nil) {
         guard watchedFolderPaths.contains(folderPath) else { return }
-        if let token, watchedFolders.watchers[folderPath]?.token != token { return }
+        if let token, watchedFolders.watchers[folderPath]?.token != token, watchedFolders.startingTokens[folderPath] != token { return }
         watchedFolders.queue[folderPath, default: []].append(contentsOf: urls)
         drainWatchedQueue()
     }
@@ -178,9 +183,28 @@ extension CatalogModel {
         Task { [weak self] in
             guard let self else { return }
             var added: [(name: String, count: Int)] = []
+            var droppedAway = 0
             var failures: [String] = []
             for (path, urls) in batches.sorted(by: { $0.key < $1.key }) {
                 let folder = URL(fileURLWithPath: path)
+                guard watchedFolderPaths.contains(path) else { continue }
+                var isDirectory: ObjCBool = false
+                if !(FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue) {
+                    // Folder away (unmounted volume): keep the files for when it returns, bounded and without duplicates.
+                    var kept = watchedFolders.away[path] ?? []
+                    var have = Set(kept.map(\.path))
+                    for url in urls where have.insert(url.path).inserted {   // a duplicate (also within this batch) is neither kept twice nor counted as dropped
+                        if kept.count < WatchedFolderCenter.maxAwayFiles { kept.append(url) } else { droppedAway += 1 }
+                    }
+                    watchedFolders.away[path] = kept
+                    continue
+                }
+                // The folder is here: files parked earlier (it was missing at an earlier check but its watcher never ended) join this batch.
+                var urls = urls
+                if let parked = watchedFolders.away.removeValue(forKey: path) {
+                    let have = Set(urls.map(\.path))
+                    urls = parked.filter { !have.contains($0.path) } + urls
+                }
                 // A file that vanished since it was reported has nothing to import (and is not offered again).
                 let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
                 guard watchedFolderPaths.contains(path) else { continue }
@@ -195,6 +219,10 @@ extension CatalogModel {
                 }
             }
             watchedFolders.isDraining = false
+            if droppedAway > 0 {
+                post(Feedback(kind: .warning, title: Self.feedbackTitle,
+                              message: "\(droppedAway) new photo\(droppedAway == 1 ? "" : "s") could not be kept while a watched folder was unavailable (limit \(WatchedFolderCenter.maxAwayFiles)). Import the folder again to add them."))
+            }
             if let text = WatchedFolderToastText.message(added) {
                 post(Feedback(kind: .done, title: Self.feedbackTitle, message: text))
             }

@@ -18,6 +18,15 @@ enum SidebarRenameVerdict: Equatable {
 }
 
 enum SidebarRename {
+    /// False for a rename of a row that no longer exists (deleted while a queued request waited); a new draft always can start.
+    static func targetExists(_ edit: SidebarEdit, collectionIDs: Set<Int64>, smartIDs: Set<Int64>) -> Bool {
+        switch edit {
+        case .newCollection, .newSmart: return true
+        case .renameCollection(let id): return collectionIDs.contains(id)
+        case .renameSmart(let id): return smartIDs.contains(id)
+        }
+    }
+
     /// Decides the fate of `text`. The name is cleaned with `KeywordName.normalize` (both kinds). Empty after cleaning, or equal to
     /// `original`: `.cancel`. A change of letter case only is a real rename. A name whose `KeywordName.key` matches one of
     /// `otherNames` (names of the SAME kind, the row being renamed excluded; folders are a separate namespace and never passed in) is
@@ -39,5 +48,25 @@ private extension SidebarEdit {
         case .newCollection, .renameCollection: return "collection"
         case .newSmart, .renameSmart: return "smart collection"
         }
+    }
+}
+
+/// A request to start a sidebar edit that arrives while another edit's commit is still writing (the draft's focus loss commits it the moment
+/// the user right-clicks a row, so the context menu's "Rename" lands inside that write). The request is remembered, not dropped, and runs when the
+/// commit ends; only the latest request is kept. Pure.
+struct SidebarEditQueue: Equatable {
+    private(set) var queued: SidebarEdit?
+
+    /// The edit to start now, or nil when it was queued behind a commit in flight.
+    mutating func request(_ edit: SidebarEdit, commitInFlight: Bool) -> SidebarEdit? {
+        if commitInFlight { queued = edit; return nil }
+        queued = nil
+        return edit
+    }
+
+    /// Called when a commit ends: the queued edit, once.
+    mutating func release() -> SidebarEdit? {
+        defer { queued = nil }
+        return queued
     }
 }

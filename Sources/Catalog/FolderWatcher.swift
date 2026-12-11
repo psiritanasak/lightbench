@@ -11,7 +11,10 @@ enum WatchedFileFilter {
         if name.hasPrefix(".") { return false }   // hidden: .DS_Store, ._AppleDouble, .photoapp-* temp files
         if lower.hasSuffix(".photoapp.json") { return false }
         if lower.hasSuffix(".xmp") || lower.hasSuffix(".part") || lower.hasSuffix(".crdownload") || lower.hasSuffix(".tmp") { return false }
-        return PhotoImporter.isSupportedImage(url)
+        guard PhotoImporter.isSupportedImage(url) else { return false }
+        // The Finder hidden flag (UF_HIDDEN), which folder import also skips (`.skipsHiddenFiles`); the one check that stats the file, so it
+        // runs last. A file that cannot be stat'ed is not hidden here.
+        return (try? url.resourceValues(forKeys: [.isHiddenKey]))?.isHidden != true
     }
 }
 
@@ -166,7 +169,7 @@ final class FolderWatcher: @unchecked Sendable {
         var ready: [URL] = []
         var stillWaiting = false
         let present = Self.listing(of: folder)
-        for url in present where WatchedFileFilter.isCandidate(url) && !known.contains(url.path) && !inFlight.contains(url.path) {
+        for url in present where !known.contains(url.path) && !inFlight.contains(url.path) && WatchedFileFilter.isCandidate(url) {
             let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
             let current = (attrs?[.size] as? NSNumber).flatMap { size in
                 (attrs?[.modificationDate] as? Date).map { WatchedFileStability.Snapshot(size: size.int64Value, modified: $0) }

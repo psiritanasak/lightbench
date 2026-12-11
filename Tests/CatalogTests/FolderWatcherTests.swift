@@ -19,6 +19,23 @@ final class FolderWatcherTests: XCTestCase {
         XCTAssertFalse(ok("._a.jpg"))
     }
 
+    func testFilterSkipsFilesWithTheFinderHiddenFlag() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("watch-hidden-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shown = dir.appendingPathComponent("shown.jpg")
+        let hidden = dir.appendingPathComponent("flagged.jpg")
+        try Data([1, 2, 3]).write(to: shown)
+        try Data([1, 2, 3]).write(to: hidden)
+        XCTAssertTrue(WatchedFileFilter.isCandidate(hidden))
+        var values = URLResourceValues()
+        values.isHidden = true
+        var mutable = hidden
+        try mutable.setResourceValues(values)
+        XCTAssertFalse(WatchedFileFilter.isCandidate(hidden), "chflags hidden")
+        XCTAssertTrue(WatchedFileFilter.isCandidate(shown))
+    }
+
     func testStabilityNeedsTwoEqualLooks() {
         let t = Date(timeIntervalSince1970: 1000)
         let a = WatchedFileStability.Snapshot(size: 10, modified: t)

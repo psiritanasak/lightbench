@@ -192,8 +192,8 @@ extension CatalogModel {
                 if !(FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue) {
                     // Folder away (unmounted volume): keep the files for when it returns, bounded and without duplicates.
                     var kept = watchedFolders.away[path] ?? []
-                    let have = Set(kept.map(\.path))
-                    for url in urls where !have.contains(url.path) {
+                    var have = Set(kept.map(\.path))
+                    for url in urls where have.insert(url.path).inserted {   // a duplicate (also within this batch) is neither kept twice nor counted as dropped
                         if kept.count < WatchedFolderCenter.maxAwayFiles { kept.append(url) } else { droppedAway += 1 }
                     }
                     watchedFolders.away[path] = kept

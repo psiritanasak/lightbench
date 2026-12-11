@@ -63,4 +63,12 @@ final class SidebarRenameTests: XCTestCase {
         XCTAssertTrue(source.contains("editQueue.release()"))
         XCTAssertFalse(source.contains("guard !isCommitting else { return }\n        // An edit"), "begin must not drop a click made during a commit")
     }
+
+    func testQueuedRenameOfADeletedRowIsNotStarted() {
+        XCTAssertTrue(SidebarRename.targetExists(.newCollection, collectionIDs: [], smartIDs: []))
+        XCTAssertTrue(SidebarRename.targetExists(.renameCollection(2), collectionIDs: [1, 2], smartIDs: []))
+        XCTAssertFalse(SidebarRename.targetExists(.renameCollection(3), collectionIDs: [1, 2], smartIDs: [3]))
+        XCTAssertTrue(SidebarRename.targetExists(.renameSmart(3), collectionIDs: [], smartIDs: [3]))
+        XCTAssertFalse(SidebarRename.targetExists(.renameSmart(9), collectionIDs: [9], smartIDs: []))
+    }
 }

@@ -84,4 +84,31 @@ final class SheetFittingTests: XCTestCase {
             XCTAssertEqual(normal, 536 - s.chrome, s.name + ": 536 pt unchanged")
         }
     }
+
+    /// A sheet is never wider than its window (the 780 pt sheets were clipped in the 666 pt minimum Library window).
+    func testASheetIsNeverWiderThanItsWindow() {
+        XCTAssertEqual(SheetFitting.width(preferred: 780, windowWidth: 666), 626)
+        XCTAssertEqual(SheetFitting.width(preferred: 580, windowWidth: 666), 580, "a sheet that already fits keeps its width")
+        XCTAssertEqual(SheetFitting.width(preferred: 780, windowWidth: 900), 780)
+        XCTAssertEqual(SheetFitting.width(preferred: 780, windowWidth: 300), 400, "never below the minimum width")
+        XCTAssertEqual(SheetFitting.width(preferred: 780, windowWidth: nil), 780)
+        XCTAssertEqual(SheetFitting.width(preferred: 780, windowWidth: 0), 780)
+        XCTAssertEqual(SheetFitting.width(preferred: 780, windowWidth: .nan), 780)
+    }
+
+    /// The scaffold uses the capped width, not a fixed one.
+    func testTheScaffoldUsesTheCappedWidth() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/SheetScaffold.swift"), encoding: .utf8)
+        XCTAssertTrue(text.contains(".frame(width: SheetFitting.width(preferred: size.width, windowWidth: SheetFitting.parentWindowWidth))"))
+        XCTAssertFalse(text.contains(".frame(width: size.width)"), "a fixed sheet width clips in a narrow window")
+    }
+
+    /// The window cannot shrink below the height the list sheets are sized for (it was 300 pt in the Library: no footer on three sheets).
+    func testTheMainWindowHasAMinimumHeightTheSheetsAreSizedFor() throws {
+        XCTAssertEqual(Theme.Metrics.windowMinHeight, 412)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("Sources/App/PhotoAppApp.swift"), encoding: .utf8)
+        XCTAssertTrue(app.contains(".frame(minHeight: Theme.Metrics.windowMinHeight)"))
+    }
 }

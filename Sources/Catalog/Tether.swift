@@ -134,7 +134,7 @@ enum TetherSequenceScan {
         for name in baseNames {
             // The file system compares names case-insensitively and Unicode-normalised; so does this.
             let name = name.precomposedStringWithCanonicalMapping
-            guard name.utf8.count <= 1024 else { continue }
+            guard name.utf8.count <= 1024 else { continue }   // harmless guard: a file name is at most 255 bytes
             let range = NSRange(name.startIndex..., in: name)
             guard let match = regex.firstMatch(in: name, range: range), match.numberOfRanges > 1,
                   let digits = Range(match.range(at: 1), in: name), let number = Int(name[digits]) else { continue }

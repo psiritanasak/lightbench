@@ -199,14 +199,21 @@ final class TetherIngestTests: XCTestCase {
         // `DSC_1234` + 1 is `DSC_12341`: the split is ambiguous, so the numbering keeps its old behaviour instead of counting the name's digits.
         XCTAssertNil(try compiled("{name}{seq}").sequenceMatchPattern)
         XCTAssertNil(try compiled("{seq}{name}").sequenceMatchPattern)
-        XCTAssertNil(try compiled("{label}{seq:2}").sequenceMatchPattern)
-        XCTAssertNil(try compiled("{flag}{seq}").sequenceMatchPattern)
         XCTAssertNil(try compiled("{name}12{seq}").sequenceMatchPattern, "a literal of digits is no boundary")
         XCTAssertNil(try compiled("{name}{label}{flag}{seq}").sequenceMatchPattern)
         XCTAssertNotNil(try compiled("{name}-{seq}").sequenceMatchPattern)
         XCTAssertNotNil(try compiled("{name}_{seq}_{label}").sequenceMatchPattern)
         XCTAssertNotNil(try compiled("{date}{seq}").sequenceMatchPattern, "fixed-width tokens are matched exactly")
+        XCTAssertNil(try compiled("{name}{flag}{seq}").sequenceMatchPattern, "an empty flag leaves the name touching the number")
         XCTAssertNil(TetherSequenceScan.nextStart(template: try compiled("{name}{seq}"), baseNames: ["DSC_12341"]))
+    }
+
+    func testLabelAndFlagAreEmptyForATetheredPhotoSoTheyDoNotHideTheNumber() throws {
+        // A tethered photo has no label and no flag: both render as nothing, so these names are what the template really produces.
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("shoot-{flag}-{seq}"), baseNames: ["shoot--005"]), 6)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("{date}_{label}{flag}_{seq}"), baseNames: ["2026-12-11__005"]), 6)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("{seq}_{label}"), baseNames: ["005_"]), 6)
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("{label}{seq:2}"), baseNames: ["07"]), 8)
     }
 
     func testAnImplausiblyLargeForeignNumberDoesNotPoisonTheStart() throws {
@@ -222,15 +229,18 @@ final class TetherIngestTests: XCTestCase {
         XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("Shoot-{seq:3}"), baseNames: ["SHOOT-010"]), 11)
     }
 
-    func testAdjacentWildcardsCannotStallTheScanOnALongName() throws {
-        let template = try compiled("{name}-{label}-{flag}-{seq}")
-        let long = String(repeating: "a-", count: 120) + "x"
+    func testSeparatedWildcardsCannotStallTheScanOnALongName() throws {
+        // Several wildcards with literal text between them can take exponential time in a regular expression: such a template is refused.
+        let long = String(repeating: "a-", count: 127) + "x"
         let started = Date()
-        _ = TetherSequenceScan.nextStart(template: template, baseNames: [long, long + "-1"])
-        let merged = try compiled("{name}{label}-{seq}")
-        _ = TetherSequenceScan.nextStart(template: merged, baseNames: [String(repeating: "a", count: 250) + "!"])
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
-        XCTAssertEqual(try XCTUnwrap(merged.sequenceMatchPattern).components(separatedBy: ".+?").count, 2, "adjacent wildcards are one")
+        for text in ["{name}-{label}-{flag}-{seq}-{name}-{label}", "{name}-{seq}-{name}", "{name}-{name}-{name}-{name}-{name}-{seq}"] {
+            let template = try compiled(text)
+            XCTAssertNil(template.sequenceMatchPattern, text)
+            XCTAssertNil(TetherSequenceScan.nextStart(template: template, baseNames: [long]))
+        }
+        // The one-wildcard shape that is still allowed stays fast on the same name.
+        XCTAssertEqual(TetherSequenceScan.nextStart(template: try compiled("{name}-{label}-{flag}-{seq}"), baseNames: [long + "---005"]), 6)   // empty label and flag leave "---"
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
     }
 
     func testANamerWithAStartOffsetNumbersFromThere() async throws {
@@ -865,8 +875,10 @@ final class TetherModelTests: XCTestCase {
 
     func testStopWhileTheDestinationIsBeingReadNeverStartsTheSource() async throws {
         let gate = DispatchSemaphore(value: 0)
-        model.sequenceScan = { _, _ in gate.wait(); return 1 }
+        let entered = DispatchSemaphore(value: 0)
+        model.sequenceScan = { _, _ in entered.signal(); gate.wait(); return 1 }
         startSession()
+        try await waitUntil(entered.wait(timeout: .now()) == .success)   // the scan is running (and held)
         model.stop()
         gate.signal()
         try await Task.sleep(nanoseconds: 300_000_000)

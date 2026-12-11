@@ -9,7 +9,7 @@ struct PeopleSheetView: View {
     let onDone: () -> Void
 
     /// The people list/detail height: 360 pt, shrunk to fit the window (`SheetFitting`; the 330 pt of text and footer around it comes from an offscreen replica of the non-list content, about +-10 pt, not measured on the real sheet).
-    @State private var listHeight = SheetFitting.scrollHeight(preferred: 360, windowHeight: SheetFitting.parentWindowHeight, chrome: 330)
+    @State private var listHeight = SheetFitting.scrollHeight(preferred: 360, windowHeight: SheetFitting.parentWindowHeight, minimum: 80, chrome: 330)
 
     @State private var nameText = ""
     @State private var selectedPersonNameSeen: String?

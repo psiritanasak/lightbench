@@ -53,4 +53,35 @@ final class SheetFittingTests: XCTestCase {
             XCTAssertTrue(text.contains("SheetFitting.scrollHeight(") && text.contains("SheetFitting.parentWindowHeight"), f + ": the state is fitted, not a literal")
         }
     }
+
+    /// The earlier Duplicates bug was a `minimum:` that did not match its `.frame(minHeight:)`: pin each list sheet's two floors to each other
+    /// and to the values `testTheListSheetsFitTheMinimumWindow` assumes.
+    func testEachListSheetsTwoFloorsMatchEachOtherAndTheFitTable() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func floors(_ file: String) throws -> (minimum: String, frame: String?) {
+            let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/" + file), encoding: .utf8)
+            let m = try XCTUnwrap(text.range(of: #"minimum: (\d+), chrome"#, options: .regularExpression))
+            let minimum = String(text[m]).replacingOccurrences(of: "minimum: ", with: "").replacingOccurrences(of: ", chrome", with: "")
+            let f = text.range(of: #"minHeight: (\d+), maxHeight: listMaxHeight"#, options: .regularExpression)
+            let frame = f.map { String(text[$0]).replacingOccurrences(of: "minHeight: ", with: "").replacingOccurrences(of: ", maxHeight: listMaxHeight", with: "") }
+            return (minimum, frame)
+        }
+        let dup = try floors("DuplicatesSheetView.swift"), del = try floors("RecentlyDeletedSheetView.swift"), ppl = try floors("PeopleSheetView.swift")
+        XCTAssertEqual(dup.minimum, "60"); XCTAssertEqual(dup.frame, "60")
+        XCTAssertEqual(del.minimum, "150"); XCTAssertEqual(del.frame, "150")
+        XCTAssertEqual(ppl.minimum, "80"); XCTAssertNil(ppl.frame, "People uses a fixed fitted height, no separate minHeight")
+    }
+
+    /// At the 412 pt minimum window the three list sheets stay inside the window: non-list height (offscreen replica) + list + the 52 pt gap above the sheet
+    /// + a 20 pt margin <= 412, and the default 536 pt window keeps its previous list heights.
+    func testTheListSheetsFitTheMinimumWindow() {
+        let sheets: [(name: String, nonList: CGFloat, preferred: CGFloat, floor: CGFloat, chrome: CGFloat)] = [
+            ("Duplicates", 279, 420, 60, 355), ("People", 256, 360, 80, 330), ("Recently Deleted", 187, 420, 150, 260)]
+        for s in sheets {
+            let small = SheetFitting.scrollHeight(preferred: s.preferred, windowHeight: 412, minimum: s.floor, chrome: s.chrome)
+            XCTAssertLessThanOrEqual(s.nonList + small + 52 + 20, 412, s.name)
+            let normal = SheetFitting.scrollHeight(preferred: s.preferred, windowHeight: 536, minimum: s.floor, chrome: s.chrome)
+            XCTAssertEqual(normal, 536 - s.chrome, s.name + ": 536 pt unchanged")
+        }
+    }
 }

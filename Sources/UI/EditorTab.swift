@@ -16,9 +16,10 @@ enum EditorTab: CaseIterable {
     }
 
     /// Whether Compare mode and the zoom/pan state survive switching TO this tab. Every tab that shows the live image keeps them
-    /// (Retouch on purpose: spots are placed zoomed in; the point tools were Adjust sections, which kept both); Crop changes the frame,
-    /// so it resets both.
-    var keepsCompareAndZoom: Bool { self != .crop }
+    /// (Retouch on purpose: spots are placed zoomed in; the point tools were Adjust sections, which kept both). Crop keeps zoom too
+    /// since "zoom while cropping" (`CropZoomRules`: the picture is shown uncropped, the overlay follows the zoom); Compare is still
+    /// turned off on entering Crop by `ContentView`.
+    var keepsCompareAndZoom: Bool { true }
 
     // MARK: - Point-tool ownership
 

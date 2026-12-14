@@ -117,7 +117,7 @@ final class KeyboardShortcutCatalogTests: XCTestCase {
     // MARK: bare app keys vs AppKeyCommand (Editor and Library)
 
     func testEveryListedAppKeyIsReallyOneAndEveryAppKeyIsListedPerMode() {
-        for (mode, expected) in [(PhotoActionContext.Mode.editor, "\\ygelqmr"), (.library, "e"), (.cull, "")] {
+        for (mode, expected) in [(PhotoActionContext.Mode.editor, "\\ygelqmrz"), (.library, "e"), (.cull, "")] {
             var listed = Set<Character>()
             for source in sources {
                 guard case .appKey(let characters, let listedMode) = source, listedMode == mode else { continue }

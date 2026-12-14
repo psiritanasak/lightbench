@@ -111,6 +111,8 @@ enum KeyboardShortcutCatalog {
             ShortcutEntry(keys: "\\", action: "Show the original photo (Before); press again to go back to your edits",
                           source: .appKey("\\", mode: .editor)),
             ShortcutEntry(keys: "Y", action: "Side by Side compare on / off", source: .appKey("y", mode: .editor)),
+            ShortcutEntry(keys: "Z", action: "Crop panel: zoom the photo in / back to fit (Space + drag pans)",
+                          source: .appKey("z", mode: .editor)),
             ShortcutEntry(keys: "G", action: "Back to the Library", source: .appKey("g", mode: .editor)),
             ShortcutEntry(keys: "E  L  Q  M  R", action: "Open the Edit / Looks / Retouch / Masks / Crop panel", source: .appKey("elqmr", mode: .editor)),
             ShortcutEntry(keys: "0", action: "Reset the zoom (when zoomed in)",

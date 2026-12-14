@@ -26,6 +26,8 @@ import SwiftUI
 /// height = fitRect.height * (1 - top - bottom)
 /// ```
 struct CropOverlayView: View {
+    /// The rect the picture occupies on screen: the fit rect at zoom 1, `ZoomPanGeometry.displayedRect` when zoomed (the caller clips
+    /// the overlay to the pane; this view lays itself out at this rect even when it extends past it).
     let fitRect: CGRect
     @Binding var cropInsetTop: Double
     @Binding var cropInsetBottom: Double
@@ -48,13 +50,9 @@ struct CropOverlayView: View {
     /// exact agreement with what would actually render, and gives the user a
     /// firm stop at the minimum ~10%-per-dimension crop size rather than a
     /// handle that feels like it's "sticking" unpredictably.
-    private let maxInset = 0.45
+    private let maxInset = CropZoomRules.maxInset
 
-    private enum Handle {
-        case top, bottom, left, right
-        case topLeft, topRight, bottomLeft, bottomRight
-        case interior
-    }
+    private typealias Handle = CropZoomRules.Handle
 
     /// Snapshot of all four insets taken at the start of the current drag,
     /// so `onChanged` always computes from a fixed baseline plus the
@@ -66,12 +64,8 @@ struct CropOverlayView: View {
     @State private var start: (top: Double, bottom: Double, left: Double, right: Double)?
 
     private var cropRect: CGRect {
-        CGRect(
-            x: fitRect.minX + fitRect.width * cropInsetLeft,
-            y: fitRect.minY + fitRect.height * cropInsetTop,
-            width: fitRect.width * (1 - cropInsetLeft - cropInsetRight),
-            height: fitRect.height * (1 - cropInsetTop - cropInsetBottom)
-        )
+        CropZoomRules.cropRect(
+            fromInsets: (cropInsetTop, cropInsetBottom, cropInsetLeft, cropInsetRight), displayedRect: fitRect)
     }
 
     var body: some View {
@@ -240,8 +234,9 @@ struct CropOverlayView: View {
         }
         guard let start else { return }
 
-        let dx = fitRect.width > 0 ? value.translation.width / fitRect.width : 0
-        let dy = fitRect.height > 0 ? value.translation.height / fitRect.height : 0
+        // `fitRect` is the DISPLAYED (possibly zoomed) picture: insets are fractions of the whole picture, so the translation is
+        // divided by the displayed size (`CropZoomRules.fractions`) and a zoomed drag moves an edge proportionally less.
+        let (dx, _) = CropZoomRules.fractions(translation: value.translation, displayedRect: fitRect)
 
         if let ratio = aspectRatio, let corner = aspectCorner(for: handle) {
             let result = CropAspectMath.cornerResize(
@@ -255,48 +250,11 @@ struct CropOverlayView: View {
             return
         }
 
-        func clamp(_ x: Double) -> Double {
-            min(max(x, 0), maxInset)
-        }
-
-        switch handle {
-        case .top:
-            cropInsetTop = clamp(start.top + dy)
-        case .bottom:
-            cropInsetBottom = clamp(start.bottom - dy)
-        case .left:
-            cropInsetLeft = clamp(start.left + dx)
-        case .right:
-            cropInsetRight = clamp(start.right - dx)
-        case .topLeft:
-            cropInsetTop = clamp(start.top + dy)
-            cropInsetLeft = clamp(start.left + dx)
-        case .topRight:
-            cropInsetTop = clamp(start.top + dy)
-            cropInsetRight = clamp(start.right - dx)
-        case .bottomLeft:
-            cropInsetBottom = clamp(start.bottom - dy)
-            cropInsetLeft = clamp(start.left + dx)
-        case .bottomRight:
-            cropInsetBottom = clamp(start.bottom - dy)
-            cropInsetRight = clamp(start.right - dx)
-        case .interior:
-            // Translate the whole rect: size stays fixed (top+bottom and
-            // left+right sums are preserved), confined so no side crosses
-            // the frame's own edge AND no side exceeds `maxInset`. Bounding
-            // dx to [-left, right] alone only keeps `left + right` (which can
-            // already be up to 2*maxInset) from crossing zero/negative — it
-            // does NOT stop the translation from piling that whole sum onto
-            // one side past `maxInset` (e.g. left 0.1/right 0.4 sliding to
-            // left 0.5 at tx=0.4), which would silently desync the overlay
-            // from `EditPipeline.applyCrop`'s own independent per-side clamp.
-            // So tx/ty are ALSO bounded by each side's `maxInset` headroom.
-            let tx = min(max(dx, max(-start.left, start.right - maxInset)), min(start.right, maxInset - start.left))
-            let ty = min(max(dy, max(-start.top, start.bottom - maxInset)), min(start.bottom, maxInset - start.top))
-            cropInsetLeft = start.left + tx
-            cropInsetRight = start.right - tx
-            cropInsetTop = start.top + ty
-            cropInsetBottom = start.bottom - ty
-        }
+        let result = CropZoomRules.insets(
+            start: start, translation: value.translation, displayedRect: fitRect, handle: handle, maxInset: maxInset)
+        cropInsetTop = result.top
+        cropInsetBottom = result.bottom
+        cropInsetLeft = result.left
+        cropInsetRight = result.right
     }
 }

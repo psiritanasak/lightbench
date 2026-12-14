@@ -28,6 +28,30 @@ final class ViewCommandsTests: XCTestCase {
         XCTAssertEqual(allCommands.map { enabled($0, editor) }, [true, true, true, true, true, true, true, true, false])
     }
 
+    func testCropZoomKeyIsEnabledOnlyOnTheCropTabInTheEditor() {
+        var c = context(.editor)
+        for tab in EditorTab.allCases {
+            c.selectedTab = tab
+            XCTAssertEqual(enabled(.toggleCropZoom, c), tab == .crop, "\(tab)")
+        }
+        c.selectedTab = .crop
+        c.hasOpenImage = false
+        XCTAssertFalse(enabled(.toggleCropZoom, c))
+        c.hasOpenImage = true
+        c.modalUp = true
+        XCTAssertFalse(enabled(.toggleCropZoom, c))
+        c.modalUp = false
+        XCTAssertTrue(enabled(.toggleCropZoom, c))
+        var library = context(.library)
+        library.selectedTab = .crop
+        XCTAssertFalse(enabled(.toggleCropZoom, library))
+        var cull = context(.cull)
+        cull.selectedTab = .crop
+        XCTAssertFalse(enabled(.toggleCropZoom, cull))
+        XCTAssertEqual(AppKeyCommand.command(for: "Z", mode: .editor), .toggleCropZoom)
+        XCTAssertNil(AppKeyCommand.command(for: "z", mode: .library))
+    }
+
     func testCompareAndRevertNeedAnOpenImage() {
         var c = context(.editor)
         c.hasOpenImage = false
@@ -162,7 +186,7 @@ final class ViewCommandsTests: XCTestCase {
         XCTAssertNil(AppKeyCommand.command(for: "g", mode: .library))
         XCTAssertNil(AppKeyCommand.command(for: "\\", mode: .library))
         let editorKeys = ascii.filter { AppKeyCommand.command(for: $0, mode: .editor) != nil }
-        XCTAssertEqual(Set(editorKeys.map { Character($0.lowercased()) }), Set("geqlmry\\"))
+        XCTAssertEqual(Set(editorKeys.map { Character($0.lowercased()) }), Set("geqlmryz\\"))
     }
 
     /// The image pane calls the app keys FIRST, so none may be a key an armed tool or the grid needs:

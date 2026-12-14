@@ -162,6 +162,24 @@ struct ExportOptionsView: View {
             }
             .disabled(!renderControlsEnabled)
 
+            if ExportSheetRules.dynamicRangeRowVisible(exportModel.settings, hdrWritable: HDRExportSupport.isWritable) {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Picker("Dynamic range", selection: $exportModel.settings.dynamicRange) {
+                        ForEach(ExportDynamicRange.allCases) { range in
+                            Text(range.label).tag(range)
+                        }
+                    }
+                    .accessibilityLabel("Dynamic range")
+                    .accessibilityHint(ExportSheetRules.hdrNotice)
+                    if exportModel.settings.dynamicRange.isHDR {
+                        Text(ExportSheetRules.hdrNotice)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .disabled(!renderControlsEnabled)
+            }
+
             if exportModel.settings.format.isLossy {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text("Quality: \(Int(exportModel.settings.quality * 100))%")
@@ -245,12 +263,18 @@ struct ExportOptionsView: View {
             }
 
             sectionHeader("Image")
-            Picker("Color space", selection: $exportModel.settings.colorSpace) {
-                ForEach(ExportColorSpace.allCases) { space in
-                    Text(space.label).tag(space)
+            if ExportSheetRules.colorSpacePickerVisible(exportModel.settings) {
+                Picker("Color space", selection: $exportModel.settings.colorSpace) {
+                    ForEach(ExportColorSpace.allCases) { space in
+                        Text(space.label).tag(space)
+                    }
                 }
+                .disabled(!renderControlsEnabled)
+            } else {
+                Text(ExportSheetRules.hdrColorSpaceNote)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
             }
-            .disabled(!renderControlsEnabled)
 
             Picker("Sharpening", selection: $exportModel.settings.sharpening) {
                 ForEach(ExportSharpening.allCases) { option in

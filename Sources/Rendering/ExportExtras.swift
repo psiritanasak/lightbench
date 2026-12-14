@@ -137,7 +137,7 @@ enum ExportSummary {
 /// What the Export sheet shows and enables for each `ExportKind` (pure, so the rules are tested, not only SwiftUI).
 enum ExportSheetRules {
     /// Original files are copied untouched, so GPS and every other tag go with them: the sheet must say so.
-    static let originalNotice = "Originals are copied unchanged, including location (GPS) and all metadata. Format, quality, colour space, sharpening, metadata, keywords, watermark and resize do not apply. Only the photo file is copied (not its edits or XMP file). A RAW+JPG pair is copied as two separate files."
+    static let originalNotice = "Originals are copied unchanged, including location (GPS) and all metadata. Format, dynamic range, quality, colour space, sharpening, metadata, keywords, watermark and resize do not apply. Only the photo file is copied (not its edits or XMP file). A RAW+JPG pair is copied as two separate files."
 
     /// Every control that changes the rendered picture or its metadata. Only the file name applies to an original.
     static func renderControlsEnabled(kind: ExportKind) -> Bool { kind == .rendered }
@@ -159,9 +159,25 @@ enum ExportSheetRules {
     }
 
     /// The size limit is a JPEG/HEIC rendered-export option (AVIF and WebP encodes are too slow for the quality search).
+    /// Not offered for an HDR file: the quality search re-encodes 8-bit images (`PhotoExporter.writeLimited`).
     static func sizeLimitAvailable(_ settings: ExportSettings) -> Bool {
-        settings.kind == .rendered && settings.format.supportsSizeLimit
+        settings.kind == .rendered && settings.format.supportsSizeLimit && !settings.usesHDR
     }
+
+    /// The Dynamic range row: only for a rendered HEIC, and only where this machine can write a 10-bit HEIC (`HDRExportSupport`).
+    static func dynamicRangeRowVisible(_ settings: ExportSettings, hdrWritable: Bool) -> Bool {
+        settings.kind == .rendered && settings.format == .heic && hdrWritable
+    }
+
+    /// Shown under the Dynamic range picker while an HDR choice is active.
+    static let hdrNotice = "HDR HEIC keeps highlights above white on HDR displays (Apple Photos, Safari). Other apps may show it dimmer or clipped. 10-bit. A file-size limit is not available."
+
+    /// Replaces the Color space picker while HDR is on: the file is always Rec.2100.
+    static let hdrColorSpaceNote = "HDR uses Rec.2100 (BT.2020 colours, PQ or HLG)"
+
+    /// Whether the Color space picker is shown (an HDR file has a fixed one).
+    static func colorSpacePickerVisible(_ settings: ExportSettings) -> Bool { !settings.usesHDR }
+
 
     /// What the Metadata row says in Original mode (the picker is hidden: no policy applies, the file keeps everything).
     static let originalMetadataLabel = "Metadata: all (original file)"

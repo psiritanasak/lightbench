@@ -244,6 +244,134 @@ final class HDRExportTests: XCTestCase {
         for c in 0..<3 { XCTAssertEqual(after[c], before[c], accuracy: 0.005) }
     }
 
+    // MARK: Probe white check, model reset, kernel edges, fallback
+
+    /// Calibrated on macOS 27 (the only OS measured). On macOS 15 or newer a probe that fails is a REGRESSION, not a skip: `requireHDR`
+    /// would otherwise hide it behind seven skipped round-trip tests.
+    func testTheProbePassesOnAModernMachine() {
+        guard ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)) else { return }
+        XCTAssertTrue(HDRExportSupport.isWritable)
+    }
+
+    func testTheWhitePlacementCheckRejectsAWrongExpectation() throws {
+        try requireHDR()
+        XCTAssertTrue(HDRExportSupport.realRoundTrip())
+        XCTAssertFalse(HDRExportSupport.realRoundTrip(expectedPQ: 0.40), "PQ white decodes at 0.5806, not 0.40")
+        XCTAssertFalse(HDRExportSupport.realRoundTrip(expectedHLG: 0.40), "HLG white decodes at 0.7498, not 0.40")
+        XCTAssertTrue(HDRExportSupport.realRoundTrip(expectedPQ: 0.40, tolerance: 10), "only a huge tolerance would accept it")
+    }
+
+    @MainActor
+    private func model(stored: ExportDynamicRange, format: ExportFormat = .heic, probe: @escaping @Sendable () -> Bool) -> (ExportModel, () -> Void) {
+        let suite = "HDRExportModel-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        var saved = ExportSettings(format: format)
+        saved.dynamicRange = stored
+        ExportSettingsStore(defaults: defaults).save(saved)
+        return (ExportModel(store: ExportSettingsStore(defaults: defaults), hdrProbe: probe), { defaults.removePersistentDomain(forName: suite) })
+    }
+
+    @MainActor
+    private func waitForProbe(_ model: ExportModel) async {
+        for _ in 0..<200 where !model.hdrProbeApplied { try? await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    @MainActor
+    func testAFailedProbeResetsARememberedHDRChoice() async {
+        let (model, cleanup) = model(stored: .hdrPQ, probe: { false })
+        defer { cleanup() }
+        await waitForProbe(model)
+        XCTAssertTrue(model.hdrProbeApplied)
+        XCTAssertEqual(model.settings.dynamicRange, .sdr)
+        XCTAssertEqual(model.settings.format, .heic, "only the dynamic range resets")
+    }
+
+    @MainActor
+    func testAPassingProbeKeepsARememberedHDRChoice() async {
+        let (model, cleanup) = model(stored: .hdrHLG, probe: { true })
+        defer { cleanup() }
+        await waitForProbe(model)
+        XCTAssertTrue(model.hdrProbeApplied)
+        XCTAssertEqual(model.settings.dynamicRange, .hdrHLG)
+    }
+
+    @MainActor
+    func testAFailedProbeLeavesSDRAlone() async {
+        let (model, cleanup) = model(stored: .sdr, probe: { false })
+        defer { cleanup() }
+        await waitForProbe(model)
+        XCTAssertEqual(model.settings.dynamicRange, .sdr)
+    }
+
+    /// The window before the background probe answers: a run re-checks the remembered choice itself, and an SDR run never asks.
+    @MainActor
+    func testARunUsesSDRWhenTheProbeFailsEvenBeforeTheBackgroundAnswer() {
+        let (model, cleanup) = model(stored: .hdrPQ, probe: { false })
+        defer { cleanup() }
+        model.settings.dynamicRange = .hdrPQ
+        XCTAssertEqual(model.settingsForRun().dynamicRange, .sdr)
+        model.settings.dynamicRange = .sdr
+        XCTAssertEqual(model.settingsForRun().dynamicRange, .sdr)
+        let (capable, cleanup2) = self.model(stored: .hdrPQ, probe: { true })
+        defer { cleanup2() }
+        capable.settings.dynamicRange = .hdrPQ
+        XCTAssertEqual(capable.settingsForRun().dynamicRange, .hdrPQ)
+    }
+
+    func testSDRSettingsNeverEvaluateTheProbe() {
+        var asked = false
+        XCTAssertEqual(ExportSettings(format: .heic).resolvingHDR(writable: { asked = true; return false }()).dynamicRange, .sdr)
+        XCTAssertFalse(asked)
+        var jpeg = ExportSettings(format: .jpeg)
+        jpeg.dynamicRange = .hdrPQ
+        _ = jpeg.resolvingHDR(writable: { asked = true; return false }())
+        XCTAssertFalse(asked, "a stale HDR value on another format does not need the probe either")
+    }
+
+    /// BT.2020 values are fed through a bitmap tagged BT.2020, so `prepared` sees exactly those numbers in that space.
+    private func prepared2020(_ r: Float, _ g: Float, _ b: Float) -> [Float] {
+        let px: [Float] = Array(repeating: [r, g, b, 1], count: 32 * 32).flatMap { $0 }
+        let image = CIImage(bitmapData: Data(bytes: px, count: px.count * 4), bytesPerRow: 32 * 16, size: CGSize(width: 32, height: 32), format: .RGBAf, colorSpace: rec2020)
+        return rgb(ExportDynamicRange.prepared(image), in: rec2020)
+    }
+
+    func testAnInfiniteOrHugeChannelIsCappedNotBlack() {
+        for huge in [Float.infinity, 1e5] {
+            let out = prepared2020(huge, 1, 1)
+            XCTAssertEqual(out[0], 4, accuracy: 0.05, "(\(huge), 1, 1): \(out) must stay the brightest channel at the cap, not NaN -> black")
+            XCTAssertLessThan(out[1], 0.001)
+            XCTAssertLessThan(out[2], 0.001)
+        }
+        let mixed = prepared2020(8, -0.5, 2)
+        XCTAssertEqual(mixed[0], 4, accuracy: 0.02)
+        XCTAssertEqual(mixed[1], 0, accuracy: 0.001)
+        XCTAssertEqual(mixed[2], 1, accuracy: 0.02)
+    }
+
+    /// The kernel's own 65504 clamp (the working-space clamp in `prepared` normally removes infinities first): an infinite BT.2020 channel
+    /// fed straight to the kernel must give the cap, not NaN -> black.
+    func testTheKernelItselfCapsAnInfiniteChannel() throws {
+        let px: [Float] = Array(repeating: [Float.infinity, 1, 1, 1], count: 32 * 32).flatMap { $0 }
+        let image = CIImage(bitmapData: Data(bytes: px, count: px.count * 4), bytesPerRow: 32 * 16, size: CGSize(width: 32, height: 32), format: .RGBAf, colorSpace: linear)
+        let kernel = try XCTUnwrap(ExportDynamicRange.kernelProvider())
+        let out = try XCTUnwrap(kernel.apply(extent: image.extent, arguments: [image, ExportDynamicRange.headroomCeiling]))
+        let v = rgb(out, in: linear)
+        XCTAssertEqual(v[0], 4, accuracy: 0.05, "\(v)")
+        XCTAssertLessThan(v[1], 0.001)
+    }
+
+    /// With the kernel missing the cap falls back to a per-channel clamp (hue lost above the cap): still capped, still not an error.
+    func testTheFallbackStillCapsPerChannel() {
+        let savedProvider = ExportDynamicRange.kernelProvider, savedFlag = ExportDynamicRange.suppressKernelFailureAssertion
+        defer { ExportDynamicRange.kernelProvider = savedProvider; ExportDynamicRange.suppressKernelFailureAssertion = savedFlag }
+        ExportDynamicRange.kernelProvider = { nil }
+        ExportDynamicRange.suppressKernelFailureAssertion = true
+        let out = prepared2020(8, 4, 1)
+        XCTAssertEqual(out[0], 4, accuracy: 0.02)
+        XCTAssertEqual(out[1], 4, accuracy: 0.02, "per-channel: 8:4:1 became 4:4:1 (the documented fallback hue shift)")
+        XCTAssertEqual(out[2], 1, accuracy: 0.02)
+    }
+
     func testTransparencyIsFlattenedInLinearLight() {
         let half = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.5, colorSpace: linear)!).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
         var px = [Float](repeating: 0, count: 4)
@@ -367,6 +495,7 @@ final class HDRExportTests: XCTestCase {
         let range = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/ExportDynamicRange.swift"), encoding: .utf8)
         XCTAssertTrue(range.contains("static let headroomCeiling: Float = 4"))
         XCTAssertTrue(range.contains("static let referenceWhiteScale: Float = 1"))
+        XCTAssertTrue(range.contains("static let halfFloatMaximum: Float = 65504"))
         XCTAssertTrue(range.contains("CGColorSpace.itur_2100_PQ") && range.contains("CGColorSpace.itur_2100_HLG"))
         let support = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/HDRExportSupport.swift"), encoding: .utf8)
         XCTAssertTrue(support.contains("depth == 10") && support.contains("CGColorSpaceUsesITUR_2100TF"))

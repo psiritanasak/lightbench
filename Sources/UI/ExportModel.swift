@@ -30,20 +30,34 @@ final class ExportModel: ObservableObject {
     private let store: ExportSettingsStore
     nonisolated static let feedbackTitle = "Export"
 
-    init(store: ExportSettingsStore = ExportSettingsStore()) {
+    /// Whether the HDR probe has answered and been applied (tests wait on it).
+    @Published private(set) var hdrProbeApplied = false
+    private let hdrProbe: @Sendable () -> Bool
+
+    init(store: ExportSettingsStore = ExportSettingsStore(), hdrProbe: @escaping @Sendable () -> Bool = { HDRExportSupport.isWritable }) {
         self.store = store
+        self.hdrProbe = hdrProbe
         // A stored HDR choice is loaded as is (the probe is a real encode and must not run here, on the main thread) and reset below once
         // the background probe has answered. Every other coercion (AVIF, WebP, HDR on a non-HEIC format) still happens in `load`.
         self.settings = store.load(hdrWritable: true)
         // The AVIF probe (a real encode, about 190 ms cold) runs in the background so the first Export sheet does not wait for it.
         Task.detached(priority: .utility) { _ = AVIFSupport.isWritable }
         // Same for the HDR probe (two small HEIF encodes); a machine that cannot write HDR drops a remembered HDR choice back to SDR.
-        Task.detached(priority: .utility) { [weak self] in
-            let writable = HDRExportSupport.isWritable
-            guard !writable else { return }
-            await MainActor.run { if self?.settings.dynamicRange.isHDR == true { self?.settings.dynamicRange = .sdr } }
+        Task.detached(priority: .utility) { [weak self, hdrProbe] in
+            let writable = hdrProbe()
+            await MainActor.run { self?.applyHDRProbeResult(writable: writable) }
         }
     }
+
+    /// The background probe's answer: a machine that cannot write HDR drops a remembered HDR choice back to SDR; one that can keeps it.
+    func applyHDRProbeResult(writable: Bool) {
+        settings = settings.resolvingHDR(writable: writable)
+        hdrProbeApplied = true
+    }
+
+    /// The settings a run uses: a remembered HDR choice is checked against the probe once more here, closing the short window
+    /// before the background probe has answered. (An SDR run never evaluates the probe.)
+    func settingsForRun() -> ExportSettings { settings.resolvingHDR(writable: hdrProbe()) }
 
     /// Opens the format/quality/resize options sheet. The destination
     /// folder is picked AFTER the user confirms those options, in
@@ -74,7 +88,7 @@ final class ExportModel: ObservableObject {
         }
         // Original files: virtual copies share their master's file, so each FILE is copied once. Done BEFORE the panel so
         // its count is the number of files that will really be copied.
-        let settingsSnapshot = settings
+        let settingsSnapshot = settingsForRun()
         let isOriginal = settingsSnapshot.kind == .original
         let batch = isOriginal ? PhotoExporter.photosForOriginalExport(photos) : photos
         let duplicatesSkipped = originalCount - batch.count

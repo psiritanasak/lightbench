@@ -23,13 +23,14 @@ enum HDRExportSupport {
     /// `roundTrip` is injectable so tests can force every outcome without depending on the OS.
     static func probe(roundTrip: () -> Bool = { realRoundTrip() }) -> Bool { roundTrip() }
 
-    static func realRoundTrip() -> Bool {
+    /// `expectedPQ` / `expectedHLG` / `tolerance` are parameters so a test can show the white-placement check really rejects.
+    static func realRoundTrip(expectedPQ: Float = expectedPQWhiteCode, expectedHLG: Float = expectedHLGWhiteCode, tolerance: Float = codeTolerance) -> Bool {
         guard let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return false }
         let context = CIContext(options: [.workingColorSpace: linear, .workingFormat: CIFormat.RGBAh])
         let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1, colorSpace: linear) ?? .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
         for (range, isRightTransfer, expected) in [
-            (ExportDynamicRange.hdrPQ, { (space: CGColorSpace) in CGColorSpaceIsPQBased(space) }, expectedPQWhiteCode),
-            (ExportDynamicRange.hdrHLG, { (space: CGColorSpace) in CGColorSpaceIsHLGBased(space) }, expectedHLGWhiteCode),
+            (ExportDynamicRange.hdrPQ, { (space: CGColorSpace) in CGColorSpaceIsPQBased(space) }, expectedPQ),
+            (ExportDynamicRange.hdrHLG, { (space: CGColorSpace) in CGColorSpaceIsHLGBased(space) }, expectedHLG),
         ] {
             guard let space = range.cgColorSpace,
                   let data = try? context.heif10Representation(of: white, colorSpace: space, options: [:]),
@@ -43,7 +44,7 @@ enum HDRExportSupport {
             let image = CIImage(cgImage: decoded)
             context.render(image, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: image.extent.midX, y: image.extent.midY, width: 1, height: 1),
                            format: .RGBAf, colorSpace: space)
-            guard abs(pixel[0] - expected) <= codeTolerance else { return false }
+            guard abs(pixel[0] - expected) <= tolerance else { return false }
         }
         return true
     }

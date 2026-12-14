@@ -42,7 +42,8 @@ final class HDRExportSheetTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let model = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportModel.swift"), encoding: .utf8)
         XCTAssertTrue(model.contains("store.load(hdrWritable: true)"))
-        XCTAssertTrue(model.contains("Task.detached(priority: .utility) { [weak self] in\n            let writable = HDRExportSupport.isWritable"))
+        XCTAssertTrue(model.contains("Task.detached(priority: .utility) { [weak self, hdrProbe] in\n            let writable = hdrProbe()"))
+        XCTAssertTrue(model.contains("let settingsSnapshot = settingsForRun()"))
     }
 
     func testTheTexts() {

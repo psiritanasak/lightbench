@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import os
 
 /// Whether a rendered HEIC export keeps the highlights above white (HDR) or is the ordinary 8-bit file (SDR, the default, today's
 /// behaviour byte for byte). HDR is a SETTING of the HEIC format, not a format of its own: file name, extension, commit and batch
@@ -11,6 +12,17 @@ import Foundation
 ///  - HLG: 1.0 decodes at code 0.7498 (10-bit 767), the BT.2408 "75% = 203 nits" reference white; 4.0 = code 0.9677 (10-bit 990).
 /// So CoreGraphics' conversion already places SDR white at the BT.2408 203 nits in both encodings and no pre-scale is needed
 /// (`referenceWhiteScale` is 1). An SDR photo therefore looks like its SDR export on an HDR display.
+extension ExportSettings {
+    /// These settings with a HDR choice reset to SDR when this machine cannot write HDR. `writable` is evaluated only when the settings
+    /// actually use HDR (a rendered HEIC), so an SDR export never runs the probe.
+    func resolvingHDR(writable: @autoclosure () -> Bool) -> ExportSettings {
+        guard usesHDR, !writable() else { return self }
+        var result = self
+        result.dynamicRange = .sdr
+        return result
+    }
+}
+
 enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
     case sdr, hdrPQ, hdrHLG
 
@@ -45,6 +57,9 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
     /// half the brightness it asked for, where per-channel clipping would give (4, 4, 1), a yellow. (The SDR export clips such a pixel to white.)
     static let headroomCeiling: Float = 4
 
+    /// The largest finite half-float, the working format's limit (`HDRPrepare.cikernel` clamps to the same number).
+    static let halfFloatMaximum: Float = 65504
+
     /// `image` prepared for the 10-bit encode, returned in the working (extended-linear sRGB) space: transparency flattened over black IN
     /// THE WORKING space, scaled to the reference white, converted to linear BT.2020 (the encoder's gamut), where `HDRPrepare.cikernel` clamps
     /// negatives to 0 and applies the hue-preserving cap, then converted back for the encoder.
@@ -68,14 +83,23 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
             ])
         }
+        // Limit every channel to the half-float range BEFORE the matrix conversion: an infinite channel times a matrix coefficient of 0 is
+        // NaN, which would turn the whole pixel black (a black hole in the brightest part of the picture).
+        let half = CGFloat(halfFloatMaximum)
+        out = out.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: -half, y: -half, z: -half, w: 0),
+            "inputMaxComponents": CIVector(x: half, y: half, z: half, w: 1),
+        ])
         guard let rec2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020),
               let in2020 = out.matchedFromWorkingSpace(to: rec2020) else { return out.settingProperties(image.properties) }
         let limited: CIImage
-        if let kernel = hdrPrepareKernel,
+        if let kernel = kernelProvider(),
            let result = kernel.apply(extent: extent, arguments: [in2020, headroomCeiling]) {
             limited = result
         } else {
-            // Kernel unavailable: per-channel clamp (hue is NOT preserved above the cap).
+            // Kernel unavailable: per-channel clamp (hue is NOT preserved above the cap). Loud in a debug build, logged in a shipped one.
+            Logger(subsystem: "com.photoapp.PhotoApp", category: "HDRExport").error("HDRPrepare.cikernel failed to load: HDR export falls back to a per-channel cap")
+            if !suppressKernelFailureAssertion { assertionFailure("HDRPrepare.cikernel failed to load") }
             let ceiling = CGFloat(headroomCeiling)
             limited = in2020.applyingFilter("CIColorClamp", parameters: [
                 "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
@@ -84,6 +108,10 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
         }
         return (limited.matchedToWorkingSpace(from: rec2020) ?? limited).cropped(to: extent).settingProperties(image.properties)
     }
+
+    /// Test hooks: the kernel source of `prepared`, and whether its absence trips `assertionFailure` (a test of the fallback sets both).
+    nonisolated(unsafe) static var kernelProvider: () -> CIColorKernel? = { hdrPrepareKernel }
+    nonisolated(unsafe) static var suppressKernelFailureAssertion = false
 
     /// `HDRPrepare.cikernel`; `nil` degrades to a per-channel clamp.
     private static let hdrPrepareKernel: CIColorKernel? = {

@@ -187,6 +187,8 @@ final class HDRProbeTests: XCTestCase {
         let mean = sumD.map { $0 / Float(w * h) }
         print("PROBE S5 sRGB-layer path vs EDR(extendedLinearP3)->sRGB, abs diff on sRGB-encoded 0..1: max R/G/B = \(maxD), mean R/G/B = \(mean)")
         print("PROBE S5 max diff in 8-bit steps = \(maxD.map { $0 * 255 })")
-        XCTAssertLessThan(maxD.max() ?? 1, 0.05, "round trip through P3 linear half-float should be near-lossless")
+        // Bound = ONE 8-bit display step (1/255). Measured max on this OS 0.00105 (about 2.2 half-float ulps near 1.0, ulp = 2^-11 = 0.000488):
+        // about 3.7x of margin for GPU rounding differences, and a real regression of one display level or more fails.
+        XCTAssertLessThan(maxD.max() ?? 1, 1.0 / 255.0, "the SDR picture through the extended-linear P3 path must stay within one 8-bit step of the current path")
     }
 }

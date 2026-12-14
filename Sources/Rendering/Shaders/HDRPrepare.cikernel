@@ -1,0 +1,15 @@
+// HDR export preparation — runs on linear BT.2020 values just before the 10-bit encode (`ExportDynamicRange.prepared`).
+//
+//   1. negative components are clamped to 0 (a colour outside the BT.2020 gamut has no PQ/HLG code);
+//   2. a pixel whose largest channel exceeds `cap` is scaled by cap / max(r, g, b), which keeps its hue and saturation
+//      (per-channel clipping would turn an (8, 4, 1) orange highlight into (4, 4, 1), a yellow one).
+//
+// Otherwise a pixel is unchanged (after the negative clamp).
+// Channels are first limited to the half-float maximum (65504): an infinite channel would give k = cap / inf = 0 and inf * 0 = NaN, which
+// encodes as black, a black hole in the brightest part of the picture. A NaN channel becomes 0. The image is opaque when it gets here, so premultiplication does not matter.
+kernel vec4 hdrPrepare(__sample s, float cap) {
+    vec3 c = min(max(s.rgb, vec3(0.0)), vec3(65504.0));
+    float m = max(max(c.r, c.g), c.b);
+    float k = m > cap ? cap / m : 1.0;
+    return vec4(c * k, s.a);
+}

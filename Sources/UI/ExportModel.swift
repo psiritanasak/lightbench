@@ -57,6 +57,8 @@ final class ExportModel: ObservableObject {
 
     /// The settings a run uses: a remembered HDR choice is checked against the probe once more here, closing the short window
     /// before the background probe has answered. (An SDR run never evaluates the probe.)
+    /// Runs on the main actor: if an HDR export starts before the background probe has finished, the first read of the cached probe waits on the
+    /// main thread for its two small HEIF encodes (rare and short).
     func settingsForRun() -> ExportSettings { settings.resolvingHDR(writable: hdrProbe()) }
 
     /// Opens the format/quality/resize options sheet. The destination

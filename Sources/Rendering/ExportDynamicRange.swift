@@ -12,17 +12,6 @@ import os
 ///  - HLG: 1.0 decodes at code 0.7498 (10-bit 767), the BT.2408 "75% = 203 nits" reference white; 4.0 = code 0.9677 (10-bit 990).
 /// So CoreGraphics' conversion already places SDR white at the BT.2408 203 nits in both encodings and no pre-scale is needed
 /// (`referenceWhiteScale` is 1). An SDR photo therefore looks like its SDR export on an HDR display.
-extension ExportSettings {
-    /// These settings with a HDR choice reset to SDR when this machine cannot write HDR. `writable` is evaluated only when the settings
-    /// actually use HDR (a rendered HEIC), so an SDR export never runs the probe.
-    func resolvingHDR(writable: @autoclosure () -> Bool) -> ExportSettings {
-        guard usesHDR, !writable() else { return self }
-        var result = self
-        result.dynamicRange = .sdr
-        return result
-    }
-}
-
 enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
     case sdr, hdrPQ, hdrHLG
 
@@ -120,4 +109,15 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
         else { return nil }
         return CIColorKernel(source: source)
     }()
+}
+
+extension ExportSettings {
+    /// These settings with a HDR choice reset to SDR when this machine cannot write HDR. `writable` is evaluated only when the settings
+    /// actually use HDR (a rendered HEIC), so an SDR export never runs the probe.
+    func resolvingHDR(writable: @autoclosure () -> Bool) -> ExportSettings {
+        guard usesHDR, !writable() else { return self }
+        var result = self
+        result.dynamicRange = .sdr
+        return result
+    }
 }

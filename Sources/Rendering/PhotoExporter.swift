@@ -115,6 +115,9 @@ struct ExportSettings: Sendable, Equatable {
     /// Maximum file size in KB for a JPEG/HEIC export (`minimumFileSizeKB...maximumFileSizeKB`); nil = no limit (default).
     /// Ignored for PNG/TIFF/AVIF/WebP and for `.original`; see `sizeLimitBytes`.
     var maxFileSizeKB: Int?
+    /// SDR (default, today's 8-bit file) or an HDR 10-bit Rec.2100 file that keeps highlights above white. Only meaningful for a
+    /// rendered HEIC export (`usesHDR`); every other combination ignores it. See `ExportDynamicRange`.
+    var dynamicRange: ExportDynamicRange = .sdr
 
     static let minimumFileSizeKB = 50
     static let maximumFileSizeKB = 1_000_000
@@ -126,9 +129,12 @@ struct ExportSettings: Sendable, Equatable {
         return min(max(value, minimumFileSizeKB), maximumFileSizeKB)
     }
 
+    /// Whether this export writes the 10-bit HDR file: a rendered HEIC with an HDR dynamic range.
+    var usesHDR: Bool { kind == .rendered && format == .heic && dynamicRange.isHDR }
+
     /// The byte limit that actually applies to the file this export writes, nil when none does.
     var sizeLimitBytes: Int? {
-        guard kind == .rendered, format.supportsSizeLimit, let kb = Self.sanitizedFileSizeKB(maxFileSizeKB) else { return nil }
+        guard kind == .rendered, format.supportsSizeLimit, !usesHDR, let kb = Self.sanitizedFileSizeKB(maxFileSizeKB) else { return nil }
         return kb * 1024
     }
 }
@@ -137,7 +143,7 @@ struct ExportSettings: Sendable, Equatable {
 /// adding a field in a later release never invalidates settings an older build stored. In an extension, not the
 /// struct body, so the memberwise initializer (used by tests and call sites) is kept.
 extension ExportSettings: Codable {
-    private enum CodingKeys: String, CodingKey { case format, quality, resize, namingTemplate, colorSpace, metadata, sharpening, watermark, includeKeywords, includeInfo, kind, maxFileSizeKB }
+    private enum CodingKeys: String, CodingKey { case format, quality, resize, namingTemplate, colorSpace, metadata, sharpening, watermark, includeKeywords, includeInfo, kind, maxFileSizeKB, dynamicRange }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -158,6 +164,8 @@ extension ExportSettings: Codable {
         kind = defaults.kind // a stored `kind` (an older build's) is deliberately ignored
         // A wrong type (a string) or a value outside Int resets this field only; a number is sanitised.
         maxFileSizeKB = ExportSettings.sanitizedFileSizeKB((try? container.decodeIfPresent(Int.self, forKey: .maxFileSizeKB)) ?? nil)
+        // A missing key (an older build's settings) or an unknown value (a newer build's) is SDR, today's file.
+        dynamicRange = (try? container.decodeIfPresent(ExportDynamicRange.self, forKey: .dynamicRange)) ?? defaults.dynamicRange
     }
 
     func encode(to encoder: Encoder) throws {
@@ -175,6 +183,7 @@ extension ExportSettings: Codable {
         try container.encode(includeKeywords, forKey: .includeKeywords)
         try container.encode(includeInfo, forKey: .includeInfo)
         try container.encodeIfPresent(Self.sanitizedFileSizeKB(maxFileSizeKB), forKey: .maxFileSizeKB)
+        try container.encode(dynamicRange, forKey: .dynamicRange)
     }
 }
 
@@ -198,13 +207,17 @@ struct ExportSettingsStore {
     /// is AVIF, never at an ordinary launch.
     func load(
         avifWritable: @autoclosure () -> Bool = AVIFSupport.isWritable,
-        webpWritable: @autoclosure () -> Bool = WebPSupport.isWritable
+        webpWritable: @autoclosure () -> Bool = WebPSupport.isWritable,
+        hdrWritable: @autoclosure () -> Bool = HDRExportSupport.isWritable
     ) -> ExportSettings {
         if let data = defaults.data(forKey: Self.key) {
             var stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
             // A remembered format this machine cannot write (AVIF from another OS, or after a downgrade) resets that field only.
             if stored.format == .avif, !avifWritable() { stored.format = ExportSettings().format }
             if stored.format == .webp, !webpWritable() { stored.format = ExportSettings().format }
+            // A remembered HDR choice resets to SDR when the format is no longer HEIC or this machine cannot write HDR (the probe
+            // is a real encode, so it runs only when an HDR choice is stored, like the AVIF one).
+            if stored.dynamicRange != .sdr, stored.format != .heic || !hdrWritable() { stored.dynamicRange = ExportSettings().dynamicRange }
             return stored
         }
         guard let legacy = defaults.data(forKey: Self.legacyKey),
@@ -428,7 +441,10 @@ enum PhotoExporter {
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(settings.format.fileExtension)
             defer { try? FileManager.default.removeItem(at: tempURL) }
-            try Self.write(resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL, errorPath: photo.path)
+            try Self.write(
+                resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL, errorPath: photo.path,
+                dynamicRange: settings.dynamicRange
+            )
             return Encoded(data: try Data(contentsOf: tempURL), overLimit: false)
         }
         let encoded: Encoded
@@ -579,7 +595,7 @@ enum PhotoExporter {
 
     /// Transparency flattened over opaque black on the OUTPUT-ENCODED values (what the JPEG writer does and `write`'s HEIC
     /// branch pins; blending in linear light would give a different red). An infinite extent is returned as is.
-    private static func flattenedOverBlack(_ image: CIImage, outputColorSpace: CGColorSpace) -> CIImage {
+    static func flattenedOverBlack(_ image: CIImage, outputColorSpace: CGColorSpace) -> CIImage {
         if image.extent.isInfinite { return image }
         let encoded = image.matchedFromWorkingSpace(to: outputColorSpace) ?? image
         let opaque = encoded.composited(over: CIImage(color: .black).cropped(to: image.extent))
@@ -591,9 +607,14 @@ enum PhotoExporter {
     /// output (always JPEG in v1, but this stays format-general rather
     /// than duplicating the three `write*Representation` calls).
     static func write(
-        _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL, errorPath: String? = nil
+        _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL, errorPath: String? = nil,
+        dynamicRange: ExportDynamicRange = .sdr
     ) throws {
         let outputColorSpace = colorSpace.cgColorSpace
+        if format == .heic, let hdrSpace = dynamicRange.cgColorSpace {
+            try writeHDRHEIC(image, quality: quality, hdrColorSpace: hdrSpace, to: url, pathForError: errorPath ?? url.path)
+            return
+        }
         switch format {
         case .jpeg:
             try context.writeJPEGRepresentation(
@@ -634,6 +655,23 @@ enum PhotoExporter {
             let rendered = try renderWebP(image, colorSpace: colorSpace, pathForError: shownPath)
             try encodeWebP(rendered, quality: quality, pathForError: shownPath).write(to: url, options: .atomic)
         }
+    }
+
+    /// The 10-bit HDR HEIC (`ExportDynamicRange`): the image is prepared in the working space (flatten, cap), then encoded through
+    /// `CIContext.heif10Representation` into Rec.2100 PQ/HLG. The quality key is honoured (measured: 10.5 KB / 83 KB / 185 KB at 0.2 /
+    /// 0.6 / 0.95 against 105 KB with no option) and EXIF / GPS / IPTC / XMP keywords ride the image's own `properties` exactly like the
+    /// 8-bit HEIC (measured identical, `HDRExportProbeTests`). Throws `encoderFailed` (naming the photo, not the temp file).
+    private static func writeHDRHEIC(
+        _ image: CIImage, quality: CGFloat, hdrColorSpace: CGColorSpace, to url: URL, pathForError: String
+    ) throws {
+        let prepared = ExportDynamicRange.prepared(image)
+        guard !prepared.extent.isInfinite,
+              let data = try? context.heif10Representation(
+                of: prepared, colorSpace: hdrColorSpace,
+                options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality]),
+              !data.isEmpty
+        else { throw PhotoExportError.encoderFailed(pathForError, .heic) }
+        try data.write(to: url, options: .atomic)
     }
 
     /// The rendered pixels of a WebP export plus the chunk payloads.

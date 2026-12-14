@@ -101,6 +101,14 @@ final class HDRExportTests: XCTestCase {
         }
     }
 
+    func testTheRealProbePassesOnThisMachineWithWhiteWhereMeasured() {
+        // macOS 27 (measured): both encodings pass; on a machine where they do not, the option is simply hidden.
+        let start = Date()
+        let answer = HDRExportSupport.realRoundTrip()
+        print("PROBE R real HDR probe (PQ + HLG encode and decode) = \(answer) in \(Date().timeIntervalSince(start)) s")
+        XCTAssertEqual(HDRExportSupport.isWritable, answer)
+    }
+
     func testProbeIsInjectable() {
         XCTAssertTrue(HDRExportSupport.probe(roundTrip: { true }))
         XCTAssertFalse(HDRExportSupport.probe(roundTrip: { false }))
@@ -146,6 +154,8 @@ final class HDRExportTests: XCTestCase {
         let (cg, depth) = try decoded(url)
         XCTAssertEqual(depth, 10)
         XCTAssertTrue(CGColorSpaceUsesITUR_2100TF(try XCTUnwrap(cg.colorSpace)))
+        XCTAssertTrue(CGColorSpaceIsPQBased(try XCTUnwrap(cg.colorSpace)), "the file is tagged PQ, not HLG")
+        XCTAssertFalse(CGColorSpaceIsHLGBased(try XCTUnwrap(cg.colorSpace)))
         let values = linearValues(cg, atX: [255, 63])
         // Measured on macOS 27: the ramp's end decodes at 3.967 (PQ); the stated tolerance is 5%.
         XCTAssertEqual(values[0], 4, accuracy: 0.2)
@@ -158,6 +168,8 @@ final class HDRExportTests: XCTestCase {
         let (cg, depth) = try decoded(url)
         XCTAssertEqual(depth, 10)
         XCTAssertTrue(CGColorSpaceUsesITUR_2100TF(try XCTUnwrap(cg.colorSpace)))
+        XCTAssertTrue(CGColorSpaceIsHLGBased(try XCTUnwrap(cg.colorSpace)), "the file is tagged HLG, not PQ")
+        XCTAssertFalse(CGColorSpaceIsPQBased(try XCTUnwrap(cg.colorSpace)))
         XCTAssertEqual(linearValues(cg, atX: [255])[0], 4, accuracy: 0.2)
     }
 
@@ -166,7 +178,7 @@ final class HDRExportTests: XCTestCase {
         for range in [ExportDynamicRange.hdrPQ, .hdrHLG] {
             let (cg, _) = try decoded(try writeHDR(constant(1), range))
             // Measured: PQ 0.9996, HLG 0.9993 for linear 1.0; the tolerance is 2%.
-            XCTAssertEqual(linearValues(cg, atX: [16])[0], ExportDynamicRange.referenceWhiteScale, accuracy: 0.02, "\(range)")
+            XCTAssertEqual(linearValues(cg, atX: [16])[0], 1, accuracy: 0.02, "\(range): a literal 1, not the constant")
         }
     }
 
@@ -176,6 +188,60 @@ final class HDRExportTests: XCTestCase {
         let top = linearValues(cg, atX: [255])[0]
         XCTAssertLessThan(top, ExportDynamicRange.headroomCeiling * 1.05, "an 8.0 highlight must not stay 8.0")
         XCTAssertGreaterThan(top, ExportDynamicRange.headroomCeiling * 0.95)
+    }
+
+    // MARK: Wide gamut and the cap
+
+    private let rec2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
+    private let displayP3Linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+
+    private func patch(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, in space: CGColorSpace) -> CIImage {
+        CIImage(color: CIColor(red: r, green: g, blue: b, colorSpace: space)!).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+    }
+
+    private func rgb(_ image: CIImage, in space: CGColorSpace) -> [Float] {
+        var px = [Float](repeating: 0, count: 4)
+        PhotoExporter.context.render(image, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 16, y: 16, width: 1, height: 1), format: .RGBAf, colorSpace: space)
+        return Array(px[0..<3])
+    }
+
+    /// Display P3 red is (1.225, -0.042, -0.020) in extended sRGB. Its linear BT.2020 value from the colour-space matrices is
+    /// (0.7538, 0.0458, -0.0012) (PROBE N): clamping the sRGB negatives first would give (0.767, 0.085, 0.020), an orange-shifted red.
+    func testWideGamutColoursKeepTheirBT2020ValueThroughPrepare() {
+        let red = ExportDynamicRange.prepared(patch(1, 0, 0, in: displayP3Linear))
+        let r = rgb(red, in: rec2020)
+        XCTAssertEqual(r[0], 0.7538, accuracy: 0.015)
+        XCTAssertEqual(r[1], 0.0458, accuracy: 0.015, "an sRGB-space clamp gives 0.085 here")
+        XCTAssertGreaterThanOrEqual(r[2], -0.0005, "the BT.2020 negative (-0.0012) is clamped to 0 in BT.2020")
+        // Display P3 green: matrices give (0.1986, 0.9418, 0.0176); an sRGB-space clamp gives (0.343, 0.960, 0.093).
+        let g = rgb(ExportDynamicRange.prepared(patch(0, 1, 0, in: displayP3Linear)), in: rec2020)
+        XCTAssertEqual(g[0], 0.1986, accuracy: 0.015)
+        XCTAssertEqual(g[1], 0.9418, accuracy: 0.015)
+        XCTAssertEqual(g[2], 0.0176, accuracy: 0.015)
+    }
+
+    func testWideGamutRedAndGreenRoundTripThroughTheFile() throws {
+        try requireHDR()
+        for (name, source, expected) in [("P3 red", (1.0, 0.0, 0.0), [0.7538, 0.0458, 0.0] as [Float]), ("P3 green", (0.0, 1.0, 0.0), [0.1986, 0.9418, 0.0176])] as [(String, (CGFloat, CGFloat, CGFloat), [Float])] {
+            let (cg, _) = try decoded(try writeHDR(patch(source.0, source.1, source.2, in: displayP3Linear), .hdrPQ))
+            let got = rgb(CIImage(cgImage: cg), in: rec2020)
+            for c in 0..<3 { XCTAssertEqual(got[c], expected[c], accuracy: 0.015, "\(name) channel \(c): \(got)") }
+        }
+    }
+
+    /// The cap scales the pixel by cap / max channel, keeping hue: (8, 4, 1) stays in the ratio 8 : 4 : 1 (the SDR-style per-channel clip
+    /// would give 4 : 4 : 1, a yellow).
+    func testTheCapKeepsHue() {
+        let source = patch(8, 4, 1, in: linear)
+        let truth = rgb(source, in: rec2020)
+        let capped = rgb(ExportDynamicRange.prepared(source), in: rec2020)
+        let k = ExportDynamicRange.headroomCeiling / (truth.max() ?? 1)
+        XCTAssertEqual(capped.max() ?? 0, ExportDynamicRange.headroomCeiling, accuracy: 0.02)
+        for c in 0..<3 { XCTAssertEqual(capped[c], truth[c] * k, accuracy: 0.02, "channel \(c): \(capped) vs scaled truth \(truth.map { $0 * k })") }
+        // Under the cap nothing changes.
+        let small = patch(2, 1, 0.5, in: linear)
+        let before = rgb(small, in: rec2020), after = rgb(ExportDynamicRange.prepared(small), in: rec2020)
+        for c in 0..<3 { XCTAssertEqual(after[c], before[c], accuracy: 0.005) }
     }
 
     func testTransparencyIsFlattenedInLinearLight() {
@@ -304,5 +370,7 @@ final class HDRExportTests: XCTestCase {
         XCTAssertTrue(range.contains("CGColorSpace.itur_2100_PQ") && range.contains("CGColorSpace.itur_2100_HLG"))
         let support = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/HDRExportSupport.swift"), encoding: .utf8)
         XCTAssertTrue(support.contains("depth == 10") && support.contains("CGColorSpaceUsesITUR_2100TF"))
+        XCTAssertTrue(support.contains("CGColorSpaceIsPQBased") && support.contains("CGColorSpaceIsHLGBased") && support.contains("codeTolerance"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Sources/Rendering/Shaders/HDRPrepare.cikernel").path))
     }
 }

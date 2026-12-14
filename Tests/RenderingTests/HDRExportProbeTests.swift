@@ -163,4 +163,40 @@ final class HDRExportProbeTests: XCTestCase {
         let direct = half.composited(over: CIImage(color: .black).cropped(to: half.extent)).settingAlphaOne(in: half.extent)
         print("PROBE F half-alpha white over black in the working space -> \(linearValue(direct, x: 4, y: 4)); via flattenedOverBlack PQ -> \(linearValue(PhotoExporter.flattenedOverBlack(half, outputColorSpace: pq), x: 4, y: 4)); sRGB -> \(linearValue(PhotoExporter.flattenedOverBlack(half, outputColorSpace: srgb), x: 4, y: 4))")
     }
+
+    // MARK: 6 negative components (wide-gamut colours) through the encoder
+    func testProbeNegativeComponentsThroughTheEncoder() throws {
+        let p3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        let rec2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
+        func patch(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CIImage {
+            CIImage(color: CIColor(red: r, green: g, blue: b, colorSpace: p3)!).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
+        func rgb2020(_ image: CIImage) -> [Float] {
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(image, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 16, y: 16, width: 1, height: 1), format: .RGBAf, colorSpace: rec2020)
+            return Array(px[0..<3])
+        }
+        func workingRGB(_ image: CIImage) -> [Float] {
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(image, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 16, y: 16, width: 1, height: 1), format: .RGBAf, colorSpace: linear)
+            return Array(px[0..<3])
+        }
+        func fmt(_ v: [Float]) -> String { v.map { String(format: "%.4f", $0) }.joined(separator: ", ") }
+        for (name, rgb) in [("P3 red", (1.0, 0.0, 0.0)), ("P3 green", (0.0, 1.0, 0.0)), ("P3 blue", (0.0, 0.0, 1.0))] as [(String, (CGFloat, CGFloat, CGFloat))] {
+            let src = patch(rgb.0, rgb.1, rgb.2)
+            let truth = rgb2020(src)
+            let working = workingRGB(src)
+            // A: unclamped, handed to the encoder as is.
+            let a = rgb2020(CIImage(cgImage: try XCTUnwrap(decode(try ctx.heif10Representation(of: src, colorSpace: pq, options: [:])))))
+            // B: negatives clamped to 0 in the extended-linear sRGB working space (the first version).
+            let clampedWorking = src.applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 100, y: 100, z: 100, w: 1)])
+            let b = rgb2020(CIImage(cgImage: try XCTUnwrap(decode(try ctx.heif10Representation(of: clampedWorking, colorSpace: pq, options: [:])))))
+            // C: converted to linear BT.2020 first, clamped to 0 THERE, converted back to the working space for the encoder.
+            let in2020 = try XCTUnwrap(src.matchedFromWorkingSpace(to: rec2020))
+            let clamped2020 = in2020.applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 100, y: 100, z: 100, w: 1)])
+            let back = try XCTUnwrap(clamped2020.matchedToWorkingSpace(from: rec2020))
+            let c = rgb2020(CIImage(cgImage: try XCTUnwrap(decode(try ctx.heif10Representation(of: back, colorSpace: pq, options: [:])))))
+            print("PROBE N \(name): working sRGB values \(fmt(working)); true linear BT.2020 \(fmt(truth)); decoded after A (no clamp) \(fmt(a)); B (clamp in sRGB working space) \(fmt(b)); C (clamp in BT.2020) \(fmt(c))")
+        }
+    }
 }

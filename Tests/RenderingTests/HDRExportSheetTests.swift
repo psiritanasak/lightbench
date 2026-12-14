@@ -30,8 +30,23 @@ final class HDRExportSheetTests: XCTestCase {
         XCTAssertFalse(ExportSheetRules.sizeLimitAvailable(settings(.heic, .hdrHLG)))
     }
 
+    func testTheProbeIsNotEvaluatedForAnotherFormat() {
+        var asked = false
+        XCTAssertFalse(ExportSheetRules.dynamicRangeRowVisible(settings(.jpeg), hdrWritable: { asked = true; return true }()))
+        XCTAssertFalse(asked, "reading the probe is a real encode: only a HEIC sheet may trigger it")
+        XCTAssertTrue(ExportSheetRules.dynamicRangeRowVisible(settings(.heic), hdrWritable: { asked = true; return true }()))
+        XCTAssertTrue(asked)
+    }
+
+    func testTheModelWarmsTheProbeInTheBackground() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let model = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportModel.swift"), encoding: .utf8)
+        XCTAssertTrue(model.contains("store.load(hdrWritable: true)"))
+        XCTAssertTrue(model.contains("Task.detached(priority: .utility) { [weak self] in\n            let writable = HDRExportSupport.isWritable"))
+    }
+
     func testTheTexts() {
-        XCTAssertTrue(ExportSheetRules.hdrNotice.hasPrefix("HDR HEIC keeps highlights above white on HDR displays"))
+        XCTAssertTrue(ExportSheetRules.hdrNotice.hasPrefix("Apps that support HDR, such as Apple Photos, should show highlights above white on HDR displays."))
         XCTAssertTrue(ExportSheetRules.hdrNotice.contains("10-bit"))
         XCTAssertEqual(ExportSheetRules.hdrColorSpaceNote, "HDR uses Rec.2100 (BT.2020 colours, PQ or HLG)")
         XCTAssertTrue(ExportSheetRules.originalNotice.contains("dynamic range"))

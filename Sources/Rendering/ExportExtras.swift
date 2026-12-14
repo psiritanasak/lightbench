@@ -164,13 +164,13 @@ enum ExportSheetRules {
         settings.kind == .rendered && settings.format.supportsSizeLimit && !settings.usesHDR
     }
 
-    /// The Dynamic range row: only for a rendered HEIC, and only where this machine can write a 10-bit HEIC (`HDRExportSupport`).
-    static func dynamicRangeRowVisible(_ settings: ExportSettings, hdrWritable: Bool) -> Bool {
-        settings.kind == .rendered && settings.format == .heic && hdrWritable
+    /// The Dynamic range row: only for a rendered HEIC (the probe, a real encode, is NOT evaluated for any other format), and only where this machine can write a 10-bit HEIC (`HDRExportSupport`).
+    static func dynamicRangeRowVisible(_ settings: ExportSettings, hdrWritable: @autoclosure () -> Bool) -> Bool {
+        settings.kind == .rendered && settings.format == .heic && hdrWritable()
     }
 
     /// Shown under the Dynamic range picker while an HDR choice is active.
-    static let hdrNotice = "HDR HEIC keeps highlights above white on HDR displays (Apple Photos, Safari). Other apps may show it dimmer or clipped. 10-bit. A file-size limit is not available."
+    static let hdrNotice = "Apps that support HDR, such as Apple Photos, should show highlights above white on HDR displays. Other apps may show it dimmer or clipped. 10-bit. A file-size limit is not available."
 
     /// Replaces the Color space picker while HDR is on: the file is always Rec.2100.
     static let hdrColorSpaceNote = "HDR uses Rec.2100 (BT.2020 colours, PQ or HLG)"

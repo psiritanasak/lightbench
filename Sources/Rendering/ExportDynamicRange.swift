@@ -38,18 +38,26 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
     /// Factor applied to the linear values before the encode. 1: the measured placement of linear 1.0 is already 203 nits (see above).
     static let referenceWhiteScale: Float = 1
 
-    /// Hard ceiling of the linear value written (a multiple of SDR white). A BY-EYE CONVENTION, not a measured optimum: it keeps a
-    /// blown-out sun from becoming thousands of nits. Measured effect: 4.0 decodes at 812.7 nits in PQ and at code 0.9677 in HLG
+    /// Hard ceiling of the largest linear BT.2020 channel written (a multiple of SDR white). A BY-EYE CONVENTION, not a measured optimum: it
+    /// keeps a blown-out sun from becoming thousands of nits. Measured effect: 4.0 decodes at 812.7 nits in PQ and at code 0.9677 in HLG
     /// (below its nominal peak), and a 4.0 ramp reads back within about 1% (PQ 3.967, HLG 3.990 at the ramp's end). No soft knee.
+    /// The cap SCALES the whole pixel (`HDRPrepare.cikernel`), so hue and saturation survive: an (8, 4, 1) orange highlight stays orange at
+    /// half the brightness it asked for, where per-channel clipping would give (4, 4, 1), a yellow. (The SDR export clips such a pixel to white.)
     static let headroomCeiling: Float = 4
 
-    /// `image` prepared for the 10-bit encode: transparency flattened over black IN THE WORKING (extended-linear) space with alpha 1,
-    /// scaled to the reference white, and capped at `headroomCeiling`. Negative components (out-of-sRGB colours) are clamped to 0.
+    /// `image` prepared for the 10-bit encode, returned in the working (extended-linear sRGB) space: transparency flattened over black IN
+    /// THE WORKING space, scaled to the reference white, converted to linear BT.2020 (the encoder's gamut), where `HDRPrepare.cikernel` clamps
+    /// negatives to 0 and applies the hue-preserving cap, then converted back for the encoder.
+    /// Negatives are clamped in BT.2020, NOT in sRGB: a Display P3 red is (1.225, -0.042, -0.020) in extended sRGB, and clamping there
+    /// moved its decoded BT.2020 value from 0.754, 0.046, -0.001 to 0.767, 0.085, 0.020 (PROBE N; orange-shifted, narrower than the SDR P3
+    /// file). Clamped in BT.2020 it decodes at 0.7575, 0.0456, 0.0000, the same as handing the encoder the unclamped values (it handles small
+    /// negatives itself, by clipping at 0); the clamp stays so the encoder never sees a value outside what PQ/HLG can code.
     /// Not `flattenedOverBlack`: that blends in the OUTPUT-encoded values, which for PQ turns half-transparent white into 0.044
     /// instead of the 0.5 a linear blend gives (PROBE F), a visible darkening. An infinite extent is returned as is.
     static func prepared(_ image: CIImage) -> CIImage {
         let extent = image.extent
         if extent.isInfinite { return image }
+        // Over opaque black the result already has alpha 1; `settingAlphaOne` is belt and braces.
         var out = image.composited(over: CIImage(color: .black).cropped(to: extent)).settingAlphaOne(in: extent)
         if referenceWhiteScale != 1 {
             let s = CGFloat(referenceWhiteScale)
@@ -60,10 +68,28 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
             ])
         }
-        let ceiling = CGFloat(headroomCeiling)
-        return out.applyingFilter("CIColorClamp", parameters: [
-            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1),
-        ]).cropped(to: extent).settingProperties(image.properties)
+        guard let rec2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020),
+              let in2020 = out.matchedFromWorkingSpace(to: rec2020) else { return out.settingProperties(image.properties) }
+        let limited: CIImage
+        if let kernel = hdrPrepareKernel,
+           let result = kernel.apply(extent: extent, arguments: [in2020, headroomCeiling]) {
+            limited = result
+        } else {
+            // Kernel unavailable: per-channel clamp (hue is NOT preserved above the cap).
+            let ceiling = CGFloat(headroomCeiling)
+            limited = in2020.applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1),
+            ])
+        }
+        return (limited.matchedToWorkingSpace(from: rec2020) ?? limited).cropped(to: extent).settingProperties(image.properties)
     }
+
+    /// `HDRPrepare.cikernel`; `nil` degrades to a per-channel clamp.
+    private static let hdrPrepareKernel: CIColorKernel? = {
+        guard let url = Bundle.main.url(forResource: "HDRPrepare", withExtension: "cikernel"),
+              let source = try? String(contentsOf: url, encoding: .utf8)
+        else { return nil }
+        return CIColorKernel(source: source)
+    }()
 }

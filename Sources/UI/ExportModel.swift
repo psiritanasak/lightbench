@@ -32,9 +32,17 @@ final class ExportModel: ObservableObject {
 
     init(store: ExportSettingsStore = ExportSettingsStore()) {
         self.store = store
-        self.settings = store.load()
+        // A stored HDR choice is loaded as is (the probe is a real encode and must not run here, on the main thread) and reset below once
+        // the background probe has answered. Every other coercion (AVIF, WebP, HDR on a non-HEIC format) still happens in `load`.
+        self.settings = store.load(hdrWritable: true)
         // The AVIF probe (a real encode, about 190 ms cold) runs in the background so the first Export sheet does not wait for it.
         Task.detached(priority: .utility) { _ = AVIFSupport.isWritable }
+        // Same for the HDR probe (two small HEIF encodes); a machine that cannot write HDR drops a remembered HDR choice back to SDR.
+        Task.detached(priority: .utility) { [weak self] in
+            let writable = HDRExportSupport.isWritable
+            guard !writable else { return }
+            await MainActor.run { if self?.settings.dynamicRange.isHDR == true { self?.settings.dynamicRange = .sdr } }
+        }
     }
 
     /// Opens the format/quality/resize options sheet. The destination

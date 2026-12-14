@@ -6,6 +6,8 @@ enum ViewCommand: Equatable {
     case showLibrary
     case showEditor
     case toggleBefore
+    /// Z on the Crop tab: zoom the preview to the remembered zoom and back to fit.
+    case toggleCropZoom
     case toggleSideBySide
     case setCompare(CompareViewMode)
     case selectTab(EditorTab)
@@ -53,6 +55,8 @@ enum ViewCommandRules {
             return editor && c.hasOpenImage && c.canCompare && free
         case .selectTab(let tab):
             return editor && free && EditorTab.railTabs.contains(tab)
+        case .toggleCropZoom:
+            return editor && c.hasOpenImage && c.selectedTab == .crop && free
         case .toggleFilmstrip:
             return editor && free
         case .toggleInfoPanel:
@@ -73,7 +77,7 @@ enum ViewCommandRules {
         case .selectTab(let tab): return c.selectedTab == tab
         case .toggleFilmstrip: return c.filmstripVisible
         case .toggleInfoPanel: return c.infoPanelVisible
-        case .showLibrary, .showEditor, .revertToOriginal, .export: return false
+        case .showLibrary, .showEditor, .revertToOriginal, .export, .toggleCropZoom: return false
         }
     }
 
@@ -108,6 +112,7 @@ enum AppKeyCommand {
             case "m": return .selectTab(.masks)
             case "r": return .selectTab(.crop)
             case "y": return .toggleSideBySide
+            case "z": return .toggleCropZoom
             case "\\": return .toggleBefore
             default: return nil
             }

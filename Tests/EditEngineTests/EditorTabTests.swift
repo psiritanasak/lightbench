@@ -8,9 +8,9 @@ final class EditorTabTests: XCTestCase {
         XCTAssertEqual(EditorTab.allCases.map(\.label), ["Adjust", "Looks", "Retouch", "Red-Eye", "Masks", "Crop"])
     }
 
-    func testCompareAndZoomSurviveEverywhereButCrop() {
-        for tab in [EditorTab.adjust, .looks, .retouch, .redEye, .masks] { XCTAssertTrue(tab.keepsCompareAndZoom, tab.label) }
-        XCTAssertFalse(EditorTab.crop.keepsCompareAndZoom)
+    func testZoomSurvivesEveryTabIncludingCrop() {
+        // Zoom while cropping (`CropZoomRules`): Crop no longer resets zoom (Compare is turned off on entering Crop by ContentView).
+        for tab in EditorTab.allCases { XCTAssertTrue(tab.keepsCompareAndZoom, tab.label) }
     }
 
     // MARK: - Point-tool ownership (what a tab switch does to armed modes and selections)

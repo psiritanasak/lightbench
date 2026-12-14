@@ -227,7 +227,8 @@ struct ContentView: View {
     /// point-interaction/crop/mask modes do, since their overlays are
     /// positioned against `currentFitRect` assuming no zoom/pan is active.
     /// The Remove tool (Place Spots / a selected spot) is the exception: its overlays are positioned against
-    /// `ZoomPanGeometry.displayedRect`, so zoom stays available there.
+    /// `ZoomPanGeometry.displayedRect`, so zoom stays available there. So is the Crop tab (zoom while cropping, `CropZoomRules`: the
+    /// crop overlay follows `displayedRect` too; not checked on screen).
     /// Phase 7 slice 3 Session A briefly narrowed this to a `.radial`-only
     /// variant of this check (a since-deleted `isEditingRadialMask`
     /// property — don't grep for it, it's gone), since the Linear mask had
@@ -255,7 +256,10 @@ struct ContentView: View {
         // eyedropper's own capture layer. `!isPickingPointColor` is the
         // exact same term, one kind later (Point Color Slice B) — same
         // reasoning, same un-zoomed assumption in its own tap-capture layer.
-        document.currentImage != nil && !isCroppingActive && !isPickingWhiteBalance
+        document.currentImage != nil
+            && (!isCroppingActive || CropZoomRules.canZoomWhileCropping(
+                isPickingWhiteBalance: isPickingWhiteBalance, isPlacingRedEye: isPlacingRedEyeCorrections, compareIsSplit: compareMode == .split))
+            && !isPickingWhiteBalance
             && !isPlacingRedEyeCorrections && !isEditingOverlayMask && !isPaintingBrush && !isPickingColorRange
             && !isPickingPointColor && !isPickingSubject && !isTargetedArmed
     }
@@ -270,6 +274,11 @@ struct ContentView: View {
               document.editState.isGeometryAtIdentity,
               let id = adjustPanel.selectedRetouchSpotID else { return false }
         return document.editState.retouchSpots.contains { $0.id == id }
+    }
+
+    /// Space is the hand tool on the Crop tab while zoomed in (`CropZoomRules.spaceIsHandTool`).
+    private var cropSpaceIsHandTool: Bool {
+        CropZoomRules.spaceIsHandTool(cropTabShowing: isCroppingActive, zoomScale: zoomScale)
     }
 
     /// The Remove tool owns plain pointer drags on the photo (armed, or a spot selected): panning is then Space + drag.
@@ -541,6 +550,8 @@ struct ContentView: View {
     /// Space is held while the Remove tool is active: the drag-to-pan layer is mounted for as long as it is (`RetouchZoomRules`). Reset
     /// whenever the tool ends or the image pane loses keyboard focus, so a lost key-up cannot leave it on.
     @State private var isSpaceHeld = false
+    /// The zoom the Crop tab's Z key returns to (set when Z zooms back out to fit). UI-only.
+    @State private var cropRememberedZoom: CGFloat?
 
     /// The Adjust panel's own presentation-only state (section expansion,
     /// histogram mode, selected Selective Color band). Owned HERE rather than
@@ -672,6 +683,11 @@ struct ContentView: View {
         case .showEditor:
             // Switches only, like the toolbar toggle: it does not open the focused photo.
             showLibrary = false
+        case .toggleCropZoom:
+            let next = CropZoomRules.toggledZoom(current: zoomScale, remembered: cropRememberedZoom)
+            zoomScale = next.zoom
+            panOffset = .zero
+            cropRememberedZoom = next.remembered
         case .toggleFilmstrip:
             isFilmstripVisible.toggle()
         case .toggleInfoPanel:
@@ -1509,8 +1525,8 @@ struct ContentView: View {
         }
         // Each point tool belongs to one tab (`EditorTab.switchEffects`): a switch disarms the armed mode and clears the mask / Point
         // Color / retouch selections unless the destination tab owns them, so no overlay stays live on a tab with no way to turn it off. Compare and
-        // zoom survive a switch to any tab that shows the live image (before/after while browsing looks) but reset on Crop
-        // (`EditorTab.keepsCompareAndZoom`; the rail's Compare entry (`EditorRailActionRules.canCompare`) and `canZoom` already gate Crop).
+        // zoom survive a switch to any tab that shows the live image (before/after while browsing looks) (zoom also survives Crop since zoom while
+        // cropping, `CropZoomRules`; Compare is still turned off there, `EditorRailActionRules.canCompare` gates its entry).
         // A closed popover leaves keyboard focus nowhere: hand it back to the image pane (Escape/arrows/Delete live there). Not in
         // Library mode (the grid claims its own focus), and not when the click that dismissed the popover landed on a text field
         // — checked one run-loop turn later, once that field has taken focus (a field being edited has an `NSTextView` first
@@ -1559,6 +1575,8 @@ struct ContentView: View {
                 zoomScale = 1
                 panOffset = .zero
             }
+            // Compare cannot run on the Crop tab (`canCompare`); zoom now survives it (`CropZoomRules`).
+            if newTab == .crop { compareMode = .off }
             // Returning to a tab that owns a selection brings it back if it still exists (never the mask: see `TabMemory`).
             if newTab == .retouch {
                 adjustPanel.selectedRetouchSpotID = tabMemory.restoredRetouchSpotID(
@@ -1598,10 +1616,13 @@ struct ContentView: View {
         // full-pane pan layer mounted over the spot layers. SwiftUI keeps `@FocusState` when the app/window deactivates, so those two
         // are reset explicitly as well.
         .onChange(of: retouchToolActive) { _, active in
-            isSpaceHeld = RetouchZoomRules.spaceHeldAfterChange(spaceHeld: isSpaceHeld, toolActive: active, paneFocused: isImagePaneFocused)
+            isSpaceHeld = RetouchZoomRules.spaceHeldAfterChange(spaceHeld: isSpaceHeld, toolActive: active || cropSpaceIsHandTool, paneFocused: isImagePaneFocused)
+        }
+        .onChange(of: cropSpaceIsHandTool) { _, active in
+            isSpaceHeld = RetouchZoomRules.spaceHeldAfterChange(spaceHeld: isSpaceHeld, toolActive: active || retouchToolActive, paneFocused: isImagePaneFocused)
         }
         .onChange(of: isImagePaneFocused) { _, focused in
-            isSpaceHeld = RetouchZoomRules.spaceHeldAfterChange(spaceHeld: isSpaceHeld, toolActive: retouchToolActive, paneFocused: focused)
+            isSpaceHeld = RetouchZoomRules.spaceHeldAfterChange(spaceHeld: isSpaceHeld, toolActive: retouchToolActive || cropSpaceIsHandTool, paneFocused: focused)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in isSpaceHeld = false }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in isSpaceHeld = false }
@@ -2047,7 +2068,7 @@ struct ContentView: View {
                     // separate handler: `handleImagePaneKeyPress` is `.down`/`.repeat` only and its Escape paths assume that.
                     // `.repeat` is included and swallowed: left to fall through, key repeat would beep for as long as Space is held.
                     .onKeyPress(keys: [.space], phases: [.down, .repeat, .up]) { keyPress in
-                        guard RetouchZoomRules.spaceIsHandTool(toolActive: retouchToolActive) else { return .ignored }
+                        guard RetouchZoomRules.spaceIsHandTool(toolActive: retouchToolActive) || cropSpaceIsHandTool else { return .ignored }
                         isSpaceHeld = keyPress.phase != .up
                         return .handled
                     }
@@ -2139,9 +2160,16 @@ struct ContentView: View {
         // it). `currentFitRect` is shared with the aspect-picker action in
         // the sidebar (outside the `GeometryReader`'s own scope), via
         // `containerSize`.
+        let cropPan = CropZoomRules.panLayer(canZoom: canZoom, zoomScale: zoomScale, compareIsSplit: compareMode == .split,
+                                             spaceHeld: isSpaceHeld)
         if isCroppingActive, let fitRect = currentFitRect {
+            // Below the crop overlay: only drags the overlay leaves alone (outside the crop rect and its handles) pan.
+            if cropPan == .belowOverlay {
+                PanOverlay(fitRect: fitRect, grabRect: CGRect(origin: .zero, size: containerSize), zoomScale: $zoomScale, panOffset: $panOffset)
+            }
             CropOverlayView(
-                fitRect: fitRect,
+                fitRect: CropZoomRules.overlayRect(fitRect: fitRect, zoom: zoomScale, pan: panOffset,
+                                                   paneBounds: CGRect(origin: .zero, size: containerSize)),
                 cropInsetTop: $document.editState.cropInsetTop,
                 cropInsetBottom: $document.editState.cropInsetBottom,
                 cropInsetLeft: $document.editState.cropInsetLeft,
@@ -2151,6 +2179,13 @@ struct ContentView: View {
             // A rotation (button, undo, import) mid-drag would leave the overlay's start-of-drag insets stale: a new identity
             // per turn count recreates the view, which ends any drag in progress.
             .id(document.editState.rotationQuarterTurns)
+            // A zoomed overlay extends past the pane: confine it (and its hit areas) to the pane.
+            .frame(width: containerSize.width, height: containerSize.height)
+            .clipped()
+            // Space held: the hand tool grabs drags anywhere, over the handles too.
+            if cropPan == .aboveOverlay {
+                PanOverlay(fitRect: fitRect, grabRect: CGRect(origin: .zero, size: containerSize), zoomScale: $zoomScale, panOffset: $panOffset)
+            }
         }
         // WB eyedropper tap-capture. Gated on `!isCroppingActive` (on top
         // of `isPickingWhiteBalance` itself only ever being armable from
@@ -2512,7 +2547,7 @@ struct ContentView: View {
         // below) reuses the same `canZoom && zoomScale > 1 && compareMode
         // != .split` gate. While the Remove tool is active this layer is mounted only with Space held
         // (`RetouchZoomRules.mountsPanLayer`), whereas the arrow keys always pan.
-        if canZoom, zoomScale > 1 {
+        if canZoom, zoomScale > 1, !isCroppingActive {
             if compareMode == .sideBySide, let (leftRect, rightRect) = sideBySideFitRects {
                 PanOverlay(fitRect: leftRect, zoomScale: $zoomScale, panOffset: $panOffset)
                 PanOverlay(fitRect: rightRect, zoomScale: $zoomScale, panOffset: $panOffset)

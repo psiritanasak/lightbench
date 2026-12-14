@@ -8,6 +8,11 @@ import CoreGraphics
 /// DISPLAYED size: at zoom 2 the same pointer travel moves an edge half as many fractions. Panning is a drag outside the crop rect
 /// (the pan layer sits BELOW the overlay, whose dimmed area does not take hits) or Space + drag anywhere (the pan layer sits ABOVE it).
 /// NOT checked on screen: these rules are unit-tested only.
+///
+/// Known v1 limits: (1) with no crop yet and zoom > 1 the crop rect covers the whole pane, so a plain drag does nothing (it grabs the
+/// interior); panning is then Space + drag or the arrow keys (Lightroom pans with a drag inside the box). (2) Entering or leaving
+/// Crop while zoomed keeps zoom/pan in normalised units, so the view shows a different region of the picture (the cropped picture
+/// outside, the uncropped one inside); it never shows anything outside the picture.
 enum CropZoomRules {
     /// Mirrors `EditPipeline.kMaxCropInset` (private there), like `CropOverlayView` always did.
     static let maxInset = 0.45

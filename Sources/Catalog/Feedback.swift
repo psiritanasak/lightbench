@@ -35,8 +35,15 @@ enum FeedbackPresentation: Equatable, Sendable {
 /// An optional follow-up button on a result.
 enum FeedbackAction: Equatable, Sendable {
     case revealInFinder([URL])
+    /// Opens the Repair Catalog sheet (the catalog health alert).
+    case openCatalogRepair
 
-    var title: String { "Show in Finder" }
+    var title: String {
+        switch self {
+        case .revealInFinder: return "Show in Finder"
+        case .openCatalogRepair: return "Repair\u{2026}"
+        }
+    }
 }
 
 // MARK: - Feedback

@@ -34,6 +34,8 @@ struct RenameBusyState {
     var isXMPBusy = false
     /// A catalog backup is being written or a restore confirmation is up (a rename rewrites catalog rows and file names the backup is reading).
     var isBackupBusy = false
+    /// The Repair Catalog sheet is up or a catalog check / repair is running (a rename rewrites catalog rows the repair is reading).
+    var isCatalogRepairBusy = false
     /// A Move to Trash confirmation is up or photos are being moved (a rename would move the files under it). Left false in the providers the
     /// Trash itself uses, which would otherwise refuse their own run.
     var isTrashBusy = false
@@ -54,6 +56,7 @@ struct RenameBusyState {
         if isEnhancing { return "Enhance is running — wait for it to finish." }
         if isMerging { return "Photo Merge is in progress — wait for it to finish." }
         if isBackupBusy { return "A catalog backup or restore is in progress — wait for it to finish." }
+        if isCatalogRepairBusy { return "The catalog is being checked or repaired — wait for it to finish." }
         if isTrashBusy { return "Photos are being moved to the Trash — wait for it to finish." }
         if isImportCopyBusy { return "Photos are being copied into the Library — wait for it to finish." }
         if isRelocateFolderBusy { return "A folder is being relocated — wait for it to finish." }

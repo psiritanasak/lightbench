@@ -194,12 +194,12 @@ extension CatalogDatabase {
     /// A backup straight into the Backups folder (Preferences ▸ Back Up Now): no panel, kind `.manual`, then ONLY the manual pool is pruned to
     /// `keepNewest` (daily and safety backups are never touched by it), and the file just written is never the one removed. Two clicks within
     /// one second write the same name; the later copy replaces the earlier (same content).
-    func backUpIntoBackupsFolder(_ directory: URL, now: Date = Date(), keepNewest: Int) async throws -> URL {
+    func backUpIntoBackupsFolder(_ directory: URL, now: Date = Date(), keepNewest: Int, skipPrune: Bool = false) async throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(Self.backupFileName(.manual, at: now))
         try await backUp(to: destination)
         // `backUp` validated the file it just published, so it needs no second integrity_check.
-        Self.pruneBackups(in: directory, keepNewest: keepNewest, kinds: [.manual], protecting: destination.lastPathComponent,
+        Self.pruneBackups(in: directory, keepNewest: keepNewest, kinds: [.manual], protecting: destination.lastPathComponent, skipPrune: skipPrune,
                           knownValid: destination)
         return destination
     }

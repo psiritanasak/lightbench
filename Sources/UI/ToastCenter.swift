@@ -27,6 +27,7 @@ final class ToastCenter: ObservableObject {
                 perform: { action in
                     switch action {
                     case .revealInFinder(let urls): NSWorkspace.shared.activateFileViewerSelecting(urls)
+                    case .openCatalogRepair: break // only ever on an alert (an error), never a toast
                     }
                 }
             )

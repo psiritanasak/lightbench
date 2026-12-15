@@ -156,9 +156,12 @@ struct PhotoAppApp: App {
                     .disabled(!ViewCommandRules.isEnabled(.export, context: viewContext))
                 Divider()
                 Button("Back Up Catalog…") { catalog.backupRequested = .backUp }
-                    .disabled(cull.isActive || catalog.backupBusy)
+                    .disabled(cull.isActive || catalog.backupBusy || catalog.catalogRepairBusy)
                 Button("Restore Catalog from Backup…") { catalog.backupRequested = .restore }
-                    .disabled(cull.isActive || catalog.backupBusy || catalog.isRenameInProgress || renameModel.isWorking)
+                    .disabled(cull.isActive || catalog.backupBusy || catalog.catalogRepairBusy || catalog.isRenameInProgress || renameModel.isWorking)
+                // A thorough check of the catalog file (integrity and foreign keys); damage opens the Repair Catalog sheet.
+                Button("Check Catalog Health…") { Task { await catalog.checkCatalogHealthOnDemand() } }
+                    .disabled(cull.isActive || catalog.backupBusy || catalog.catalogRepairBusy || catalog.isRenameInProgress || renameModel.isWorking)
             }
             // View menu items go into the system View menu (`before: .toolbar`), never a second menu of the same name. They only REQUEST
             // through `EditorViewBridge`: `ContentView` performs the request (it owns the compare / tab / filmstrip state) and re-checks the

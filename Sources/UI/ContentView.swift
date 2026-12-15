@@ -63,6 +63,7 @@ struct ContentView: View {
                     isMerging: catalog.mergeBusy,
                     isXMPBusy: catalog.xmpBusy,
                     isBackupBusy: catalog.backupBusy,
+                    isCatalogRepairBusy: catalog.catalogRepairBusy,
                     isTrashBusy: includingTrash && catalog.trashBusy,
                     isImportCopyBusy: includingImportCopy && catalog.importCopyBusy,
                     isTetherBusy: includingTether && catalog.tetherBusy,
@@ -1316,7 +1317,9 @@ struct ContentView: View {
         // Stacked alert modifiers could leave one stuck when two fired
         // together, hence one modifier with many sources.
         contentWithExportAlerts
-            .feedbackAlert(feedbackSources, queues: feedbackQueues)
+            .feedbackAlert(feedbackSources, queues: feedbackQueues) { action in
+                if action == .openCatalogRepair { catalog.repairRequested = true }
+            }
             // Sync Settings: the confirmation is a sheet with a checkbox per group of adjustments (`PasteSyncSheet.swift`); the open
             // photo has its History step, every other target is overwritten on disk (Undo Paste in the Photo menu reverses it).
             .pasteSyncSheet(model: pasteModel, openPhotoIsTarget: { targets in

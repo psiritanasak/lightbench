@@ -197,13 +197,8 @@ final class CatalogRepairTests: XCTestCase {
         let stamp = try mtime(damaged)
 
         let quick = try CatalogRepair.quickRepair(damaged: damaged, scratchDir: scratch)
-        switch quick {
-        case .notApplicable(let reason):
-            print("PROBE quickRepair on zeroed photo page: notApplicable (\(reason))")
-        case .repaired(let repaired):
-            print("PROBE quickRepair on zeroed photo page: repaired, \(repaired.photoCount) photos")
-            XCTAssertLessThan(repaired.photoCount, photoTotal)
-        }
+        guard case .notApplicable(let reason) = quick else { return XCTFail("a table page is damaged: quick repair must not claim success") }
+        print("PROBE quickRepair on zeroed photo page: notApplicable (\(reason))")
         try assertUntouched(damaged, hash: hash, mtime: stamp)
 
         let outcome = try CatalogRepair.salvage(damaged: damaged, scratchDir: scratch)
@@ -219,6 +214,10 @@ final class CatalogRepairTests: XCTestCase {
             XCTAssertEqual(report.perTable.first { $0.name == name }?.status, .full, name)
         }
         XCTAssertEqual(report.orphansRemoved, orphanCollection + orphanKeyword + orphanInfo + orphanCopies)
+        let collectionPhoto = try XCTUnwrap(report.perTable.first { $0.name == "collection_photo" })
+        XCTAssertEqual(collectionPhoto.status, .partial, "removed orphans are reported, not hidden")
+        XCTAssertEqual(collectionPhoto.lost, orphanCollection)
+        XCTAssertEqual(collectionPhoto.kept, (before["collection_photo"] ?? 0) - orphanCollection)
         XCTAssertGreaterThan(report.orphansRemoved, 0)
         XCTAssertEqual(report.photoCount, photoTotal - lostIDs.count - orphanCopies)
         XCTAssertTrue(report.summaryText.contains("photos \(photo.kept) of \(photoTotal)"), report.summaryText)
@@ -283,7 +282,7 @@ final class CatalogRepairTests: XCTestCase {
         print("PROBE quickRepair on index-only damage: all rows kept (\(photoTotal) photos); steps=\(repaired.steps.count)")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scratch.path), [repaired.url.lastPathComponent])
 
-        try CatalogRepair.stageRepaired(validated: repaired.url, catalogDir: catalogDir)
+        try CatalogRepair.stageRepaired(validated: repaired.url, scratchDir: scratch, catalogDir: catalogDir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: repaired.url.path), "the scratch result is removed once staged")
         XCTAssertTrue(FileManager.default.fileExists(atPath: catalogDir.appendingPathComponent(CatalogDatabase.pendingRestoreFileName).path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scratch.path), [])
@@ -456,5 +455,238 @@ final class CatalogRepairTests: XCTestCase {
         let queue = try DatabaseQueue()
         let options = try queue.read { try String.fetchAll($0, sql: "PRAGMA compile_options") }
         print("PROBE sqlite \(try queue.read { try String.fetchOne($0, sql: "SELECT sqlite_version()") ?? "?" }); dbstat=\(options.contains("ENABLE_DBSTAT_VTAB"))")
+    }
+
+    // MARK: review round 1
+
+    func testQuickRepairRefusesWhenAnInteriorTablePageIsOrphaned() throws {
+        let damaged = url("interior.sqlite")
+        try makePopulated(at: damaged)
+        let ps = try pageSize(damaged)
+        let data = try Data(contentsOf: damaged)
+        let root = try rootPage(of: "photo", in: damaged)
+        XCTAssertEqual(data[data.startIndex + (root - 1) * ps], 0x05, "premise: the photo root is an interior page")
+        let cells = u16(data, (root - 1) * ps + 3)
+        let handle = try FileHandle(forUpdating: damaged)
+        try handle.seek(toOffset: UInt64((root - 1) * ps + 3))
+        handle.write(Data([UInt8((cells - 1) >> 8), UInt8((cells - 1) & 0xFF)])) // drop the last child pointer
+        try handle.close()
+        let hash = try digest(damaged)
+        let outcome = try CatalogRepair.quickRepair(damaged: damaged, scratchDir: scratch)
+        guard case .notApplicable(let reason) = outcome else { return XCTFail("photos are unreachable: must not be .repaired") }
+        print("PROBE quickRepair with a dropped child pointer: notApplicable (\(reason))")
+        XCTAssertTrue(reason.contains("more entries"), "refused by the index-vs-table count check, not only by luck later: \(reason)")
+        XCTAssertEqual(try digest(damaged), hash)
+    }
+
+    func testSalvageLosesOnlyTheRowWithADamagedOverflowPage() throws {
+        let file = url("overflow.sqlite")
+        let db = try CatalogDatabase(path: file.path)
+        try db.dbQueue.write { db in
+            for index in 1...50 {
+                try db.execute(sql: "INSERT INTO photo (path, filename, fileSize, importedAt) VALUES (?, ?, 1, ?)", arguments: ["/tmp/ov/\(index).jpg", "\(index).jpg", Date()])
+                try db.execute(sql: "INSERT INTO photo_info (photoId, caption, updatedAt) VALUES (?, ?, ?)",
+                               arguments: [index, index == 20 ? String(repeating: "c", count: 12_000) : "short \(index)", Date()])
+            }
+        }
+        let page = try scalar("SELECT MIN(pageno) FROM dbstat WHERE name = 'photo_info' AND pagetype = 'overflow'", on: file)
+        print("PROBE first overflow page of photo_info: \(page)")
+        XCTAssertGreaterThan(page, 0)
+        try zeroPage(page, in: file, pageSize: try pageSize(file))
+        let started = Date()
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        let elapsed = Date().timeIntervalSince(started)
+        print("PROBE overflow salvage took \(String(format: "%.2f", elapsed)) s")
+        let info = try XCTUnwrap(outcome.report.perTable.first { $0.name == "photo_info" })
+        XCTAssertEqual(info.kept, 49)
+        XCTAssertEqual(info.lost, 1)
+        XCTAssertEqual(info.status, .partial)
+        XCTAssertEqual(outcome.report.perTable.first { $0.name == "photo" }?.status, .full)
+        XCTAssertLessThan(elapsed, 10)
+    }
+
+    func testOrphansAreReportedPerTableNotHidden() throws {
+        let file = url("orphans200.sqlite")
+        try makePopulated(at: file)
+        let originalRows = try scalar("SELECT COUNT(*) FROM collection_photo", on: file)
+        try sql("WITH RECURSIVE c(i) AS (SELECT 10001 UNION ALL SELECT i + 1 FROM c WHERE i < 10200) INSERT INTO collection_photo (collectionId, photoId) SELECT 2, i FROM c",
+                on: file, foreignKeys: false)
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        let table = try XCTUnwrap(outcome.report.perTable.first { $0.name == "collection_photo" })
+        XCTAssertEqual(table.kept, originalRows)
+        XCTAssertEqual(table.lost, 200)
+        XCTAssertEqual(table.status, .partial)
+        XCTAssertEqual(outcome.report.orphansRemoved, 200)
+        XCTAssertFalse(outcome.report.userAuthoredSummary.contains("collections: fully recovered"), "\(outcome.report.userAuthoredSummary)")
+        XCTAssertTrue(outcome.report.summaryText.contains("collections: \(originalRows) of \(originalRows + 200) rows"), outcome.report.summaryText)
+    }
+
+    func testAnUnreadableParentTableMakesItsDependentsLost() throws {
+        let file = url("noparent.sqlite")
+        try makePopulated(at: file)
+        let ps = try pageSize(file)
+        try zeroPage(try rootPage(of: "keyword", in: file), in: file, pageSize: ps)
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        let keyword = try XCTUnwrap(outcome.report.perTable.first { $0.name == "keyword" })
+        let link = try XCTUnwrap(outcome.report.perTable.first { $0.name == "photo_keyword" })
+        XCTAssertEqual(keyword.status, .unreadable)
+        XCTAssertEqual(keyword.kept, 0)
+        XCTAssertEqual(link.kept, 0)
+        XCTAssertEqual(link.lost, 40)
+        XCTAssertEqual(link.status, .unreadable)
+        XCTAssertTrue(keyword.note?.contains("limited") == true, "the unreadable last row number is said: \(keyword.note ?? "nil")")
+        XCTAssertEqual(outcome.report.perTable.first { $0.name == "photo" }?.status, .full)
+        XCTAssertTrue(outcome.report.summaryText.contains("keywords: unreadable"), outcome.report.summaryText)
+    }
+
+    func testRowsRemovedByATriggerAreCounted() throws {
+        let damaged = url("trigger.sqlite")
+        try makePopulated(at: damaged)
+        let lost = try zeroPhotoLeaf(damaged)
+        let lostID = try XCTUnwrap(lost.first)
+        try sql("INSERT INTO photo_stack (isManual, coverPhotoId, createdAt) VALUES (1, NULL, 0)", on: damaged, foreignKeys: false)
+        try sql("INSERT INTO photo_stack_member (photoId, stackId, addedManually) VALUES (1, 1, 1), (\(lostID), 1, 1)", on: damaged, foreignKeys: false)
+        let outcome = try CatalogRepair.salvage(damaged: damaged, scratchDir: scratch)
+        let members = try XCTUnwrap(outcome.report.perTable.first { $0.name == "photo_stack_member" })
+        let stacks = try XCTUnwrap(outcome.report.perTable.first { $0.name == "photo_stack" })
+        XCTAssertEqual(members.lost, 2, "the orphan AND the member the trigger dissolved")
+        XCTAssertEqual(members.kept, 0)
+        XCTAssertEqual(stacks.lost, 1)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM photo_stack_member", on: outcome.url), 0)
+    }
+
+    func testAnOlderCatalogKeepsItsPicksThroughTheLaterMigrations() throws {
+        let old = url("pre007.sqlite")
+        let queue = try DatabaseQueue(path: old.path)
+        let migrator = CatalogDatabase.makeMigrator()
+        let target = try XCTUnwrap(migrator.migrations.first { $0.hasPrefix("006") })
+        try migrator.migrate(queue, upTo: target)
+        try queue.write { db in
+            for index in 0..<10 {
+                try db.execute(sql: "INSERT INTO photo (path, filename, fileSize, importedAt, rating, isFlagged) VALUES (?, ?, 1, ?, ?, ?)",
+                               arguments: ["/tmp/old/\(index).jpg", "\(index).jpg", Date(), index % 6, index < 3 ? 1 : 0])
+            }
+        }
+        let hash = try digest(old)
+        let outcome = try CatalogRepair.salvage(damaged: old, scratchDir: scratch)
+        XCTAssertEqual(try digest(old), hash)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM photo WHERE flagStatus = 1", on: outcome.url), 3, "Picks survive as flagStatus")
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM photo", on: outcome.url), 10)
+        XCTAssertTrue(outcome.report.notes.isEmpty, "\(outcome.report.notes)")
+        let info = try CatalogDatabase.inspectCatalogFile(at: outcome.url)
+        XCTAssertFalse(info.needsMigration, "the result is fully migrated")
+    }
+
+    func testAnUnreadableMigrationHistoryIsSaidInTheReport() throws {
+        let file = url("nohistory.sqlite")
+        try makePopulated(at: file)
+        try sql("DROP TABLE grdb_migrations", on: file)
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        XCTAssertEqual(outcome.report.photoCount, photoTotal)
+        XCTAssertTrue(outcome.report.notes.contains { $0.contains("migration history") }, "\(outcome.report.notes)")
+    }
+
+    func testOnlyACopyInsideTheWorkFolderIsEverOpened() throws {
+        let original = url("real.sqlite")
+        try makePopulated(at: original)
+        let link = url("link.sqlite")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        let hash = try digest(original)
+        let stamp = try mtime(original)
+        var opened: [URL] = []
+        var hooks = RepairHooks()
+        hooks.sourceOpened = { opened.append($0) }
+        _ = try CatalogRepair.salvage(damaged: link, scratchDir: scratch, hooks: hooks)
+        _ = try CatalogRepair.quickRepair(damaged: link, scratchDir: scratch, hooks: hooks)
+        XCTAssertEqual(opened.count, 2)
+        let scratchPath = scratch.resolvingSymlinksInPath().path
+        for path in opened {
+            XCTAssertTrue(path.resolvingSymlinksInPath().path.hasPrefix(scratchPath + "/"), "\(path.path) is not inside the work folder")
+            XCTAssertNotEqual(path.resolvingSymlinksInPath().path, original.resolvingSymlinksInPath().path)
+        }
+        try assertUntouched(original, hash: hash, mtime: stamp)
+    }
+
+    func testTheResultIsValidatedBeforeItIsReturned() throws {
+        let file = url("validate.sqlite")
+        try makePopulated(at: file)
+        var hooks = RepairHooks()
+        hooks.beforeValidation = { fresh in
+            let ps = try self.pageSize(fresh)
+            let root = try self.rootPage(of: "photo_keyword_photoId", in: fresh)
+            let handle = try FileHandle(forUpdating: fresh)
+            try handle.seek(toOffset: UInt64((root - 1) * ps + 3))
+            handle.write(Data([0, 0]))
+            try handle.close()
+        }
+        XCTAssertThrowsError(try CatalogRepair.salvage(damaged: file, scratchDir: scratch, hooks: hooks))
+        guard case .notApplicable = try CatalogRepair.quickRepair(damaged: file, scratchDir: scratch, hooks: hooks) else {
+            return XCTFail("a damaged result must not be returned")
+        }
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? [], [], "nothing is left behind")
+    }
+
+    func testAutoincrementCountersAboveTheLargestIdAreKept() throws {
+        let file = url("sequence.sqlite")
+        try makePopulated(at: file)
+        try sql("DELETE FROM photo WHERE id > 290", on: file)
+        XCTAssertEqual(try scalar("SELECT seq FROM sqlite_sequence WHERE name = 'photo'", on: file), 301, "premise")
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        XCTAssertEqual(try scalar("SELECT seq FROM sqlite_sequence WHERE name = 'photo'", on: outcome.url), 301)
+        try sql("INSERT INTO photo (path, filename, fileSize, importedAt) VALUES ('/tmp/next.jpg', 'next.jpg', 1, 0)", on: outcome.url)
+        XCTAssertEqual(try scalar("SELECT MAX(id) FROM photo", on: outcome.url), 302)
+    }
+
+    func testStagingRefusesForeignFilesAndNeverReplacesAPendingRestore() throws {
+        let catalogDir = url("stage-app")
+        try FileManager.default.createDirectory(at: catalogDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let good = scratch.appendingPathComponent("good.sqlite")
+        try makePopulated(at: good)
+        let outside = url("outside.sqlite")
+        try FileManager.default.copyItem(at: good, to: outside)
+        XCTAssertThrowsError(try CatalogRepair.stageRepaired(validated: outside, scratchDir: scratch, catalogDir: catalogDir)) {
+            XCTAssertEqual($0 as? CatalogRepairError, .notInScratch)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path), "a file outside the scratch folder is never deleted")
+        let pending = catalogDir.appendingPathComponent(CatalogDatabase.pendingRestoreFileName)
+        try Data("earlier restore".utf8).write(to: pending)
+        XCTAssertThrowsError(try CatalogRepair.stageRepaired(validated: good, scratchDir: scratch, catalogDir: catalogDir)) {
+            XCTAssertEqual($0 as? CatalogRepairError, .restoreAlreadyPending)
+        }
+        XCTAssertEqual(try Data(contentsOf: pending), Data("earlier restore".utf8))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: good.path), "the result stays so the user can still use it")
+    }
+
+    func testTheRecoveryStepCapIsReported() throws {
+        let damaged = url("cap.sqlite")
+        try makePopulated(at: damaged)
+        _ = try zeroPhotoLeaf(damaged)
+        var hooks = RepairHooks()
+        hooks.maxRecoverySteps = 1
+        let outcome = try CatalogRepair.salvage(damaged: damaged, scratchDir: scratch, hooks: hooks)
+        let photo = try XCTUnwrap(outcome.report.perTable.first { $0.name == "photo" })
+        XCTAssertTrue(photo.note?.contains("stopped after 1 steps") == true, "\(photo.note ?? "nil")")
+        XCTAssertEqual(photo.status, .partial)
+    }
+
+    func testAWalModeCatalogIsRecoveredFromItsWalFile() throws {
+        let live = url("wal.sqlite")
+        let db = try CatalogDatabase(path: live.path)
+        try db.dbQueue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA journal_mode = WAL") }
+        try db.dbQueue.write { db in
+            for index in 0..<20 {
+                try db.execute(sql: "INSERT INTO photo (path, filename, fileSize, importedAt) VALUES (?, ?, 1, ?)", arguments: ["/tmp/wal/\(index).jpg", "\(index).jpg", Date()])
+            }
+        }
+        let copy = url("walcopy.sqlite")
+        for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: live.path + suffix) {
+            try FileManager.default.copyItem(atPath: live.path + suffix, toPath: copy.path + suffix)
+        }
+        let walSize = (try? FileManager.default.attributesOfItem(atPath: copy.path + "-wal")[.size] as? Int) ?? 0
+        print("PROBE WAL copy: -wal is \(walSize) bytes")
+        XCTAssertGreaterThan(walSize, 0, "premise: rows live only in the WAL")
+        let outcome = try CatalogRepair.salvage(damaged: copy, scratchDir: scratch)
+        XCTAssertEqual(outcome.report.photoCount, 20)
     }
 }

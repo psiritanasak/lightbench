@@ -310,21 +310,30 @@ extension CatalogDatabase {
             if fileManager.fileExists(atPath: catalogURL.path) {
                 let directory = backupsDirectory(in: catalogDirectory)
                 try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-                rollBackHotJournalIfAny(at: catalogURL)
                 do {
+                    // The live file is never opened read-write here (rolling a hot journal back INTO a possibly damaged catalog writes to it):
+                    // the backup is taken from a private copy, with its journal, and the copy's journal is the one rolled back.
+                    let probe = fileManager.temporaryDirectory.appendingPathComponent("catalog-restore-\(UUID().uuidString)", isDirectory: true)
+                    try fileManager.createDirectory(at: probe, withIntermediateDirectories: true)
+                    defer { try? fileManager.removeItem(at: probe) }
+                    let copy = probe.appendingPathComponent("catalog.sqlite")
+                    try fileManager.copyItem(at: catalogURL, to: copy)
+                    if fileManager.fileExists(atPath: journalURL.path) { try fileManager.copyItem(atPath: journalURL.path, toPath: copy.path + "-journal") }
+                    rollBackHotJournalIfAny(at: copy)
                     var configuration = Configuration()
                     configuration.readonly = true
-                    let current = try DatabaseQueue(path: catalogURL.path, configuration: configuration)
+                    let current = try DatabaseQueue(path: copy.path, configuration: configuration)
                     try snapshot(from: current, to: directory.appendingPathComponent(backupFileName(.beforeRestore, at: now)))
                 } catch {
-                    // Unreadable current catalog (probably why the user is restoring): set it aside whole instead of losing it.
+                    // Unreadable current catalog (probably why the user is restoring): set it aside whole (with its journal, unrolled) instead of losing it.
                     let damaged = directory.appendingPathComponent(backupFileName(.damaged, at: now))
                     try fileManager.moveItem(at: catalogURL, to: damaged)
+                    if fileManager.fileExists(atPath: journalURL.path) { try? fileManager.moveItem(at: journalURL, to: URL(fileURLWithPath: damaged.path + "-journal")) }
                     setAside = damaged
                 }
             }
             try install(staging, catalogURL)
-            // Defence in depth (no test reaches it: rollBackHotJournalIfAny, or SQLite's own read-write open of a junk journal, already cleared it): a stale journal would be replayed onto the restored catalog.
+            // The old catalog's own journal (never rolled back into it, see above) must not be replayed onto the restored catalog.
             try? fileManager.removeItem(at: journalURL)
             return .restored(photoCount: info.photoCount)
         } catch {
@@ -334,6 +343,7 @@ extension CatalogDatabase {
                 // The catalog was moved aside but the swap failed: put it back so the next launch finds it.
                 do {
                     try fileManager.moveItem(at: setAside, to: catalogURL)
+                    if fileManager.fileExists(atPath: setAside.path + "-journal") { try? fileManager.moveItem(atPath: setAside.path + "-journal", toPath: journalURL.path) }
                 } catch { restoredOriginal = false }
             }
             let reason = (error as? CatalogDatabaseError)?.message ?? error.localizedDescription

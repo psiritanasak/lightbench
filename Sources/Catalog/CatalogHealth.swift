@@ -23,6 +23,9 @@ enum CatalogHealthResult: Equatable, Sendable {
     case healthy
     /// `messages` is capped (`CatalogHealth.messageCap` lines, then one "... and N more" line).
     case damaged(messages: [String], kind: CatalogDamageKind)
+    /// The check itself could not run (database busy / locked while the app writes, I/O or permission error, out of memory, ...). This says
+    /// NOTHING about the file: it is neither healthy nor damaged, and must never be shown as damage. Try again later.
+    case couldNotCheck(reason: String)
 }
 
 /// Integrity check of a catalog FILE through its own SEPARATE read-only connection (never the live `DatabaseQueue`). It never writes:
@@ -32,16 +35,22 @@ enum CatalogHealth {
     /// Prefix of the lines made from `PRAGMA foreign_key_check` rows (so the pure classifier can tell them apart).
     static let foreignKeyPrefix = "foreign key violation:"
 
+    /// Shown for a file that opens as SQLite (or is empty) but has no `photo` table: a zero-byte file or some other database.
+    static let noCatalogTablesMessage = "This file has no catalog tables (photo): it is empty, or it is not a Lightbench catalog."
+
     /// `PRAGMA quick_check` (default: no index-vs-table cross-check) or, `thorough`, `PRAGMA integrity_check`; both followed by
-    /// `PRAGMA foreign_key_check`.
+    /// `PRAGMA foreign_key_check`. A file without a `photo` table is reported as `.unreadable` (an empty file or a non-catalog database would
+    /// otherwise pass every pragma). Only CORRUPT / NOTADB errors (and a missing or non-file path) count as damage: any other error is
+    /// `.couldNotCheck`.
     static func check(atPath path: String, thorough: Bool = false) -> CatalogHealthResult {
         var lines: [String] = []
         var configuration = Configuration()
         configuration.readonly = true
-        let journal = path + "-journal"
+        let fileManager = FileManager.default
         do {
             let queue = try DatabaseQueue(path: path, configuration: configuration)
-            try queue.read { db in
+            let hasCatalog = try queue.read { db -> Bool in
+                guard try db.tableExists("photo") else { return false }
                 let pragma = thorough ? "integrity_check" : "quick_check"
                 let rows = try String.fetchAll(db, sql: "PRAGMA \(pragma)")
                 if rows != ["ok"] { lines += rows }
@@ -54,20 +63,45 @@ enum CatalogHealth {
                         lines.append("\(foreignKeyPrefix) table \(table) row \(rowid.map(String.init) ?? "?") references missing \(parent)")
                     }
                 }
+                return true
             }
+            if !hasCatalog { return .damaged(messages: [noCatalogTablesMessage], kind: .unreadable) }
         } catch {
-            if FileManager.default.fileExists(atPath: journal), isReadOnlyRollback(error) {
+            var isDirectory: ObjCBool = false
+            let exists = fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
+            switch outcome(for: error, fileExists: exists, isDirectory: isDirectory.boolValue,
+                           journalExists: fileManager.fileExists(atPath: path + "-journal")) {
+            case .hotJournal:
                 return .damaged(messages: ["A hot rollback journal is waiting to be rolled back."], kind: .hotJournal)
+            case .damaged(let kind):
+                return .damaged(messages: capped(["\(error)"]), kind: kind)
+            case .couldNotCheck:
+                return .couldNotCheck(reason: "\(error)")
             }
-            return .damaged(messages: capped(["\(error)"]), kind: classify(errorMessage: "\(error)", error: error))
         }
         if lines.isEmpty { return .healthy }
         return .damaged(messages: capped(lines), kind: classify(lines))
     }
 
-    private static func isReadOnlyRollback(_ error: Error) -> Bool {
-        guard let error = error as? DatabaseError else { return false }
-        return error.extendedResultCode == .SQLITE_READONLY_ROLLBACK || error.resultCode == .SQLITE_READONLY
+    /// PURE: what a thrown error means. Decided ONLY by result codes: primary CORRUPT -> data, NOTADB -> unreadable, CANTOPEN on a path that
+    /// is missing or is a directory -> unreadable, READONLY with a `-journal` beside the file -> hot journal. Everything else (BUSY, LOCKED,
+    /// IOERR, NOMEM, PERM, READONLY without a journal, CANTOPEN on an existing file such as a permission problem, non-database errors) says
+    /// nothing about the file: `.couldNotCheck`.
+    enum ErrorMeaning: Equatable {
+        case hotJournal
+        case damaged(CatalogDamageKind)
+        case couldNotCheck
+    }
+
+    static func outcome(for error: Error, fileExists: Bool, isDirectory: Bool, journalExists: Bool) -> ErrorMeaning {
+        guard let db = error as? DatabaseError else { return .couldNotCheck }
+        switch db.extendedResultCode.primaryResultCode {
+        case .SQLITE_CORRUPT: return .damaged(.data)
+        case .SQLITE_NOTADB: return .damaged(.unreadable)
+        case .SQLITE_CANTOPEN: return (!fileExists || isDirectory) ? .damaged(.unreadable) : .couldNotCheck
+        case .SQLITE_READONLY: return journalExists ? .hotJournal : .couldNotCheck
+        default: return .couldNotCheck
+        }
     }
 
     static func capped(_ lines: [String]) -> [String] {
@@ -75,18 +109,10 @@ enum CatalogHealth {
         return Array(lines.prefix(messageCap)) + ["... and \(lines.count - messageCap) more"]
     }
 
-    /// An error thrown while opening / reading (rather than check rows): not-a-database and cannot-open are `.unreadable`, other corruption `.data`.
-    private static func classify(errorMessage: String, error: Error) -> CatalogDamageKind {
-        let text = errorMessage.lowercased()
-        if let db = error as? DatabaseError, db.resultCode == .SQLITE_NOTADB || db.resultCode == .SQLITE_CANTOPEN { return .unreadable }
-        if text.contains("not a database") || text.contains("cannot open") || text.contains("unable to open") { return .unreadable }
-        return .data
-    }
-
     /// PURE: the kind for a list of check message lines. Precedence: unreadable > data > indexOnly > orphanedRows (the worst thing found wins);
     /// an unrecognised line counts as `.data` (never understate damage). Index lines are the ones SQLite writes for an index that disagrees
-    /// with its table: "wrong # of entries in index X", "row N missing from index X", "non-unique entry in index X" (also seen in integrity_check as
-    /// "row N missing from index" under a "Tree N page M" heading is NOT used: the heading form is `data`).
+    /// with its table: lines starting "wrong # of entries in index", "non-unique entry in index", or "row N missing from index". Any other
+    /// line (for example "Tree N page M ..." or "Page N: ...") is `.data`.
     static func classify(_ lines: [String]) -> CatalogDamageKind {
         var rank = -1
         var kind = CatalogDamageKind.data
@@ -108,19 +134,15 @@ enum CatalogHealth {
     }
 }
 
-/// PURE: does this error mean the database FILE is damaged (as opposed to a constraint, busy/locked, disk-full or read-only error)?
+/// PURE: does this error mean the database FILE is damaged? Decided ONLY by SQLite result codes: primary CORRUPT (11) or NOTADB (26),
+/// extended codes included. Message text is never consulted (a `json_extract` on bad JSON says "malformed JSON" with a plain ERROR code), and
+/// an error that is not a GRDB `DatabaseError` is never corruption. Constraint, busy/locked, disk-full and read-only errors are not.
 enum CatalogErrorClassifier {
     static func isCorruption(_ error: Error) -> Bool {
-        if let db = error as? DatabaseError {
-            switch db.extendedResultCode.primaryResultCode {
-            case .SQLITE_CORRUPT, .SQLITE_NOTADB: return true
-            default: break
-            }
-            if db.resultCode == .SQLITE_CORRUPT || db.resultCode == .SQLITE_NOTADB { return true }
-            let text = (db.message ?? "").lowercased()
-            return text.contains("malformed") || text.contains("not a database")
+        guard let db = error as? DatabaseError else { return false }
+        switch db.extendedResultCode.primaryResultCode {
+        case .SQLITE_CORRUPT, .SQLITE_NOTADB: return true
+        default: return false
         }
-        let text = "\(error)".lowercased()
-        return text.contains("malformed") || text.contains("not a database")
     }
 }

@@ -250,6 +250,8 @@ final class CatalogHealthTests: XCTestCase {
         let before = try digest(file)
         let result = CatalogHealth.check(atPath: file.path)
         print("OBSERVED hot journal: \(result)")
+        guard case .damaged(_, let kind) = result else { return XCTFail("expected damaged(.hotJournal), got \(result)") }
+        XCTAssertEqual(kind, .hotJournal)
         XCTAssertEqual(try digest(file), before)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + "-journal"), "the checker must not roll the journal back")
     }
@@ -288,7 +290,11 @@ final class CatalogHealthTests: XCTestCase {
         XCTAssertTrue(CatalogErrorClassifier.isCorruption(err(.SQLITE_NOTADB, "file is not a database")))
         XCTAssertTrue(CatalogErrorClassifier.isCorruption(err(ResultCode(rawValue: 11 | (1 << 8)))), "SQLITE_CORRUPT_VTAB")
         XCTAssertTrue(CatalogErrorClassifier.isCorruption(err(ResultCode(rawValue: 11 | (3 << 8)))), "SQLITE_CORRUPT_INDEX")
-        XCTAssertTrue(CatalogErrorClassifier.isCorruption(err(.SQLITE_ERROR, "database disk image is malformed")))
+        XCTAssertFalse(CatalogErrorClassifier.isCorruption(err(.SQLITE_ERROR, "database disk image is malformed")), "text is never consulted")
+        XCTAssertFalse(CatalogErrorClassifier.isCorruption(err(.SQLITE_BUSY, "file is not a database")))
+        struct AppError: Error { let message = "the stored value is malformed" }
+        XCTAssertFalse(CatalogErrorClassifier.isCorruption(AppError()))
+        XCTAssertFalse(CatalogErrorClassifier.isCorruption(NSError(domain: "x", code: 11, userInfo: [NSLocalizedDescriptionKey: "database disk image is malformed"])))
         XCTAssertFalse(CatalogErrorClassifier.isCorruption(NSError(domain: "x", code: 1)))
         let others: [ResultCode] = [.SQLITE_CONSTRAINT, .SQLITE_BUSY, .SQLITE_LOCKED, .SQLITE_FULL, .SQLITE_READONLY, .SQLITE_IOERR, .SQLITE_CANTOPEN, .SQLITE_ERROR]
         for code in others {
@@ -382,5 +388,141 @@ final class CatalogHealthTests: XCTestCase {
         try Data(repeating: 1, count: 5000).write(to: backups.appendingPathComponent(CatalogDatabase.backupFileName(.automatic, at: stamped(1))))
         XCTAssertNil(CatalogDatabase.latestValidBackup(in: backups))
         XCTAssertNil(CatalogDatabase.latestValidBackup(in: url("does-not-exist")))
+    }
+
+    // MARK: not corruption (real errors)
+
+    func testMalformedJSONErrorIsNotCorruption() throws {
+        let file = url("json.sqlite")
+        let queue = try DatabaseQueue(path: file.path)
+        do {
+            _ = try queue.read { db in try String.fetchOne(db, sql: "SELECT json_extract('{bad', '$.a')") }
+            XCTFail("expected a JSON error")
+        } catch {
+            print("OBSERVED json_extract error: \(error)")
+            XCTAssertFalse(CatalogErrorClassifier.isCorruption(error), "\(error)")
+        }
+    }
+
+    // MARK: could not check
+
+    /// Holds BEGIN EXCLUSIVE on a second connection while `body` runs. Synchronous (GRDB's async overloads would be picked in an async test).
+    private func whileExclusivelyLocked<T>(_ file: URL, _ body: () throws -> T) throws -> T {
+        let queue = try DatabaseQueue(path: file.path)
+        return try queue.writeWithoutTransaction { db in
+            try db.execute(sql: "BEGIN EXCLUSIVE")
+            defer { try? db.execute(sql: "ROLLBACK") }
+            return try body()
+        }
+    }
+
+    func testBusyDatabaseIsCouldNotCheckNotDamage() async throws {
+        let base = try await makeBase()
+        let file = try copy(base, as: "busy.sqlite")
+        let before = try digest(file)
+        let results = try whileExclusivelyLocked(file) { (CatalogHealth.check(atPath: file.path), CatalogHealth.check(atPath: file.path, thorough: true)) }
+        print("OBSERVED busy: \(results.0)")
+        for result in [results.0, results.1] {
+            guard case .couldNotCheck(let reason) = result else { return XCTFail("expected couldNotCheck, got \(result)") }
+            XCTAssertFalse(reason.isEmpty)
+        }
+        XCTAssertEqual(try digest(file), before)
+        XCTAssertEqual(CatalogHealth.check(atPath: file.path), .healthy, "healthy again once the lock is released")
+    }
+
+    func testOutcomeMappingUsesResultCodesOnly() {
+        func err(_ raw: Int32, _ message: String = "x") -> DatabaseError { DatabaseError(resultCode: ResultCode(rawValue: raw), message: message) }
+        func outcome(_ error: Error, exists: Bool = true, dir: Bool = false, journal: Bool = false) -> CatalogHealth.ErrorMeaning {
+            CatalogHealth.outcome(for: error, fileExists: exists, isDirectory: dir, journalExists: journal)
+        }
+        XCTAssertEqual(outcome(err(11)), .damaged(.data))
+        XCTAssertEqual(outcome(err(11 | (3 << 8))), .damaged(.data))
+        XCTAssertEqual(outcome(err(26)), .damaged(.unreadable))
+        XCTAssertEqual(outcome(err(14), exists: false), .damaged(.unreadable))
+        XCTAssertEqual(outcome(err(14), dir: true), .damaged(.unreadable))
+        XCTAssertEqual(outcome(err(14)), .couldNotCheck, "cannot open an existing file: a permission problem, not damage")
+        XCTAssertEqual(outcome(err(8 | (3 << 8)), journal: true), .hotJournal)
+        XCTAssertEqual(outcome(err(8)), .couldNotCheck)
+        for raw in [Int32(5), 6, 10, 7, 3, 13, 8, 1, 19] {
+            XCTAssertEqual(outcome(err(raw, "database disk image is malformed; file is not a database")), .couldNotCheck, "code \(raw)")
+        }
+        struct Other: Error {}
+        XCTAssertEqual(outcome(Other()), .couldNotCheck)
+    }
+
+    func testUnreadablePermissionsAreCouldNotCheck() async throws {
+        let base = try await makeBase()
+        let file = try copy(base, as: "noperm.sqlite")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        if FileManager.default.isReadableFile(atPath: file.path) { throw XCTSkip("file is still readable (running as root?)") }
+        let result = CatalogHealth.check(atPath: file.path)
+        print("OBSERVED unreadable permissions: \(result)")
+        guard case .couldNotCheck = result else { return XCTFail("expected couldNotCheck, got \(result)") }
+    }
+
+    // MARK: not a catalog
+
+    func testZeroByteFileIsUnreadableWithClearMessage() throws {
+        let file = url("zero.sqlite")
+        try Data().write(to: file)
+        let result = CatalogHealth.check(atPath: file.path)
+        XCTAssertEqual(result, .damaged(messages: [CatalogHealth.noCatalogTablesMessage], kind: .unreadable))
+        XCTAssertEqual(try Data(contentsOf: file).count, 0, "the checker must not write into an empty file")
+        XCTAssertTrue(CatalogHealth.noCatalogTablesMessage.contains("no catalog tables (photo)"))
+    }
+
+    func testValidSQLiteThatIsNotACatalogIsUnreadable() throws {
+        let file = url("other.sqlite")
+        let queue = try DatabaseQueue(path: file.path)
+        try queue.write { try $0.execute(sql: "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)") }
+        let before = try digest(file)
+        XCTAssertEqual(CatalogHealth.check(atPath: file.path), .damaged(messages: [CatalogHealth.noCatalogTablesMessage], kind: .unreadable))
+        XCTAssertEqual(try digest(file), before)
+    }
+
+    func testFreshEmptyCatalogIsHealthy() throws {
+        let file = url("empty-catalog.sqlite")
+        do { _ = try CatalogDatabase(path: file.path) }
+        XCTAssertEqual(CatalogHealth.check(atPath: file.path), .healthy)
+        XCTAssertEqual(CatalogHealth.check(atPath: file.path, thorough: true), .healthy)
+    }
+
+    // MARK: prune refinements
+
+    func testPruneProtectsOnlyDailyManualAndPreMigrationKinds() async throws {
+        let backups = try backupsFolder("Backups5")
+        let restoreName = CatalogDatabase.backupFileName(.beforeRestore, at: stamped(0))
+        try await makeCatalog(at: backups.appendingPathComponent(restoreName), photos: 2)
+        for day in 1...2 {
+            try Data(repeating: 1, count: 6000).write(to: backups.appendingPathComponent(CatalogDatabase.backupFileName(.beforeRestore, at: stamped(day))))
+        }
+        XCTAssertNil(CatalogDatabase.latestValidBackup(in: backups), "a -before-restore copy is not a backup to fall back on")
+        let removed = CatalogDatabase.pruneBackups(in: backups, keepNewest: 1, safetyKeepAtLeast: 1)
+        XCTAssertTrue(removed.contains(restoreName), "no protection for a safety-kind leftover")
+        for kind in [CatalogBackupKind.automatic, .manual, .preMigration] {
+            let folder = try backupsFolder("Backups-\(kind.rawValue)")
+            let validName = CatalogDatabase.backupFileName(kind, at: stamped(0))
+            try await makeCatalog(at: folder.appendingPathComponent(validName), photos: 2)
+            try Data(repeating: 1, count: 6000).write(to: folder.appendingPathComponent(CatalogDatabase.backupFileName(kind, at: stamped(1))))
+            XCTAssertEqual(CatalogDatabase.latestValidBackup(in: folder)?.lastPathComponent, validName)
+            XCTAssertFalse(CatalogDatabase.pruneBackups(in: folder, keepNewest: 1, safetyKeepAtLeast: 1).contains(validName), kind.rawValue)
+        }
+    }
+
+    func testKnownValidSkipsTheIntegrityCheck() async throws {
+        let backups = try backupsFolder("Backups6")
+        // A file that would FAIL inspectCatalogFile, declared known-valid: accepted as is (proves no second inspection happens),
+        // while without the hint the same folder reports no valid backup.
+        let name = CatalogDatabase.backupFileName(.automatic, at: stamped(3))
+        let file = backups.appendingPathComponent(name)
+        try Data(repeating: 1, count: 6000).write(to: file)
+        XCTAssertNil(CatalogDatabase.latestValidBackup(in: backups))
+        XCTAssertEqual(CatalogDatabase.latestValidBackup(in: backups, knownValid: file)?.lastPathComponent, name)
+        XCTAssertNil(CatalogDatabase.latestValidBackup(in: backups, knownValid: url("elsewhere/\(name)")), "a hint for a file in another folder changes nothing")
+        let older = backups.appendingPathComponent(CatalogDatabase.backupFileName(.automatic, at: stamped(1)))
+        try await makeCatalog(at: older, photos: 1)
+        let removed = CatalogDatabase.pruneBackups(in: backups, keepNewest: 1, knownValid: file)
+        XCTAssertEqual(removed, [older.lastPathComponent], "the hinted newest is kept; the older valid one is pruned normally")
     }
 }

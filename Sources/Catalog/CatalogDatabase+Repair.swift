@@ -385,11 +385,12 @@ enum CatalogRepair {
         for suffix in ["-journal", "-wal", "-shm"] where fileManager.fileExists(atPath: resolved.path + suffix) {
             try fileManager.copyItem(atPath: resolved.path + suffix, toPath: copy.path + suffix)
         }
-        hooks.sourceOpened(copy)
         if let recovery = try? DatabaseQueue(path: copy.path) {
             _ = try? recovery.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sqlite_master") }
         }
-        return try DatabaseQueue(path: copy.path)
+        let queue = try DatabaseQueue(path: copy.path)
+        hooks.sourceOpened(URL(fileURLWithPath: queue.path)) // the path SQLite really opened
+        return queue
     }
 
     private static func describe(_ error: Error, fallback: String) -> String {

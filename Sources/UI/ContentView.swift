@@ -1437,7 +1437,7 @@ struct ContentView: View {
         exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
             || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented
-            || catalog.relocateFolderSheetPresented
+            || catalog.relocateFolderSheetPresented || catalog.catalogRepairBusy
             || pasteModel.pendingTargets != nil || document.offlineConflict != nil
     }
 

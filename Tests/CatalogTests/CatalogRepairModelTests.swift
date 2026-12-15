@@ -1,0 +1,549 @@
+import GRDB
+import XCTest
+@testable import PhotoApp
+
+/// The Repair Catalog sheet's model with every seam injected (check, engines, panels, scratch folder, clock): nothing here touches the real
+/// catalog, Application Support or a real panel. The engines themselves are tested in `CatalogHealthTests` / `CatalogRepairTests`.
+@MainActor
+final class CatalogRepairModelTests: XCTestCase {
+    private var dir: URL!
+    private var catalog: CatalogModel!
+    private var model: CatalogRepairModel!
+    private var suiteName = ""
+    private var checkCalls: [(path: String, thorough: Bool)] = []
+    private var staged: [String] = []
+
+    private let indexDamage = CatalogHealthResult.damaged(messages: ["wrong # of entries in index photo_path"], kind: .indexOnly)
+    private let dataDamage = CatalogHealthResult.damaged(messages: ["Page 4: btreeInitPage() returns error code 11"], kind: .data)
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("CatalogRepairModelTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        suiteName = "CatalogRepairModelTests-\(UUID().uuidString)"
+        catalog = CatalogModel(database: try CatalogDatabase(inMemory: true), defaults: UserDefaults(suiteName: suiteName)!)
+        model = catalog.catalogRepair
+        let directory = dir!
+        model.seams.catalogDirectory = { directory }
+        model.seams.check = { _, _ in .healthy }
+        checkCalls = []
+        staged = []
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: dir)
+        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+    }
+
+    // MARK: Helpers
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
+        for _ in 0..<600 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    private var scratchRoot: URL { dir.appendingPathComponent("Repair", isDirectory: true) }
+    private var runFolders: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: scratchRoot.path)) ?? []).filter { $0.hasPrefix("run-") } }
+    private var pendingURL: URL { dir.appendingPathComponent(CatalogDatabase.pendingRestoreFileName) }
+
+    private func writeBackup(photos: Int, kind: CatalogBackupKind, at date: Date) async throws -> URL {
+        let backups = CatalogDatabase.backupsDirectory(in: dir)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let source = try CatalogDatabase(inMemory: true)
+        _ = try await source.importPhotos(at: (0..<photos).map { URL(fileURLWithPath: "/tmp/rm-\(date.timeIntervalSince1970)-\($0).jpg") })
+        let file = backups.appendingPathComponent(CatalogDatabase.backupFileName(kind, at: date))
+        _ = try await source.backUp(to: file)
+        return file
+    }
+
+    /// Engines that write a result file into the scratch folder they are given, like the real ones.
+    private func installStubEngines(salvageReport: SalvageReport? = nil) {
+        model.seams.quickRepair = { _, scratch in
+            let file = scratch.appendingPathComponent("repaired.sqlite")
+            try Data("q".utf8).write(to: file)
+            return .repaired(RepairedCatalog(url: file, photoCount: 7, steps: []))
+        }
+        model.seams.salvage = { _, scratch in
+            let file = scratch.appendingPathComponent("salvaged.sqlite")
+            try Data("s".utf8).write(to: file)
+            let report = salvageReport ?? SalvageReport(
+                perTable: [SalvageTableReport(name: "photo", kept: 5, lost: 2, status: .partial, note: nil)],
+                orphansRemoved: 0, photoCount: 5, userAuthoredSummary: ["photos: 5 rows recovered, 2 rows lost"], notes: [])
+            return SalvageOutcome(url: file, report: report)
+        }
+        let box = StagedBox()
+        model.seams.stageRepaired = { url, scratch, catalogDir in
+            box.add("repaired:\(url.lastPathComponent):\(catalogDir.lastPathComponent):\(url.deletingLastPathComponent() == scratch)")
+            try? FileManager.default.removeItem(at: url)
+            return CatalogFileInfo(photoCount: 7, needsMigration: false)
+        }
+        model.seams.stageRestore = { url, _ in
+            box.add("restore:\(url.lastPathComponent)")
+            return CatalogFileInfo(photoCount: 4, needsMigration: false)
+        }
+        stagedBox = box
+    }
+
+    private final class StagedBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+        func add(_ item: String) { lock.lock(); items.append(item); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+    }
+    private var stagedBox = StagedBox()
+
+    // MARK: Opening
+
+    func testKnownDamageSkipsTheCheckAndOffersOptionsInOrder() async throws {
+        _ = try await writeBackup(photos: 2, kind: .automatic, at: Date(timeIntervalSince1970: 1_700_000_000))
+        model.seams.check = { _, _ in XCTFail("no check when the result is already known"); return .healthy }
+        model.begin(initial: indexDamage, catalog: catalog)
+        await waitUntil("backups listed") { self.model.backupsLoaded }
+        XCTAssertTrue(model.isPresented)
+        XCTAssertEqual(model.options, [.restoreBackup, .quickRepair, .salvage, .freshStart])
+        XCTAssertTrue(catalog.catalogRepairBusy, "the sheet being up is a busy tool")
+    }
+
+    func testBeginWithoutAResultRunsTheCheckOnTheCatalogFile() async {
+        let box = CheckBox()
+        model.seams.check = { path, thorough in box.add(path, thorough); return CatalogHealthResult.damaged(messages: ["x"], kind: .data) }
+        model.begin(initial: nil, thorough: true, catalog: catalog)
+        await waitUntil("finding") { self.model.finding != nil }
+        let call = box.calls.first
+        XCTAssertEqual(call?.0, dir.appendingPathComponent("catalog.sqlite").path)
+        XCTAssertEqual(call?.1, true)
+        XCTAssertEqual(model.step, .choosing)
+    }
+
+    private final class CheckBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [(String, Bool)] = []
+        func add(_ path: String, _ thorough: Bool) { lock.lock(); items.append((path, thorough)); lock.unlock() }
+        var calls: [(String, Bool)] { lock.lock(); defer { lock.unlock() }; return items }
+    }
+
+    func testCouldNotCheckShowsACautionAndOffersNoRepair() async {
+        model.seams.check = { _, _ in .couldNotCheck(reason: "database is locked") }
+        model.begin(initial: nil, catalog: catalog)
+        await waitUntil("finding") { self.model.finding != nil }
+        await waitUntil("idle") { !self.model.isWorking }
+        XCTAssertEqual(model.status?.tone, .caution)
+        XCTAssertTrue(model.status?.text.contains("database is locked") ?? false)
+        XCTAssertEqual(model.options, [.freshStart])
+    }
+
+    func testBackupListIsNewestValidFirstAndSkipsBrokenAndDamagedCopies() async throws {
+        let old = try await writeBackup(photos: 1, kind: .automatic, at: Date(timeIntervalSince1970: 1_700_000_000))
+        let new = try await writeBackup(photos: 3, kind: .manual, at: Date(timeIntervalSince1970: 1_700_100_000))
+        let backups = CatalogDatabase.backupsDirectory(in: dir)
+        // Newest of all, but not a database: must not be offered.
+        try Data("not sqlite".utf8).write(to: backups.appendingPathComponent(CatalogDatabase.backupFileName(.automatic, at: Date(timeIntervalSince1970: 1_700_200_000))))
+        // A set-aside damaged catalog is never a restore source.
+        _ = try await writeBackup(photos: 9, kind: .damaged, at: Date(timeIntervalSince1970: 1_700_300_000))
+        model.begin(initial: dataDamage, catalog: catalog)
+        await waitUntil("backups") { self.model.backupsLoaded }
+        XCTAssertEqual(model.backups.map(\.url.lastPathComponent), [new.lastPathComponent, old.lastPathComponent])
+        XCTAssertEqual(model.backups.map(\.photoCount), [3, 1])
+        XCTAssertEqual(model.backups.map(\.kind), [.manual, .automatic])
+    }
+
+    func testStaleScratchFoldersFromACrashedRunAreRemovedAtBegin() throws {
+        let stale = scratchRoot.appendingPathComponent("run-OLD", isDirectory: true)
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: stale.appendingPathComponent("left-behind.sqlite"))
+        let backups = CatalogDatabase.backupsDirectory(in: dir)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: backups.appendingPathComponent("catalog-20260101-000000.sqlite"))
+        model.begin(initial: dataDamage, catalog: catalog)
+        XCTAssertTrue(runFolders.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backups.appendingPathComponent("catalog-20260101-000000.sqlite").path), "the Backups folder is never cleaned")
+    }
+
+    // MARK: Quick repair
+
+    func testQuickRepairStagesTheValidatedResultAndCleansUp() async {
+        installStubEngines()
+        model.begin(initial: indexDamage, catalog: catalog)
+        model.startQuickRepair()
+        await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
+        XCTAssertEqual(stagedBox.all, ["repaired:repaired.sqlite:\(dir.lastPathComponent):true"])
+        XCTAssertTrue(runFolders.isEmpty, "the scratch folder is removed after staging")
+        XCTAssertEqual(model.feedback?.kind, .notice)
+        XCTAssertTrue(model.feedback?.message.contains("Quit and reopen") ?? false)
+        XCTAssertTrue(model.feedback?.message.contains("7 photos") ?? false)
+    }
+
+    func testQuickRepairNotApplicableShowsTheReasonAndStagesNothing() async {
+        installStubEngines()
+        model.seams.quickRepair = { _, _ in .notApplicable("the damage is in table data") }
+        model.begin(initial: indexDamage, catalog: catalog)
+        model.startQuickRepair()
+        await waitUntil("back to choosing") { self.model.step == .choosing && !self.model.isWorking && self.model.status?.tone == .caution }
+        XCTAssertTrue(model.status?.text.contains("the damage is in table data") ?? false)
+        XCTAssertTrue(model.status?.text.contains("Recover what is readable") ?? false, "steers to salvage")
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        XCTAssertTrue(runFolders.isEmpty)
+    }
+
+    func testQuickRepairIsRefusedForNonIndexDamageWithoutRunningTheEngine() {
+        installStubEngines()
+        model.seams.quickRepair = { _, _ in XCTFail("not offered, must not run"); return .notApplicable("x") }
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startQuickRepair()
+        XCTAssertEqual(model.step, .choosing)
+    }
+
+    // MARK: Salvage
+
+    func testSalvageShowsTheReportAndStagesNothingWithoutConfirmation() async {
+        installStubEngines()
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startSalvage()
+        await waitUntil("review") { if case .reviewingSalvage = self.model.step { return true } else { return false } }
+        guard case .reviewingSalvage(let review) = model.step else { return XCTFail("expected the review") }
+        XCTAssertEqual(review.report.photoCount, 5)
+        XCTAssertTrue(review.report.summaryText.contains("photos 5 of 7"))
+        XCTAssertTrue(stagedBox.all.isEmpty, "nothing is staged before the user confirms")
+        XCTAssertEqual(runFolders.count, 1, "the result waits in the scratch folder")
+        XCTAssertTrue(model.status?.text.contains("photo count") ?? false)
+        // Other entry points do nothing from the review.
+        model.confirmRestore()
+        model.startSalvage()
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        model.confirmSalvage()
+        await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
+        XCTAssertEqual(stagedBox.all.count, 1)
+        XCTAssertTrue(stagedBox.all[0].hasPrefix("repaired:salvaged.sqlite"))
+        XCTAssertTrue(runFolders.isEmpty)
+    }
+
+    func testCancellingTheReviewDeletesTheScratchResultAndStagesNothing() async {
+        installStubEngines()
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startSalvage()
+        await waitUntil("review") { if case .reviewingSalvage = self.model.step { return true } else { return false } }
+        model.cancelOrBack()
+        XCTAssertEqual(model.step, .choosing)
+        XCTAssertTrue(runFolders.isEmpty, "scratch cleaned on cancel")
+        XCTAssertTrue(stagedBox.all.isEmpty)
+    }
+
+    func testClosingTheSheetWithAWaitingResultCleansUp() async {
+        installStubEngines()
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startSalvage()
+        await waitUntil("review") { if case .reviewingSalvage = self.model.step { return true } else { return false } }
+        model.close()
+        XCTAssertFalse(model.isPresented)
+        XCTAssertTrue(runFolders.isEmpty)
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        XCTAssertFalse(catalog.catalogRepairBusy)
+    }
+
+    func testCancelWhileTheEngineRunsDiscardsItsResult() async {
+        installStubEngines()
+        let gate = DispatchSemaphore(value: 0)
+        model.seams.salvage = { _, scratch in
+            _ = gate.wait(timeout: .now() + 10)
+            let file = scratch.appendingPathComponent("late.sqlite")
+            try Data("s".utf8).write(to: file)
+            return SalvageOutcome(url: file, report: SalvageReport(perTable: [], orphansRemoved: 0, photoCount: 1, userAuthoredSummary: []))
+        }
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startSalvage()
+        XCTAssertTrue(model.isWorking)
+        model.close() // refused while working
+        XCTAssertTrue(model.isPresented)
+        model.cancelWork()
+        gate.signal()
+        await waitUntil("discarded") { !self.model.isWorking }
+        XCTAssertEqual(model.step, .choosing)
+        XCTAssertTrue(runFolders.isEmpty)
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        XCTAssertTrue(model.status?.text.contains("Cancelled") ?? false)
+    }
+
+    func testSalvageFailureLeavesNoScratch() async {
+        installStubEngines()
+        model.seams.salvage = { _, _ in throw CatalogDatabaseError(message: "boom") }
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startSalvage()
+        await waitUntil("failed") { !self.model.isWorking && self.model.status?.tone == .error }
+        XCTAssertTrue(model.status?.text.contains("boom") ?? false)
+        XCTAssertTrue(runFolders.isEmpty)
+    }
+
+    // MARK: Restore
+
+    func testRestoreNeedsTheConfirmationStepAndSaysWhatIsLost() async throws {
+        installStubEngines()
+        let backup = try await writeBackup(photos: 4, kind: .automatic, at: Date(timeIntervalSince1970: 1_700_000_000))
+        model.begin(initial: dataDamage, catalog: catalog)
+        await waitUntil("backups") { self.model.backupsLoaded }
+        let entry = try XCTUnwrap(model.backups.first)
+        model.confirmRestore() // no choice made yet
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        model.chooseBackup(entry)
+        XCTAssertEqual(model.step, .confirmingRestore(entry))
+        XCTAssertTrue(stagedBox.all.isEmpty, "choosing is not confirming")
+        model.confirmRestore()
+        await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
+        XCTAssertEqual(stagedBox.all, ["restore:\(backup.lastPathComponent)"])
+        XCTAssertTrue(model.feedback?.message.contains("4 photos") ?? false)
+    }
+
+    func testRealEngineRestoreStagesTheBackupForNextLaunch() async throws {
+        let backup = try await writeBackup(photos: 3, kind: .automatic, at: Date(timeIntervalSince1970: 1_700_000_000))
+        model.begin(initial: dataDamage, catalog: catalog)
+        await waitUntil("backups") { self.model.backupsLoaded }
+        model.chooseBackup(try XCTUnwrap(model.backups.first))
+        model.confirmRestore()
+        await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
+        XCTAssertEqual(try CatalogDatabase.inspectCatalogFile(at: pendingURL).photoCount, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.path), "the backup itself is untouched")
+    }
+
+    func testEarlierPendingRestoreIsNeverReplacedSilently() async throws {
+        installStubEngines()
+        try Data("earlier".utf8).write(to: pendingURL)
+        _ = try await writeBackup(photos: 2, kind: .automatic, at: Date(timeIntervalSince1970: 1_700_000_000))
+        model.begin(initial: dataDamage, catalog: catalog)
+        await waitUntil("backups") { self.model.backupsLoaded }
+        let entry = try XCTUnwrap(model.backups.first)
+        model.chooseBackup(entry)
+        model.confirmRestore()
+        XCTAssertEqual(model.step, .pendingConflict(.restore(entry)))
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        // Keep it: nothing changes.
+        model.keepEarlierRestore()
+        XCTAssertEqual(try Data(contentsOf: pendingURL), Data("earlier".utf8))
+        XCTAssertTrue(stagedBox.all.isEmpty)
+        // Discard on purpose: the earlier file goes and the restore is staged.
+        model.chooseBackup(entry)
+        model.confirmRestore()
+        model.discardEarlierRestoreAndContinue()
+        await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pendingURL.path))
+        XCTAssertEqual(stagedBox.all.count, 1)
+    }
+
+    func testPendingRestoreDuringASalvageKeepsTheResultUntilTheUserDecides() async throws {
+        installStubEngines()
+        try Data("earlier".utf8).write(to: pendingURL)
+        model.begin(initial: dataDamage, catalog: catalog)
+        model.startSalvage()
+        await waitUntil("review") { if case .reviewingSalvage = self.model.step { return true } else { return false } }
+        model.confirmSalvage()
+        guard case .pendingConflict(.repaired(let url, _, _)) = model.step else { return XCTFail("expected a conflict, got \(model.step)") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "the recovered copy waits while the user decides")
+        model.keepEarlierRestore()
+        XCTAssertTrue(runFolders.isEmpty, "keeping the earlier restore drops the new result")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingURL.path))
+        XCTAssertTrue(stagedBox.all.isEmpty)
+    }
+
+    func testEngineSaysRestoreAlreadyPendingBecomesTheSameConflict() async {
+        installStubEngines()
+        model.seams.stageRepaired = { _, _, _ in throw CatalogRepairError.restoreAlreadyPending }
+        model.begin(initial: indexDamage, catalog: catalog)
+        model.startQuickRepair()
+        await waitUntil("conflict") { if case .pendingConflict = self.model.step { return true } else { return false } }
+    }
+
+    func testNotInScratchIsAnErrorAndCleansUp() async {
+        installStubEngines()
+        model.seams.stageRepaired = { _, _, _ in throw CatalogRepairError.notInScratch }
+        model.begin(initial: indexDamage, catalog: catalog)
+        model.startQuickRepair()
+        await waitUntil("failed") { self.model.step == .choosing && self.model.status?.tone == .error }
+        XCTAssertTrue(model.status?.text.contains("isn't one this repair made") ?? false)
+        XCTAssertTrue(runFolders.isEmpty)
+    }
+
+    func testFinderRevealAndQuitUseTheSeams() {
+        let revealed = URLBox()
+        model.seams.revealInFinder = { revealed.url = $0 }
+        var quit = false
+        model.seams.quit = { quit = true }
+        model.showDamagedCatalogInFinder()
+        model.quitNow()
+        XCTAssertEqual(revealed.url, dir.appendingPathComponent("catalog.sqlite"))
+        XCTAssertTrue(quit)
+    }
+
+    @MainActor private final class URLBox { var url: URL? }
+
+    // MARK: Catalog health integration
+
+    private func corruption() -> DatabaseError { DatabaseError(resultCode: .SQLITE_CORRUPT, message: "database disk image is malformed") }
+
+    func testOnlyCorruptionErrorsRaiseTheAlertAndOnlyOncePerSession() {
+        catalog.noteDatabaseError(DatabaseError(resultCode: .SQLITE_BUSY, message: "database is locked"))
+        catalog.noteDatabaseError(DatabaseError(resultCode: .SQLITE_CONSTRAINT, message: "UNIQUE failed"))
+        catalog.noteDatabaseError(CatalogDatabaseError(message: "malformed JSON in the message"))
+        XCTAssertEqual(catalog.catalogHealth, .healthy)
+        XCTAssertTrue(catalog.postedFeedback.isEmpty)
+        catalog.noteDatabaseError(corruption())
+        catalog.noteDatabaseError(DatabaseError(resultCode: .SQLITE_NOTADB, message: "file is not a database"))
+        XCTAssertEqual(catalog.catalogHealth, .suspected)
+        XCTAssertEqual(catalog.postedFeedback.count, 1, "one alert per session")
+        let alert = catalog.postedFeedback[0]
+        XCTAssertEqual(alert.kind, .error)
+        XCTAssertEqual(alert.action, .openCatalogRepair)
+        XCTAssertTrue(alert.message.contains("may be damaged"))
+    }
+
+    func testBackgroundCheckIsSilentWhenHealthyOrUnableToRun() async {
+        catalog.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        catalog.healthSeams.check = { _, _ in .healthy }
+        await catalog.startBackgroundHealthCheck()?.value
+        XCTAssertEqual(catalog.catalogHealth, .healthy)
+        XCTAssertTrue(catalog.postedFeedback.isEmpty)
+        XCTAssertNotNil(catalog.preferences.lastCatalogHealthCheck, "a check that ran is stamped")
+
+        let other = CatalogModel(database: try! CatalogDatabase(inMemory: true), defaults: UserDefaults(suiteName: suiteName)!)
+        other.preferences.lastCatalogHealthCheck = nil
+        other.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        other.healthSeams.check = { _, _ in .couldNotCheck(reason: "database is locked") }
+        await other.startBackgroundHealthCheck()?.value
+        XCTAssertTrue(other.postedFeedback.isEmpty, "could-not-check never alerts")
+        XCTAssertNil(other.preferences.lastCatalogHealthCheck, "and is retried next launch")
+        guard case .couldNotCheck = other.catalogHealth else { return XCTFail("expected couldNotCheck, got \(other.catalogHealth)") }
+    }
+
+    func testBackgroundCheckRespectsTheDailyStamp() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        catalog.healthSeams.now = { now }
+        catalog.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        catalog.healthSeams.check = { _, _ in XCTFail("not due"); return .healthy }
+        catalog.preferences.lastCatalogHealthCheck = now.addingTimeInterval(-3600)
+        XCTAssertNil(catalog.startBackgroundHealthCheck())
+    }
+
+    func testDamagedBackgroundResultAlertsOnceAndBlocksPruning() async {
+        catalog.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        catalog.healthSeams.check = { _, _ in CatalogHealthResult.damaged(messages: ["Page 2: bad"], kind: .data) }
+        catalog.preferences.lastCatalogHealthCheck = nil
+        await catalog.startBackgroundHealthCheck()?.value
+        await catalog.performHealthCheck(thorough: false)
+        XCTAssertEqual(catalog.postedFeedback.count, 1)
+        XCTAssertEqual(catalog.catalogHealth, .damaged(messages: ["Page 2: bad"], kind: .data))
+        XCTAssertTrue(catalog.catalogHealth.skipsPruning)
+    }
+
+    func testBackUpNowPrunesOnlyWhileTheCatalogIsHealthy() async throws {
+        let backups = dir.appendingPathComponent("B", isDirectory: true)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let source = try CatalogDatabase(inMemory: true)
+        let seed = backups.appendingPathComponent("seed.sqlite")
+        _ = try await source.backUp(to: seed)
+        let oldNames = (1...3).map { CatalogDatabase.backupFileName(.manual, at: Date(timeIntervalSince1970: 1_600_000_000 + Double($0) * 86_400)) }
+        for name in oldNames { try FileManager.default.copyItem(at: seed, to: backups.appendingPathComponent(name)) }
+        catalog.preferences.backupsToKeep = 1
+
+        catalog.applyHealth(.databaseError(isCorruption: true), alert: false)
+        _ = await catalog.backUpNow(into: backups)
+        XCTAssertTrue(oldNames.allSatisfy { FileManager.default.fileExists(atPath: backups.appendingPathComponent($0).path) }, "nothing is pruned while troubled")
+
+        catalog.applyHealth(.checkFinished(.healthy, thorough: true), alert: false)
+        XCTAssertEqual(catalog.catalogHealth, .healthy)
+        _ = await catalog.backUpNow(into: backups)
+        XCTAssertFalse(oldNames.contains { FileManager.default.fileExists(atPath: backups.appendingPathComponent($0).path) }, "pruned again once healthy")
+    }
+
+    func testOnDemandCheckReportsHealthyAsANoticeAndReleasesTheBusyFlag() async {
+        catalog.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        let thorough = CheckBox()
+        catalog.healthSeams.check = { path, t in thorough.add(path, t); return .healthy }
+        await catalog.checkCatalogHealthOnDemand()
+        XCTAssertEqual(thorough.calls.first?.1, true, "the menu item runs the thorough check")
+        XCTAssertEqual(catalog.postedFeedback.last?.kind, .notice)
+        XCTAssertTrue(catalog.postedFeedback.last?.message.contains("integrity") ?? false)
+        XCTAssertFalse(catalog.catalogRepairBusy)
+        XCTAssertFalse(catalog.repairRequested)
+    }
+
+    func testOnDemandCouldNotCheckIsAQuietInfoAndOpensNothing() async {
+        catalog.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        catalog.healthSeams.check = { _, _ in .couldNotCheck(reason: "disk I/O error") }
+        await catalog.checkCatalogHealthOnDemand()
+        XCTAssertEqual(catalog.postedFeedback.last?.kind, .nothingToDo)
+        XCTAssertEqual(catalog.postedFeedback.last?.presentation, .toast)
+        XCTAssertTrue(catalog.postedFeedback.last?.message.contains("Could not check right now: disk I/O error") ?? false)
+        XCTAssertFalse(catalog.repairRequested)
+        XCTAssertFalse(catalog.catalogHealth.isTroubled)
+    }
+
+    func testOnDemandDamageOpensTheSheetInsteadOfAnAlert() async {
+        catalog.healthSeams.catalogFilePath = { "/x/catalog.sqlite" }
+        catalog.healthSeams.check = { _, _ in CatalogHealthResult.damaged(messages: ["x"], kind: .indexOnly) }
+        await catalog.checkCatalogHealthOnDemand()
+        XCTAssertTrue(catalog.repairRequested)
+        XCTAssertTrue(catalog.postedFeedback.isEmpty, "the sheet is the message")
+        XCTAssertEqual(catalog.knownDamagedResult, .damaged(messages: ["x"], kind: .indexOnly))
+        XCTAssertFalse(catalog.catalogRepairBusy)
+    }
+
+    func testRepairBusyReachesEveryGate() {
+        XCTAssertFalse(catalog.toolSheetIsBusy)
+        catalog.catalogRepairBusy = true
+        XCTAssertTrue(catalog.fileToolBusy)
+        XCTAssertTrue(catalog.toolSheetIsBusy)
+        XCTAssertTrue(catalog.toolSheetIsBusyExceptRelocate)
+        XCTAssertTrue(catalog.toolSheetIsBusyExceptDropImport)
+        XCTAssertNotNil(RenameBusyState(isCatalogRepairBusy: true).reason)
+        XCTAssertNil(RenameBusyState().reason)
+    }
+
+    // MARK: Source pins
+
+    private func source(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    func testHealthHooksAreWiredWhereTheErrorsAreCaught() throws {
+        let text = try source("Sources/UI/CatalogModel.swift")
+        // refresh()'s outer catch and the people / smart collection catches.
+        XCTAssertTrue(text.contains("// an otherwise-valid, already-displayed library. Only a CORRUPT / NOTADB code is also told to the health state"))
+        XCTAssertTrue(text.contains("noteDatabaseError(error)\n        }\n    }\n\n    /// The catalogued row at `path`"), "refresh()'s outer catch")
+        XCTAssertGreaterThanOrEqual(text.components(separatedBy: "noteDatabaseError(").count - 1, 18)
+        XCTAssertEqual(text.components(separatedBy: "catch { await self?.noteDatabaseError(error); await self?.scheduleRefreshAfterWrites() }").count - 1, 5,
+                       "setRating, setFlagStatus, setColorLabel, removeKeyword, deleteKeyword")
+        XCTAssertTrue(text.contains("skipPrune: catalogHealth.skipsPruning"), "Back Up Now never prunes while the catalog is not healthy")
+        XCTAssertTrue(text.contains("self?.startBackgroundHealthCheck()"))
+        let health = try source("Sources/UI/CatalogModel+Health.swift")
+        XCTAssertTrue(health.contains("CatalogErrorClassifier.isCorruption(error)"))
+        XCTAssertTrue(health.contains("CatalogHealthSchedule.isDue"))
+    }
+
+    func testMenuSheetAndOpenFailedWiring() throws {
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        XCTAssertTrue(app.contains("Button(\"Check Catalog Health…\") { Task { await catalog.checkCatalogHealthOnDemand() } }"))
+        XCTAssertTrue(app.contains("Button(\"Back Up Catalog…\") { catalog.backupRequested = .backUp }"))
+        XCTAssertTrue(try source("Sources/UI/CatalogRepairSheetView.swift").contains("SheetScaffold("))
+        XCTAssertTrue(try source("Sources/UI/DuplicatesSheetView.swift").contains("CatalogRepairDialogModifier("))
+        XCTAssertTrue(try source("Sources/UI/ContentView.swift").contains("isCatalogRepairBusy: catalog.catalogRepairBusy"))
+        let grid = try source("Sources/UI/LibraryGridView.swift")
+        XCTAssertTrue(grid.contains("tryToRepair: { catalog.repairRequested = true }"))
+        XCTAssertTrue(grid.contains("restoreFromBackup: { catalog.backupRequested = .restore }"))
+        let empty = try source("Sources/UI/EmptyStates.swift")
+        for title in ["Restore from Backup\\u{2026}", "Try to Repair\\u{2026}", "Show Damaged Catalog in Finder"] { XCTAssertTrue(empty.contains(title), title) }
+        XCTAssertTrue(try source("Sources/UI/ContentView.swift").contains("catalog.repairRequested = true"), "the alert's Repair… button")
+    }
+
+    func testTheRepairFilesNeverMoveOrDeleteTheCatalogFile() throws {
+        for name in ["Sources/UI/CatalogRepairModel.swift", "Sources/UI/CatalogModel+Health.swift", "Sources/Catalog/CatalogHealthState.swift"] {
+            let text = try source(name)
+            XCTAssertFalse(text.contains(".moveItem("), name)
+            XCTAssertFalse(text.contains(".trashItem("), name)
+            XCTAssertFalse(text.contains(".replaceItem"), name)
+        }
+        // Every deletion in the model names the scratch folder, a scratch run folder, or the earlier pending-restore file.
+        let model = try source("Sources/UI/CatalogRepairModel.swift")
+        let removals = model.split(separator: "\n").filter { $0.contains("removeItem(") }.map(String.init)
+        XCTAssertEqual(removals.count, 3)
+        for line in removals {
+            XCTAssertTrue(line.contains("scratchDir") || line.contains("pending") || line.contains("root.appendingPathComponent(name)"), line)
+        }
+    }
+}

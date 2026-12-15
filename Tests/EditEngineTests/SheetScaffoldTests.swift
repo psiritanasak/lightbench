@@ -165,10 +165,11 @@ final class SheetScaffoldTests: XCTestCase {
 
     // MARK: Source lint (C2): every sheet uses the scaffold
 
-    /// The sheet views (thirteen now, one per `.sheet(` site; `AlertSitesTests` pins that count). A new sheet must use `SheetScaffold` and be added here.
+    /// The sheet views (fourteen now, one per `.sheet(` site; `AlertSitesTests` pins that count). A new sheet must use `SheetScaffold` and be added here.
     private static let sheetFiles = [
         "KeywordSheetView", "InfoSheetView", "PasteSyncSheet", "RecentlyDeletedSheetView", "DuplicatesSheetView", "AutoStackSheetView", "PeopleSheetView",
         "RenameSheetView", "ImportCopyDialogModifier", "TetherDialogModifier", "ExportOptionsView", "SmartPreviewBanner", "RelocateFolderSheetView",
+        "CatalogRepairSheetView",
     ]
 
     private func uiSource(_ name: String) throws -> String {

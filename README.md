@@ -21,7 +21,7 @@ Your edits live next to each photo in a `<photo>.photoapp.json` file (virtual co
 ## Requirements
 
 - macOS 14 (Sonoma) or newer
-- Developed and tested on an Apple Silicon Mac (M1). Other Macs have not been tested.
+- Developed and tested on an Apple Silicon Mac (M1). Release builds contain both Apple silicon and Intel code (1.5.0 was arm64 only); the Intel code has not been run on an Intel Mac.
 
 ## Install
 

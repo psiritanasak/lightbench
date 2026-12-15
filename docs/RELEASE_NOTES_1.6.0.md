@@ -1,0 +1,48 @@
+# Lightbench 1.6.0 (DRAFT: not released, nothing here is tagged or published)
+
+Everything in 1.5.0, plus the items below. Your original files are still never modified (the one deliberate exception is the explicit, confirmed "Move to Trash"), and nothing is uploaded.
+
+Requires macOS 14 or later. This build is **universal**: it contains both Apple silicon (arm64) and Intel (x86_64) code (1.5.0 was arm64 only). The Intel slice was **compiled and checked with `lipo`, but not run**: not on an Intel Mac, and not under Rosetta 2 for this release [UPDATE if a Rosetta launch is done before release; 1.0.0 had one]. It has only been used on an Apple silicon Mac.
+
+## Installing this build (unsigned)
+This download is **not notarized**, so macOS blocks the first launch.
+1. Unzip and drag `Lightbench.app` to Applications (replace the old one when updating; your library and edits stay where they are).
+2. Open it once and dismiss the warning.
+3. Open System Settings ▸ Privacy & Security, scroll down and click **Open Anyway**, then confirm. (macOS 14: Control-click the app ▸ Open instead. Or run `xattr -dr com.apple.quarantine /Applications/Lightbench.app` in Terminal.)
+4. If macOS asks whether Lightbench may access data from other apps, choose Allow.
+
+Before the catalog is upgraded to this version, the app writes a backup into `Application Support/PhotoApp/Backups/`.
+
+## What's new
+
+**Export: AVIF, WebP and HDR**
+- **AVIF** is offered in the Export format list only on a Mac whose system can write it (macOS 14 cannot, so the option does not appear there). Quality is capped at 98% because the system encoder refuses 100%.
+- **WebP**: quality, colour profile, EXIF/XMP and transparency. ImageIO cannot write WebP on any Mac, so Lightbench now includes Google's libwebp encoder (BSD-3-Clause with Google's patent grant; the licence is in Help ▸ Third-Party Licences). It is the first C dependency.
+- **HDR export**: a new **Dynamic range** row writes a 10-bit **PQ or HLG HEIC**. HDR is not combined with a file-size limit. Values above white are capped at 4.0 times white (a by-eye convention, no soft knee).
+- DNG and JPEG XL cannot be written and were not built.
+
+**Focus stacking**
+- Library ▸ Merge ▸ **Merge to Focus Stack…** merges a series shot at different focus distances into one sharp picture (sharpness-weighted, written as a new file; originals untouched). Auto-align needs some coarse structure in the frames to lock on to.
+
+**Tethered shooting**
+- Library ▸ **Tether…** brings photos into the Library as they arrive. **Folder mode** (watch a folder your camera software writes into) is the tested path: numbering continues across sessions, a RAW+JPG pair keeps one name, failed files are retried and reported once.
+- **Camera mode (a camera connected over USB) is UNVERIFIED on hardware**: it was written against Apple's headers and never run against a camera. The USB entitlement it needs (`com.apple.security.device.usb`) is a guess and was never tested with and without.
+
+**Relocate Folder**
+- Right-click a folder that moved on disk (it shows a missing mark) ▸ **Relocate Folder…** previews and re-points the catalog to the new location, keeping ratings, edits and collections.
+
+**Zoom while cropping**
+- On the Crop tab, **Z** zooms the picture while the crop overlay follows it.
+
+**Smaller**
+- Dialogs and sheets never grow wider than their window, the Export, People, Duplicates and Recently Deleted sheets fit the default window with their buttons visible, and the main window now has a minimum content height of 412 pt.
+- Export errors for AVIF/WebP name the photo.
+- Watched folders: early reports and files of a temporarily absent folder are kept, Finder-hidden files are skipped, and the "some dropped files" notice is an alert, not a toast.
+- A Rename clicked in the sidebar while a new name is being saved is queued and runs afterwards.
+- Sheet status lines pick their tone (info / caution / error) from more of the app's failure wordings, including curly apostrophes.
+
+## Good to know
+- **Checked on screen:** Relocate Folder on a scratch folder tree; the core paths of Zoom while cropping.
+- **Not checked on screen or on real material:** Space+drag, pinch and scroll while zooming a crop; HDR export (not opened in other apps, not seen on an HDR display; the 4.0 ceiling is a by-eye choice); Focus stacking on real photographs (built and tested on synthetic frames); camera-mode tethering; the sheet-fitting changes at the smallest window sizes beyond the offscreen measurements; AVIF on a Mac that can write it other than this one.
+- Intel: see the line at the top; nothing was tested on an Intel GPU, on macOS 14, or for speed.
+- Everything listed under "Good to know" in the earlier notes still applies (RAW tested with Nikon D610 files only, slow Clarity + Dehaze on very large images, little real-world testing of panorama and 3+ frame HDR merges).

@@ -27,8 +27,9 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-photoapp-notary}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application}"
 OUT="build/release"
 FAILED=0
-# Every build that can ship is UNIVERSAL. Without these, Xcode builds only the active architecture (1.5.0 shipped arm64-only that way).
-ARCH_ARGS=(ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
+# Every build that can ship is UNIVERSAL: both slices are requested explicitly (a plain `xcodebuild build` can be limited to the active
+# architecture; 1.5.0 shipped arm64-only) and verified with `lipo` below. -destination is the one the universal build was proven with.
+ARCH_ARGS=(-destination "generic/platform=macOS" ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
 WANT_ARCHS="arm64 x86_64"
 
 say()  { printf '\n== %s\n' "$*"; }
@@ -36,12 +37,14 @@ ok()   { printf '   ok    %s\n' "$*"; }
 bad()  { printf '   FAIL  %s\n' "$*"; FAILED=1; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1" >&2; exit 2; }; }
 
-need xcodegen; need xcodebuild; need codesign; need /usr/libexec/PlistBuddy
+need xcodegen; need xcodebuild; need codesign; need lipo; need nm; need file; need /usr/libexec/PlistBuddy
 
 # --- the checks both modes share, run against a built .app -----------------------------------------------------------------------------
 verify_bundle() {
     local app="$1"
     local strict_debug="${2:-no}"   # get-task-allow comes from the local dev signature: a hard failure only for the real Developer ID export
+    local webp_symbol_file="${3:-}" webp_note=""   # strict mode: the file whose symbol table is searched (the archive's dSYM)
+    [ "$strict_debug" = "yes" ] && webp_note=" [in the dSYM: the shipped binary is stripped]"
     say "Bundle checks: $app"
     local plist="$app/Contents/Info.plist"
     pb() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist" 2>/dev/null || true; }
@@ -55,16 +58,28 @@ verify_bundle() {
         || echo "   note  depth model not bundled: Depth Range falls back to embedded iPhone depth only (run scripts/fetch_depth_model.sh && xcodegen generate to include it)"
 
     # Architectures: the app binary and EVERY nested Mach-O (frameworks, dylibs, helpers, XPC) must carry both slices.
-    local exe="$app/Contents/MacOS/$(pb CFBundleExecutable)" macho n=0 a
-    for macho in $( { echo "$exe"; find "$app/Contents" -type f \( -name "*.dylib" -o -path "*/Frameworks/*" -o -path "*/XPCServices/*" -o -path "*/Helpers/*" -o -path "*/MacOS/*" \) 2>/dev/null; } | sort -u); do
+    local exe="$app/Contents/MacOS/$(pb CFBundleExecutable)" macho n=0 a got want
+    want="$(echo $WANT_ARCHS | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+    while IFS= read -r -d '' macho; do
         file -b "$macho" 2>/dev/null | grep -q "Mach-O" || continue
-        n=$((n+1)); a="$(lipo -archs "$macho" 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
-        [ "$a" = "$(echo $WANT_ARCHS | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" ] && ok "slices [$a]: ${macho#$app/}" || bad "slices [$a] (need $WANT_ARCHS): ${macho#$app/}"
-    done
+        n=$((n+1))
+        got="$(lipo -archs "$macho" 2>&1 | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" || true
+        [ "$got" = "$want" ] && ok "slices [$got]: ${macho#$app/}" || bad "slices [$got] (need $WANT_ARCHS): ${macho#$app/}"
+    done < <(find "$app/Contents" -type f \( -name "*.dylib" -o -path "*/Frameworks/*" -o -path "*/XPCServices/*" -o -path "*/Helpers/*" -o -path "*/MacOS/*" \) -print0 2>/dev/null)
     [ "$n" -ge 1 ] || bad "no Mach-O found to check"
-    # libwebp is linked statically (SwiftPM): its encoder must be inside the executable, for both slices.
+    # libwebp is linked statically (SwiftPM): its encoder must be inside the executable, for both slices. The symbol table is only checked
+    # on UNSTRIPPED builds (--check / --unsigned): the Developer ID archive is stripped (STRIP_STYLE=all), so there it is checked in the dSYM.
+    local syms
     for a in $WANT_ARCHS; do
-        nm -arch "$a" "$exe" 2>/dev/null | grep -q " _WebPEncode$" && ok "libwebp encoder linked ($a)" || bad "libwebp (WebPEncode) missing from the $a slice"
+        if [ "$strict_debug" = "yes" ]; then
+            syms="$(nm -arch "$a" "$webp_symbol_file" 2>/dev/null || true)"
+        else
+            syms="$(nm -arch "$a" "$exe" 2>/dev/null || true)"   # captured first: `nm | grep -q` under pipefail fails on SIGPIPE
+        fi
+        case "$syms" in
+            *" _WebPEncode"$'\n'*|*" _WebPEncode") ok "libwebp encoder present ($a)${webp_note}" ;;
+            *) bad "libwebp (WebPEncode) not found for the $a slice${webp_note}" ;;
+        esac
     done
     # Custom Core Image kernels: every Sources/Rendering/Shaders/*.cikernel must be a bundle resource.
     local k missing=0 total=0
@@ -143,7 +158,7 @@ PLIST
 say "Exporting"
 xcodebuild -exportArchive -archivePath "$OUT/PhotoApp.xcarchive" -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" 2>&1 | grep -E "error:|EXPORT (SUCCEEDED|FAILED)"
 APP="$OUT/export/PhotoApp.app"
-verify_bundle "$APP" yes
+verify_bundle "$APP" yes "$OUT/PhotoApp.xcarchive/dSYMs/PhotoApp.app.dSYM/Contents/Resources/DWARF/PhotoApp"
 [ "$FAILED" = 0 ] || { echo "fix the problems above before notarizing" >&2; exit 1; }
 codesign --verify --deep --strict --verbose=2 "$APP"
 

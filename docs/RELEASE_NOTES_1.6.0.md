@@ -1,3 +1,4 @@
+<!-- TO RESOLVE BEFORE PUBLISHING: (1) the Intel/Rosetta sentence near the top ("compiled ... not run") must be updated if a Rosetta launch is done, or kept as is; (2) delete this comment and the DRAFT marker in the title. -->
 # Lightbench 1.6.0 (DRAFT: not released, nothing here is tagged or published)
 
 Everything in 1.5.0, plus the items below. Your original files are still never modified (the one deliberate exception is the explicit, confirmed "Move to Trash"), and nothing is uploaded.
@@ -11,14 +12,14 @@ This download is **not notarized**, so macOS blocks the first launch.
 3. Open System Settings ▸ Privacy & Security, scroll down and click **Open Anyway**, then confirm. (macOS 14: Control-click the app ▸ Open instead. Or run `xattr -dr com.apple.quarantine /Applications/Lightbench.app` in Terminal.)
 4. If macOS asks whether Lightbench may access data from other apps, choose Allow.
 
-Before the catalog is upgraded to this version, the app writes a backup into `Application Support/PhotoApp/Backups/`.
+The catalog format is unchanged since 1.5.0 (no new migration), so your library opens as it is.
 
 ## What's new
 
 **Export: AVIF, WebP and HDR**
 - **AVIF** is offered in the Export format list only on a Mac whose system can write it (macOS 14 cannot, so the option does not appear there). Quality is capped at 98% because the system encoder refuses 100%.
 - **WebP**: quality, colour profile, EXIF/XMP and transparency. ImageIO cannot write WebP on any Mac, so Lightbench now includes Google's libwebp encoder (BSD-3-Clause with Google's patent grant; the licence is in Help ▸ Third-Party Licences). It is the first C dependency.
-- **HDR export**: a new **Dynamic range** row writes a 10-bit **PQ or HLG HEIC**. HDR is not combined with a file-size limit. Values above white are capped at 4.0 times white (a by-eye convention, no soft knee).
+- **HDR export**: a **Dynamic range** row (HEIC only, rendered exports) writes a 10-bit **PQ or HLG HEIC**. The row appears only where the system passes a test encode. HDR is not combined with a file-size limit. Values above white are capped at 4.0 times white (a by-eye convention, no soft knee).
 - DNG and JPEG XL cannot be written and were not built.
 
 **Focus stacking**
@@ -34,7 +35,7 @@ Before the catalog is upgraded to this version, the app writes a backup into `Ap
 **Zoom while cropping**
 - On the Crop tab, **Z** zooms the picture while the crop overlay follows it.
 
-**Smaller**
+**Smaller changes**
 - Dialogs and sheets never grow wider than their window, the Export, People, Duplicates and Recently Deleted sheets fit the default window with their buttons visible, and the main window now has a minimum content height of 412 pt.
 - Export errors for AVIF/WebP name the photo.
 - Watched folders: early reports and files of a temporarily absent folder are kept, Finder-hidden files are skipped, and the "some dropped files" notice is an alert, not a toast.
@@ -42,7 +43,8 @@ Before the catalog is upgraded to this version, the app writes a backup into `Ap
 - Sheet status lines pick their tone (info / caution / error) from more of the app's failure wordings, including curly apostrophes.
 
 ## Good to know
-- **Checked on screen:** Relocate Folder on a scratch folder tree; the core paths of Zoom while cropping.
-- **Not checked on screen or on real material:** Space+drag, pinch and scroll while zooming a crop; HDR export (not opened in other apps, not seen on an HDR display; the 4.0 ceiling is a by-eye choice); Focus stacking on real photographs (built and tested on synthetic frames); camera-mode tethering; the sheet-fitting changes at the smallest window sizes beyond the offscreen measurements; AVIF on a Mac that can write it other than this one.
+- **Checked on screen** (test builds, scratch photos): AVIF export; the Export, People, Duplicates and Recently Deleted sheets keeping their buttons visible at the default window and at the 900 x 412 window (Duplicates with a populated list); folder-mode tethering; the queued sidebar Rename; Relocate Folder on a scratch folder tree; the core paths of Zoom while cropping (Z in and out, handle drags and the picture's pan with the overlay following, Rotate Right at 200%).
+- **Not checked:** WebP and AVIF files opened in other apps; populated People and Recently Deleted lists at the narrow window; HDR export (neither on screen nor on an HDR display, nor opened in other apps); Focus stacking on real photographs (synthetic frames only; a fixture with only fine detail failed to align frames two focus steps apart); camera-mode tethering (never run against a camera); on the Crop tab: Space + drag, arrow-key pan, scroll and pinch zoom, corner handles in a narrow pane; a sheet does not follow a resize of its window while it is open.
+- Zoom while cropping, known limit: with no crop yet and zoom above 100% a plain drag does nothing (pan with Space + drag or the arrow keys).
 - Intel: see the line at the top; nothing was tested on an Intel GPU, on macOS 14, or for speed.
 - Everything listed under "Good to know" in the earlier notes still applies (RAW tested with Nikon D610 files only, slow Clarity + Dehaze on very large images, little real-world testing of panorama and 3+ frame HDR merges).

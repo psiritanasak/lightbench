@@ -153,7 +153,9 @@ enum CatalogRepair {
     /// Index-only damage. Steps: copy; `PRAGMA integrity_check` on the copy must report NOTHING but index problems (anything else, such as a
     /// page that is "never used" or a damaged tree, means table rows may be unreachable and the result would silently lack them); `REINDEX`;
     /// `VACUUM INTO` a second file; validate with `inspectCatalogFile`; and finally every table's row count (full scan, indexes not used)
-    /// must be at least what the copy had and `foreign_key_check` must be empty. Any failure is `.notApplicable` (fall back to salvage).
+    /// must be at least what the copy had and `foreign_key_check` must be empty. The row-count comparison is a BACKSTOP only: it guards
+    /// REINDEX / VACUUM dropping rows relative to the damaged copy and cannot see rows that are already unreachable in the copy (the
+    /// integrity-check rules above are what refuse those; no test isolates the backstop). Any failure is `.notApplicable` (fall back to salvage).
     static func quickRepair(damaged: URL, scratchDir: URL, hooks: RepairHooks = RepairHooks()) throws -> RepairOutcome {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: scratchDir, withIntermediateDirectories: true)
@@ -183,10 +185,32 @@ enum CatalogRepair {
         let beforeCounts: [String: Int]
         do {
             let queue = try DatabaseQueue(path: copy.path)
-            let messages = try queue.read { try String.fetchAll($0, sql: "PRAGMA integrity_check(100000)") }
-            let beyondIndexes = messages.filter { $0 != "ok" && !isIndexOnlyIntegrityMessage($0) }
-            if let first = beyondIndexes.first {
-                return .notApplicable("The integrity check found damage beyond the indexes (\(first)).")
+            let rows = try queue.read { try String.fetchAll($0, sql: "PRAGMA integrity_check(100000)") }
+            // SQLite returns the page-level lines of ONE problem joined by "\n" in a single row ("*** in database main ***\nFragmentation of ...
+            // \nPage 75: never used"): every LINE is classified, never the row by its first words.
+            let messages = rows.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) }
+            var pageOwners: [Int: String]?
+            for line in messages where line != "ok" {
+                if isIndexOnlyIntegrityMessage(line) { continue }
+                if let page = fragmentationPage(in: line) {
+                    // A fragmentation line is harmless to a logical copy only on an INDEX page (REINDEX rebuilds it). On a table page it
+                    // goes with rows that are silently unreachable, and neither the index checks nor the row counts below can see that.
+                    if pageOwners == nil {
+                        pageOwners = try queue.read { db in
+                            Dictionary(try Row.fetchAll(db, sql: "SELECT pageno, name FROM dbstat").compactMap { row -> (Int, String)? in
+                                guard let page: Int = row["pageno"], let name: String = row["name"] else { return nil }
+                                return (page, name)
+                            }, uniquingKeysWith: { first, _ in first })
+                        }
+                    }
+                    let owner = pageOwners?[page]
+                    let type = try owner.flatMap { name in try queue.read { try String.fetchOne($0, sql: "SELECT type FROM sqlite_master WHERE name = ?", arguments: [name]) } }
+                    guard type == "index" else {
+                        return .notApplicable("The integrity check found damage on a table page (page \(page) of \(owner ?? "an unknown b-tree")): \(line)")
+                    }
+                    continue
+                }
+                return .notApplicable("The integrity check found damage beyond the indexes (\(line)).")
             }
             // "wrong # of entries in index X" is also what a TABLE that lost rows looks like (X then has MORE entries than the table):
             // only an index with FEWER entries than its table is an index problem that a rebuild fixes.
@@ -252,16 +276,22 @@ enum CatalogRepair {
         ]))
     }
 
-    /// The `integrity_check` lines an index-only inconsistency produces. "Fragmentation of N bytes reported as M" is the page-internal free
-    /// space bookkeeping of a damaged page that is still readable cell by cell: observed on an index page whose cell count was zeroed, and
-    /// harmless to a logical copy (the per-table row-count comparison guards against a table page where it is not). Everything else
-    /// ("Page N: never used", "Tree N page M ...", freelist, malformed) means pages or rows may be lost.
+    /// The single `integrity_check` LINES an index-only inconsistency produces (a row of the pragma's result can hold several lines: split it
+    /// first). "Fragmentation of N bytes reported as M on page P" is NOT in this list: it is accepted only when page P belongs to an index
+    /// (`fragmentationPage(in:)` plus a `dbstat` lookup in `quickRepair`), because on a table page it goes with rows that are silently
+    /// unreachable (observed: a leaf whose cell count was lowered reports only that line). Everything else ("Page N: never used",
+    /// "Tree N page M ...", freelist, malformed) means pages or rows may be lost.
     static func isIndexOnlyIntegrityMessage(_ message: String) -> Bool {
         message.hasPrefix("*** in database")
             || (message.hasPrefix("row ") && message.contains(" missing from index "))
             || message.hasPrefix("wrong # of entries in index ")
             || message.hasPrefix("non-unique entry in index ")
-            || message.hasPrefix("Fragmentation of ")
+    }
+
+    /// The page number of a "Fragmentation of N bytes reported as M on page P" line, nil for any other line.
+    static func fragmentationPage(in line: String) -> Int? {
+        guard line.hasPrefix("Fragmentation of "), let range = line.range(of: " on page ", options: .backwards) else { return nil }
+        return Int(line[range.upperBound...])
     }
 
     // MARK: Salvage
@@ -468,7 +498,10 @@ enum CatalogRepair {
             return SalvageTableReport(name: table, kept: 0, lost: 0, status: .notInSource, note: notes.joined(separator: " "))
         }
 
-        let total = try? source.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(quoted(table))") }
+        // NOT INDEXED first: a count answered from a damaged index can be wrong. When the table scan itself fails (that is the damaged table),
+        // the plain count (which may come from an index) is the best estimate of how many rows there were.
+        let total = (try? source.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(quoted(table)) NOT INDEXED") })
+            ?? (try? source.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM \(quoted(table))") })
         let columnList = shared.map(quoted).joined(separator: ", ")
         let selectSQL = "SELECT rowid AS \"_rid_\", \(columnList) FROM \(quoted(table)) WHERE rowid >= ? ORDER BY rowid"
         let insertSQL = "INSERT INTO \(quoted(table)) (\(columnList)) VALUES (\(shared.map { _ in "?" }.joined(separator: ", ")))"
@@ -632,7 +665,10 @@ enum CatalogRepair {
                             links[violation.table] = byID
                         }
                         if let link = links[violation.table]?[violation.fkID], link.setNull {
-                            try db.execute(sql: "UPDATE \(quoted(violation.table)) SET \(quoted(link.column)) = NULL WHERE rowid = ?", arguments: [violation.rowID])
+                            // A face whose person is gone is no longer confirmed either (what the app's own deletePerson does): confirmed
+                            // faces are never regrouped, so a stale confirmation would pin it as "unsorted" forever.
+                            let extra = violation.table == "face" && link.column == "personId" ? ", \"isConfirmed\" = 0" : ""
+                            try db.execute(sql: "UPDATE \(quoted(violation.table)) SET \(quoted(link.column)) = NULL\(extra) WHERE rowid = ?", arguments: [violation.rowID])
                             nulled += 1
                         } else {
                             try db.execute(sql: "DELETE FROM \(quoted(violation.table)) WHERE rowid = ?", arguments: [violation.rowID])

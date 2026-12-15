@@ -475,7 +475,7 @@ final class CatalogRepairTests: XCTestCase {
         let outcome = try CatalogRepair.quickRepair(damaged: damaged, scratchDir: scratch)
         guard case .notApplicable(let reason) = outcome else { return XCTFail("photos are unreachable: must not be .repaired") }
         print("PROBE quickRepair with a dropped child pointer: notApplicable (\(reason))")
-        XCTAssertTrue(reason.contains("more entries"), "refused by the index-vs-table count check, not only by luck later: \(reason)")
+        XCTAssertTrue(reason.contains("table page"), "refused because the fragmentation line is on a table page: \(reason)")
         XCTAssertEqual(try digest(damaged), hash)
     }
 
@@ -688,5 +688,198 @@ final class CatalogRepairTests: XCTestCase {
         XCTAssertGreaterThan(walSize, 0, "premise: rows live only in the WAL")
         let outcome = try CatalogRepair.salvage(damaged: copy, scratchDir: scratch)
         XCTAssertEqual(outcome.report.photoCount, 20)
+    }
+
+    // MARK: review round 2
+
+    /// 300 photos, `photo_info` rows with 200-byte titles (no secondary index, no children), and 1500 `rename_batch` rows with a
+    /// `rename_entry` child each (`rename_batch` has no secondary index either).
+    private func makeProbeCatalog(at file: URL) throws {
+        let db = try CatalogDatabase(path: file.path)
+        try db.dbQueue.write { db in
+            for index in 1...300 {
+                try db.execute(sql: "INSERT INTO photo (path, filename, fileSize, importedAt) VALUES (?, ?, 1, ?)", arguments: ["/p/\(index).jpg", "\(index).jpg", Date()])
+                try db.execute(sql: "INSERT INTO photo_info (photoId, title, updatedAt) VALUES (?, ?, ?)", arguments: [index, String(repeating: "t", count: 200), Date()])
+            }
+            for index in 1...1500 {
+                try db.execute(sql: "INSERT INTO rename_batch (createdAt) VALUES (?)", arguments: [Date()])
+                try db.execute(sql: "INSERT INTO rename_entry (batchId, photoId, oldPath, newPath) VALUES (?, 1, 'a', 'b')", arguments: [index])
+            }
+        }
+    }
+
+    /// Lowers the cell count of a middle leaf of `table` to 1 (a two-byte edit).
+    private func shrinkMiddleLeaf(of table: String, in file: URL) throws {
+        let ps = try pageSize(file)
+        let data = try Data(contentsOf: file)
+        let all = leaves(of: try rootPage(of: table, in: file), in: data, pageSize: ps)
+        XCTAssertGreaterThanOrEqual(all.count, 3, "premise: several leaves")
+        let victim = all[all.count / 2]
+        let handle = try FileHandle(forUpdating: file)
+        try handle.seek(toOffset: UInt64((victim - 1) * ps + 3))
+        handle.write(Data([0, 1]))
+        try handle.close()
+    }
+
+    private func dropLastInteriorCell(of table: String, in file: URL) throws {
+        let ps = try pageSize(file)
+        let data = try Data(contentsOf: file)
+        let root = try rootPage(of: table, in: file)
+        XCTAssertEqual(data[data.startIndex + (root - 1) * ps], 0x05, "premise: interior root")
+        let cells = u16(data, (root - 1) * ps + 3)
+        let handle = try FileHandle(forUpdating: file)
+        try handle.seek(toOffset: UInt64((root - 1) * ps + 3))
+        handle.write(Data([UInt8((cells - 1) >> 8), UInt8((cells - 1) & 0xFF)]))
+        try handle.close()
+    }
+
+    /// Counterexample A: a dropped child pointer of an UNINDEXED table's interior root. SQLite returns "Fragmentation ... \nPage N: never used"
+    /// as ONE row; the old check accepted the row because it starts with "*** in database".
+    func testAnOrphanedLeafOfAnUnindexedTableIsNotRepaired() throws {
+        let file = url("rv2a.sqlite")
+        try makeProbeCatalog(at: file)
+        try dropLastInteriorCell(of: "photo_info", in: file)
+        let rows = try DatabaseQueue(path: file.path).read { try String.fetchAll($0, sql: "PRAGMA integrity_check(100)") }
+        print("PROBE integrity_check rows for a dropped interior cell: \(rows.map { $0.replacingOccurrences(of: "\n", with: " | ") })")
+        guard case .notApplicable(let reason) = try CatalogRepair.quickRepair(damaged: file, scratchDir: scratch) else {
+            return XCTFail("rows are unreachable: must not be .repaired")
+        }
+        print("PROBE counterexample A: notApplicable (\(reason))")
+    }
+
+    /// Counterexample B: only "Fragmentation of N bytes reported as 0 on page P", P a TABLE page whose cell count was lowered.
+    func testFragmentationOnATablePageIsNotRepaired() throws {
+        let file = url("rv2b.sqlite")
+        try makeProbeCatalog(at: file)
+        try shrinkMiddleLeaf(of: "photo_info", in: file)
+        let rows = try DatabaseQueue(path: file.path).read { try String.fetchAll($0, sql: "PRAGMA integrity_check(100)") }
+        print("PROBE integrity_check rows for a shrunk table leaf: \(rows.map { $0.replacingOccurrences(of: "\n", with: " | ") })")
+        guard case .notApplicable(let reason) = try CatalogRepair.quickRepair(damaged: file, scratchDir: scratch) else {
+            return XCTFail("rows are unreachable: must not be .repaired")
+        }
+        print("PROBE counterexample B: notApplicable (\(reason))")
+        XCTAssertTrue(reason.contains("table page"), reason)
+    }
+
+    func testAShrunkLeafOfAParentTableWithChildrenIsNotRepaired() throws {
+        let file = url("rv2c.sqlite")
+        try makeProbeCatalog(at: file)
+        try shrinkMiddleLeaf(of: "rename_batch", in: file)
+        guard case .notApplicable(let reason) = try CatalogRepair.quickRepair(damaged: file, scratchDir: scratch) else {
+            return XCTFail("rows are unreachable: must not be .repaired")
+        }
+        print("PROBE shrunk rename_batch leaf: notApplicable (\(reason))")
+    }
+
+    func testIntegrityLineClassification() {
+        XCTAssertTrue(CatalogRepair.isIndexOnlyIntegrityMessage("*** in database main ***"))
+        XCTAssertTrue(CatalogRepair.isIndexOnlyIntegrityMessage("row 3 missing from index photo_masterId"))
+        XCTAssertTrue(CatalogRepair.isIndexOnlyIntegrityMessage("wrong # of entries in index photo_masterId"))
+        XCTAssertFalse(CatalogRepair.isIndexOnlyIntegrityMessage("Page 75: never used"))
+        XCTAssertFalse(CatalogRepair.isIndexOnlyIntegrityMessage("Tree 12 page 80 cell 3: Rowid 9 out of order"))
+        XCTAssertFalse(CatalogRepair.isIndexOnlyIntegrityMessage("Fragmentation of 3760 bytes reported as 0 on page 63"), "decided by the page's owner, not by the text")
+        XCTAssertEqual(CatalogRepair.fragmentationPage(in: "Fragmentation of 3760 bytes reported as 0 on page 63"), 63)
+        XCTAssertNil(CatalogRepair.fragmentationPage(in: "Page 75: never used"))
+    }
+
+    func testAFaceWhosePersonWasLostIsKeptUnconfirmed() throws {
+        let file = url("faces.sqlite")
+        try makePopulated(at: file)
+        for index in 1...3 {
+            try sql("""
+                INSERT INTO face (photoId, x, y, w, h, quality, detectRevision, printRevision, featurePrint, personId, isConfirmed)
+                VALUES (\(index), 0, 0, 1, 1, 1, 1, 1, x'00', \(index), 1)
+                """, on: file, foreignKeys: false)
+        }
+        try zeroPage(try rootPage(of: "person", in: file), in: file, pageSize: try pageSize(file))
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM face", on: outcome.url), 3, "the faces themselves are kept")
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM face WHERE personId IS NULL AND isConfirmed = 0", on: outcome.url), 3)
+        XCTAssertEqual(outcome.report.perTable.first { $0.name == "person" }?.status, .unreadable)
+        XCTAssertTrue(outcome.report.notes.contains { $0.contains("cleared") }, "\(outcome.report.notes)")
+    }
+
+    func testRowsOfATableCreatedByTheLastAppliedMigrationAreCopied() throws {
+        let old = url("pre011.sqlite")
+        let queue = try DatabaseQueue(path: old.path)
+        let migrator = CatalogDatabase.makeMigrator()
+        let target = try XCTUnwrap(migrator.migrations.first { $0.hasPrefix("010") })
+        try migrator.migrate(queue, upTo: target)
+        try queue.write { db in
+            try db.execute(sql: "INSERT INTO photo (path, filename, fileSize, importedAt) VALUES ('/tmp/k.jpg', 'k.jpg', 1, ?)", arguments: [Date()])
+            try db.execute(sql: "INSERT INTO keyword (name, nameKey, createdAt) VALUES ('sky', 'sky', ?)", arguments: [Date()])
+            try db.execute(sql: "INSERT INTO photo_keyword (keywordId, photoId) VALUES (1, 1)")
+        }
+        let outcome = try CatalogRepair.salvage(damaged: old, scratchDir: scratch)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM keyword", on: outcome.url), 1, "migrated exactly up to the source's last migration, not one before it")
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM photo_keyword", on: outcome.url), 1)
+    }
+
+    // MARK: restore with a journal beside the old catalog
+
+    private struct StopInstall: Error {}
+
+    private func stageGood(into folder: URL) async throws {
+        let good = url("good-\(UUID().uuidString).sqlite")
+        try makePopulated(at: good)
+        try CatalogDatabase.stageRestore(from: good, into: folder)
+    }
+
+    private func backupsFolder(_ folder: URL) -> URL { CatalogDatabase.backupsDirectory(in: folder) }
+
+    func testADamagedCatalogIsSetAsideWithItsJournalUnderANonJournalName() async throws {
+        let folder = url("restore-damaged")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let live = folder.appendingPathComponent("catalog.sqlite")
+        try Data((0..<6000).map { UInt8(truncatingIfNeeded: $0 &* 7) }).write(to: live)
+        let journalBytes = Data("old hot journal".utf8)
+        try journalBytes.write(to: URL(fileURLWithPath: live.path + "-journal"))
+        try await stageGood(into: folder)
+        XCTAssertEqual(CatalogDatabase.applyPendingRestore(in: folder), .restored(photoCount: photoTotal))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: live.path + "-journal"), "no stale journal beside the restored catalog")
+        let names = try FileManager.default.contentsOfDirectory(atPath: backupsFolder(folder).path)
+        let damaged = try XCTUnwrap(names.first { CatalogDatabase.parseBackupFileName($0)?.kind == .damaged })
+        XCTAssertEqual(try Data(contentsOf: backupsFolder(folder).appendingPathComponent(damaged + ".old.journal")), journalBytes, "the journal travels with the damaged catalog")
+        XCTAssertFalse(names.contains { $0.hasSuffix("-journal") }, "nothing named like a hot journal is left in Backups: \(names)")
+    }
+
+    func testAFailedInstallPutsTheDamagedCatalogAndItsJournalBack() async throws {
+        let folder = url("restore-damaged-fail")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let live = folder.appendingPathComponent("catalog.sqlite")
+        let garbage = Data((0..<6000).map { UInt8(truncatingIfNeeded: $0 &* 5) })
+        try garbage.write(to: live)
+        let journalBytes = Data("old hot journal".utf8)
+        try journalBytes.write(to: URL(fileURLWithPath: live.path + "-journal"))
+        try await stageGood(into: folder)
+        let report = CatalogDatabase.applyPendingRestore(in: folder) { _, _ in throw StopInstall() }
+        guard case .failed? = report else { return XCTFail("the install was made to fail") }
+        XCTAssertEqual(try Data(contentsOf: live), garbage)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: live.path + "-journal")), journalBytes, "the journal is back beside its catalog")
+        let names = try FileManager.default.contentsOfDirectory(atPath: backupsFolder(folder).path)
+        XCTAssertFalse(names.contains { $0.hasSuffix(".old.journal") }, "\(names)")
+    }
+
+    func testAReadableCatalogsJournalIsMovedOutBeforeTheSwapAndBackAfterAFailure() async throws {
+        let folder = url("restore-readable")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let live = folder.appendingPathComponent("catalog.sqlite")
+        try makePopulated(at: live)
+        let journalBytes = Data("stale journal".utf8)
+        let journal = URL(fileURLWithPath: live.path + "-journal")
+        try journalBytes.write(to: journal)
+        try await stageGood(into: folder)
+        var journalDuringInstall: Bool?
+        _ = CatalogDatabase.applyPendingRestore(in: folder) { _, _ in
+            journalDuringInstall = FileManager.default.fileExists(atPath: journal.path)
+            throw StopInstall()
+        }
+        XCTAssertEqual(journalDuringInstall, false, "the old journal is out of the way BEFORE the swap")
+        XCTAssertEqual(try Data(contentsOf: journal), journalBytes, "and back beside the catalog when the swap failed")
+        try await stageGood(into: folder)
+        XCTAssertEqual(CatalogDatabase.applyPendingRestore(in: folder), .restored(photoCount: photoTotal))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+        let names = try FileManager.default.contentsOfDirectory(atPath: backupsFolder(folder).path)
+        XCTAssertTrue(names.contains { $0.hasSuffix(".sqlite.old.journal") }, "\(names)")
     }
 }

@@ -1,8 +1,9 @@
 #!/bin/bash
 # Release helper for Lightbench (internal target name: PhotoApp; direct distribution: Developer ID signing + Apple notarization).
 #
-#   scripts/release.sh --check     Preflight that needs NO Apple account: builds Release (ad-hoc signed) and verifies what a shippable bundle
-#                                  must contain (icon, notices, version, hardened runtime, sandbox entitlements, depth model). Run it any time.
+#   scripts/release.sh --check     Preflight that needs NO Apple account: builds Release (ad-hoc signed, UNIVERSAL arm64 + x86_64) and verifies what a
+#                                  shippable bundle must contain (icon, notices, version, hardened runtime, sandbox + USB entitlements, depth model,
+#                                  both architecture slices in the app and every nested binary, libwebp, every .cikernel). Run it any time.
 #   scripts/release.sh --unsigned  NO paid account: runs the preflight, then zips the ad-hoc-signed app as build/unsigned/<Name>-<version>-unsigned.zip.
 #                                  Gatekeeper blocks it on other Macs until the user approves it once (macOS 15+: System Settings → Privacy &
 #                                  Security → Open Anyway; see docs/RELEASE.md). Written to build/unsigned/ so it never deletes a notarized zip.
@@ -26,18 +27,24 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-photoapp-notary}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application}"
 OUT="build/release"
 FAILED=0
+# Every build that can ship is UNIVERSAL: both slices are requested explicitly (a plain `xcodebuild build` can be limited to the active
+# architecture; 1.5.0 shipped arm64-only) and verified with `lipo` below. -destination is the one the universal build was proven with.
+ARCH_ARGS=(-destination "generic/platform=macOS" ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
+WANT_ARCHS="arm64 x86_64"
 
 say()  { printf '\n== %s\n' "$*"; }
 ok()   { printf '   ok    %s\n' "$*"; }
 bad()  { printf '   FAIL  %s\n' "$*"; FAILED=1; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1" >&2; exit 2; }; }
 
-need xcodegen; need xcodebuild; need codesign; need /usr/libexec/PlistBuddy
+need xcodegen; need xcodebuild; need codesign; need lipo; need nm; need file; need /usr/libexec/PlistBuddy
 
 # --- the checks both modes share, run against a built .app -----------------------------------------------------------------------------
 verify_bundle() {
     local app="$1"
     local strict_debug="${2:-no}"   # get-task-allow comes from the local dev signature: a hard failure only for the real Developer ID export
+    local webp_symbol_file="${3:-}" webp_note=""   # strict mode: the file whose symbol table is searched (the archive's dSYM)
+    [ "$strict_debug" = "yes" ] && webp_note=" [in the dSYM: the shipped binary is stripped]"
     say "Bundle checks: $app"
     local plist="$app/Contents/Info.plist"
     pb() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist" 2>/dev/null || true; }
@@ -50,10 +57,43 @@ verify_bundle() {
     [ -d "$app/Contents/Resources/DepthAnythingV2SmallF16.mlmodelc" ] && ok "depth model bundled (Depth Range mask uses the model)" \
         || echo "   note  depth model not bundled: Depth Range falls back to embedded iPhone depth only (run scripts/fetch_depth_model.sh && xcodegen generate to include it)"
 
+    # Architectures: the app binary and EVERY nested Mach-O (frameworks, dylibs, helpers, XPC) must carry both slices.
+    local exe="$app/Contents/MacOS/$(pb CFBundleExecutable)" macho n=0 a got want
+    want="$(echo $WANT_ARCHS | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+    while IFS= read -r -d '' macho; do
+        file -b "$macho" 2>/dev/null | grep -q "Mach-O" || continue
+        n=$((n+1))
+        got="$(lipo -archs "$macho" 2>&1 | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" || true
+        [ "$got" = "$want" ] && ok "slices [$got]: ${macho#$app/}" || bad "slices [$got] (need $WANT_ARCHS): ${macho#$app/}"
+    done < <(find "$app/Contents" -type f \( -name "*.dylib" -o -path "*/Frameworks/*" -o -path "*/XPCServices/*" -o -path "*/Helpers/*" -o -path "*/MacOS/*" \) -print0 2>/dev/null)
+    [ "$n" -ge 1 ] || bad "no Mach-O found to check"
+    # libwebp is linked statically (SwiftPM): its encoder must be inside the executable, for both slices. The symbol table is only checked
+    # on UNSTRIPPED builds (--check / --unsigned): the Developer ID archive is stripped (STRIP_STYLE=all), so there it is checked in the dSYM.
+    local syms
+    for a in $WANT_ARCHS; do
+        if [ "$strict_debug" = "yes" ]; then
+            syms="$(nm -arch "$a" "$webp_symbol_file" 2>/dev/null || true)"
+        else
+            syms="$(nm -arch "$a" "$exe" 2>/dev/null || true)"   # captured first: `nm | grep -q` under pipefail fails on SIGPIPE
+        fi
+        case "$syms" in
+            *" _WebPEncode"$'\n'*|*" _WebPEncode") ok "libwebp encoder present ($a)${webp_note}" ;;
+            *) bad "libwebp (WebPEncode) not found for the $a slice${webp_note}" ;;
+        esac
+    done
+    # Custom Core Image kernels: every Sources/Rendering/Shaders/*.cikernel must be a bundle resource.
+    local k missing=0 total=0
+    for k in Sources/Rendering/Shaders/*.cikernel; do
+        total=$((total+1)); [ -n "$(find "$app/Contents/Resources" -name "$(basename "$k")" -print -quit)" ] || { bad "kernel not bundled: $(basename "$k")"; missing=1; }
+    done
+    [ "$missing" = 0 ] && ok "all $total .cikernel resources bundled"
+    [ "$(pb LSMinimumSystemVersion)" = "14.0" ] && ok "LSMinimumSystemVersion 14.0" || bad "LSMinimumSystemVersion is not 14.0"
+
     local info; info="$(codesign -dv --entitlements - "$app" 2>&1 || true)"
     echo "$info" | grep -q "flags=.*runtime" && ok "hardened runtime enabled" || bad "hardened runtime flag missing"
     echo "$info" | grep -q "com.apple.security.app-sandbox" && ok "app sandbox entitlement" || bad "sandbox entitlement missing"
     echo "$info" | grep -q "com.apple.security.files.user-selected.read-write" && ok "user-selected read-write entitlement" || bad "file access entitlement missing"
+    echo "$info" | grep -q "com.apple.security.device.usb" && ok "USB entitlement (camera tethering; a labelled GUESS, never tested with a camera)" || bad "USB entitlement missing (project.yml says it stays)"
     if echo "$info" | grep -q "get-task-allow"; then
         if [ "$strict_debug" = "yes" ]; then bad "debug entitlement get-task-allow present (notarization will reject it)"
         else echo "   note  get-task-allow present: normal for this local ad-hoc build; the Developer ID export must NOT have it (the full run checks)"; fi
@@ -70,10 +110,10 @@ say "Generating the Xcode project"
 xcodegen generate >/dev/null
 
 if [ "$MODE" = "check" ] || [ "$MODE" = "unsigned" ]; then
-    say "Building Release (ad-hoc signed; no Apple account needed)"
+    say "Building Release (universal arm64 + x86_64, ad-hoc signed; no Apple account needed)"
     APP="build/check/Build/Products/Release/PhotoApp.app"
     rm -rf "$APP" # a failed build must not be able to pass by checking an app left over from an earlier run
-    xcodebuild -scheme PhotoApp -configuration Release -derivedDataPath build/check build 2>&1 | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+    xcodebuild -scheme PhotoApp -configuration Release -derivedDataPath build/check "${ARCH_ARGS[@]}" build 2>&1 | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
     [ -d "$APP" ] || { echo "Release build failed" >&2; exit 1; }
     verify_bundle "$APP"
     say "Signing"
@@ -101,7 +141,7 @@ xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 ||
 
 rm -rf "$OUT"; mkdir -p "$OUT"
 say "Archiving (Developer ID, hardened runtime, secure timestamp)"
-xcodebuild -scheme PhotoApp -configuration Release -archivePath "$OUT/PhotoApp.xcarchive" archive \
+xcodebuild -scheme PhotoApp -configuration Release -archivePath "$OUT/PhotoApp.xcarchive" archive "${ARCH_ARGS[@]}" \
     DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_IDENTITY" OTHER_CODE_SIGN_FLAGS="--timestamp" \
     2>&1 | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)"
 
@@ -118,7 +158,7 @@ PLIST
 say "Exporting"
 xcodebuild -exportArchive -archivePath "$OUT/PhotoApp.xcarchive" -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" 2>&1 | grep -E "error:|EXPORT (SUCCEEDED|FAILED)"
 APP="$OUT/export/PhotoApp.app"
-verify_bundle "$APP" yes
+verify_bundle "$APP" yes "$OUT/PhotoApp.xcarchive/dSYMs/PhotoApp.app.dSYM/Contents/Resources/DWARF/PhotoApp"
 [ "$FAILED" = 0 ] || { echo "fix the problems above before notarizing" >&2; exit 1; }
 codesign --verify --deep --strict --verbose=2 "$APP"
 

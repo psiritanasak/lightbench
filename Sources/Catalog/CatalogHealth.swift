@@ -38,6 +38,9 @@ enum CatalogHealth {
     /// Shown for a file that opens as SQLite (or is empty) but has no `photo` table: a zero-byte file or some other database.
     static let noCatalogTablesMessage = "This file has no catalog tables (photo): it is empty, or it is not a Lightbench catalog."
 
+    /// The hot-journal result depends on GRDB's open probe (`SELECT * FROM sqlite_master LIMIT 1`) throwing READONLY_ROLLBACK before
+    /// `tableExists` runs: the probe is what trips over the journal, and `check` never reads past a thrown open error.
+    ///
     /// `PRAGMA quick_check` (default: no index-vs-table cross-check) or, `thorough`, `PRAGMA integrity_check`; both followed by
     /// `PRAGMA foreign_key_check`. A file without a `photo` table is reported as `.unreadable` (an empty file or a non-catalog database would
     /// otherwise pass every pragma). Only CORRUPT / NOTADB errors (and a missing or non-file path) count as damage: any other error is
@@ -67,10 +70,7 @@ enum CatalogHealth {
             }
             if !hasCatalog { return .damaged(messages: [noCatalogTablesMessage], kind: .unreadable) }
         } catch {
-            var isDirectory: ObjCBool = false
-            let exists = fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
-            switch outcome(for: error, fileExists: exists, isDirectory: isDirectory.boolValue,
-                           journalExists: fileManager.fileExists(atPath: path + "-journal")) {
+            switch outcome(for: error, path: pathState(of: path), journalExists: fileManager.fileExists(atPath: path + "-journal")) {
             case .hotJournal:
                 return .damaged(messages: ["A hot rollback journal is waiting to be rolled back."], kind: .hotJournal)
             case .damaged(let kind):
@@ -93,12 +93,29 @@ enum CatalogHealth {
         case couldNotCheck
     }
 
-    static func outcome(for error: Error, fileExists: Bool, isDirectory: Bool, journalExists: Bool) -> ErrorMeaning {
+    /// What `lstat` says about the catalog path. `.cannotLook` (EACCES: a parent folder that cannot be entered, or any other failure) is NOT
+    /// `.missing`: the file may be perfectly healthy, we just cannot see it. Only ENOENT / ENOTDIR count as missing.
+    enum PathState: Equatable {
+        case file
+        case directory
+        case missing
+        case cannotLook
+    }
+
+    static func pathState(of path: String) -> PathState {
+        var info = stat()
+        if lstat(path, &info) == 0 {
+            return (info.st_mode & S_IFMT) == S_IFDIR ? .directory : .file
+        }
+        return (errno == ENOENT || errno == ENOTDIR) ? .missing : .cannotLook
+    }
+
+    static func outcome(for error: Error, path: PathState, journalExists: Bool) -> ErrorMeaning {
         guard let db = error as? DatabaseError else { return .couldNotCheck }
         switch db.extendedResultCode.primaryResultCode {
         case .SQLITE_CORRUPT: return .damaged(.data)
         case .SQLITE_NOTADB: return .damaged(.unreadable)
-        case .SQLITE_CANTOPEN: return (!fileExists || isDirectory) ? .damaged(.unreadable) : .couldNotCheck
+        case .SQLITE_CANTOPEN: return (path == .missing || path == .directory) ? .damaged(.unreadable) : .couldNotCheck
         case .SQLITE_READONLY: return journalExists ? .hotJournal : .couldNotCheck
         default: return .couldNotCheck
         }

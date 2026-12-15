@@ -432,14 +432,15 @@ final class CatalogHealthTests: XCTestCase {
 
     func testOutcomeMappingUsesResultCodesOnly() {
         func err(_ raw: Int32, _ message: String = "x") -> DatabaseError { DatabaseError(resultCode: ResultCode(rawValue: raw), message: message) }
-        func outcome(_ error: Error, exists: Bool = true, dir: Bool = false, journal: Bool = false) -> CatalogHealth.ErrorMeaning {
-            CatalogHealth.outcome(for: error, fileExists: exists, isDirectory: dir, journalExists: journal)
+        func outcome(_ error: Error, path: CatalogHealth.PathState = .file, journal: Bool = false) -> CatalogHealth.ErrorMeaning {
+            CatalogHealth.outcome(for: error, path: path, journalExists: journal)
         }
         XCTAssertEqual(outcome(err(11)), .damaged(.data))
         XCTAssertEqual(outcome(err(11 | (3 << 8))), .damaged(.data))
         XCTAssertEqual(outcome(err(26)), .damaged(.unreadable))
-        XCTAssertEqual(outcome(err(14), exists: false), .damaged(.unreadable))
-        XCTAssertEqual(outcome(err(14), dir: true), .damaged(.unreadable))
+        XCTAssertEqual(outcome(err(14), path: .missing), .damaged(.unreadable))
+        XCTAssertEqual(outcome(err(14), path: .directory), .damaged(.unreadable))
+        XCTAssertEqual(outcome(err(14), path: .cannotLook), .couldNotCheck, "a path we cannot look at is not a missing file")
         XCTAssertEqual(outcome(err(14)), .couldNotCheck, "cannot open an existing file: a permission problem, not damage")
         XCTAssertEqual(outcome(err(8 | (3 << 8)), journal: true), .hotJournal)
         XCTAssertEqual(outcome(err(8)), .couldNotCheck)
@@ -459,6 +460,27 @@ final class CatalogHealthTests: XCTestCase {
         let result = CatalogHealth.check(atPath: file.path)
         print("OBSERVED unreadable permissions: \(result)")
         guard case .couldNotCheck = result else { return XCTFail("expected couldNotCheck, got \(result)") }
+    }
+
+    func testCatalogInsideAnUnsearchableFolderIsCouldNotCheckNotUnreadable() async throws {
+        let base = try await makeBase()
+        let parent = url("locked-parent")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let file = parent.appendingPathComponent("catalog.sqlite")
+        try FileManager.default.copyItem(at: base, to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: parent.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path) }
+        if FileManager.default.isReadableFile(atPath: parent.path) { throw XCTSkip("folder is still enterable (running as root?)") }
+        XCTAssertEqual(CatalogHealth.pathState(of: file.path), .cannotLook)
+        let result = CatalogHealth.check(atPath: file.path)
+        print("OBSERVED catalog in a mode-000 folder: \(result)")
+        guard case .couldNotCheck = result else { return XCTFail("expected couldNotCheck, got \(result)") }
+        // A really missing file in a readable folder stays unreadable, and a directory too.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+        XCTAssertEqual(CatalogHealth.pathState(of: file.path), .file)
+        XCTAssertEqual(CatalogHealth.pathState(of: parent.appendingPathComponent("nope.sqlite").path), .missing)
+        XCTAssertEqual(CatalogHealth.pathState(of: parent.path), .directory)
+        XCTAssertEqual(CatalogHealth.pathState(of: file.path + "/inside"), .missing, "ENOTDIR: a file used as a folder")
     }
 
     // MARK: not a catalog

@@ -209,10 +209,10 @@ extension CatalogDatabase {
     /// Keeps the newest `keepNewest` backups of each kind in `kinds` (newest by the timestamp in the file name) and deletes the rest. The safety
     /// kinds (`-pre-migration`, `-before-restore`, `-damaged`) keep at least `safetyKeepAtLeast`, so a small "keep" preference cannot thin out
     /// the copies that exist to undo a migration or a restore. `protecting` names a file that is never removed. Files that are not ours are
-    /// never touched. The newest backup that passes `inspectCatalogFile` (any kind, `latestValidBackup`) is ALSO never removed, whatever the keep
-    /// count: it may be the only copy that can restore a damaged catalog. `skipPrune` (the caller passes true while the live catalog is not known
-    /// to be healthy) makes the call a no-op. Only `protectedKinds` (daily, manual, pre-migration) take part in that protection: the
-    /// `-before-restore` and `-damaged` copies are not backups to restore from. `knownValid` is a file the caller has just validated (the
+    /// never touched. The newest backup of a `protectedBackupKinds` kind (daily, manual, pre-migration only) that passes `inspectCatalogFile`
+    /// (`latestValidBackup`) is ALSO never removed, whatever the keep count: it may be the only copy that can restore a damaged catalog. The
+    /// `-before-restore` and `-damaged` copies take no part in that protection: they are not backups to restore from. `skipPrune` (the caller
+    /// passes true while the live catalog is not known to be healthy) makes the call a no-op. `knownValid` is a file the caller has just validated (the
     /// snapshot it wrote): it is accepted without another integrity check.
     @discardableResult
     static func pruneBackups(in directory: URL, keepNewest: Int, kinds: Set<CatalogBackupKind> = Set(CatalogBackupKind.allCases),

@@ -102,6 +102,11 @@ struct LibraryEmptyCollectionView: View {
 /// The catalog itself could not be opened: say so (the launch alert is gone after one click) and what can be done.
 struct CatalogOpenFailedView: View {
     var message: String
+    /// The buttons: the File menu's restore flow, the Repair Catalog sheet (it works on the catalog FILE, so no open database is needed), and
+    /// the damaged file in Finder. Defaults do nothing so previews and old call sites still compile.
+    var restoreFromBackup: () -> Void = {}
+    var tryToRepair: () -> Void = {}
+    var showInFinder: () -> Void = {}
 
     var body: some View {
         VStack(spacing: Theme.Space.px10) {
@@ -115,11 +120,17 @@ struct CatalogOpenFailedView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
-            Text("Your photos and their edits are untouched. You can bring back a saved copy with File \u{25B8} Restore Catalog from Backup\u{2026}, then relaunch.")
+            Text("Your photos and their edits are untouched. You can bring back a saved copy, or try to repair the catalog; either takes effect "
+                 + "the next time the app starts, and nothing replaces the damaged file before then.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
+            HStack(spacing: Theme.Space.s) {
+                Button("Restore from Backup\u{2026}", action: restoreFromBackup).buttonStyle(.flat)
+                Button("Try to Repair\u{2026}", action: tryToRepair).buttonStyle(.flat)
+                Button("Show Damaged Catalog in Finder", action: showInFinder).buttonStyle(.flat)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

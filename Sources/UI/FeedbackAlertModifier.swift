@@ -87,10 +87,12 @@ struct FeedbackRelayModifier: ViewModifier {
 extension View {
     /// Reports what the models put in their `feedback` bindings and the results posted to their queues: a toast or an alert, by kind.
     /// Needs a `ToastCenter` in the environment. Apply it ONCE per window with every source.
-    func feedbackAlert(_ sources: [Binding<Feedback?>], queues: [Binding<[Feedback]>] = []) -> some View {
+    func feedbackAlert(_ sources: [Binding<Feedback?>], queues: [Binding<[Feedback]>] = [],
+                       onAppAction: @escaping (FeedbackAction) -> Void = { _ in }) -> some View {
         modifier(FeedbackAlertModifier(sources: sources, queues: queues) { action in
             switch action {
             case .revealInFinder(let urls): NSWorkspace.shared.activateFileViewerSelecting(urls)
+            case .openCatalogRepair: onAppAction(action)
             }
         })
     }

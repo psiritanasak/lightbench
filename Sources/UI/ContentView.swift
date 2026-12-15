@@ -63,6 +63,7 @@ struct ContentView: View {
                     isMerging: catalog.mergeBusy,
                     isXMPBusy: catalog.xmpBusy,
                     isBackupBusy: catalog.backupBusy,
+                    isCatalogRepairBusy: catalog.catalogRepairBusy,
                     isTrashBusy: includingTrash && catalog.trashBusy,
                     isImportCopyBusy: includingImportCopy && catalog.importCopyBusy,
                     isTetherBusy: includingTether && catalog.tetherBusy,
@@ -1316,7 +1317,10 @@ struct ContentView: View {
         // Stacked alert modifiers could leave one stuck when two fired
         // together, hence one modifier with many sources.
         contentWithExportAlerts
-            .feedbackAlert(feedbackSources, queues: feedbackQueues)
+            .feedbackAlert(feedbackSources, queues: feedbackQueues) { action in
+                // On the NEXT main-queue turn: the alert that carried the button may still be closing.
+                if action == .openCatalogRepair { DispatchQueue.main.async { catalog.repairRequested = true } }
+            }
             // Sync Settings: the confirmation is a sheet with a checkbox per group of adjustments (`PasteSyncSheet.swift`); the open
             // photo has its History step, every other target is overwritten on disk (Undo Paste in the Photo menu reverses it).
             .pasteSyncSheet(model: pasteModel, openPhotoIsTarget: { targets in
@@ -1353,7 +1357,7 @@ struct ContentView: View {
         // reasonable time (measured: this split is what fixed it).
         mainContent
             .modifier(LibraryToolSheetsModifier(
-                catalog: catalog, blocked: otherSheetIsPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders,
+                catalog: catalog, blocked: otherSheetIsPresented, repairBlocked: otherSheetIsPresented || anyOtherSheetPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders,
                 tetherProviders: tetherProviders, relocateFolderProviders: relocateFolderProviders, openTetheredPhoto: openTetheredPhoto
             ))
             .sheet(isPresented: $exportModel.isPresentingOptions) {
@@ -1431,6 +1435,16 @@ struct ContentView: View {
     /// True while any sheet this view hosts is up: a macOS sheet is its own window, so a toast cannot sit above it and its clock pauses instead.
     /// Every `.sheet(` in `Sources/UI` must be listed here (`AlertSitesTests` counts them). Known gap: the folder panels (`NSOpenPanel`), which are not sheets: the clock keeps running under those.
     private var anySheetPresented: Bool {
+        exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
+            || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
+            || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented
+            || catalog.relocateFolderSheetPresented || catalog.catalogRepairBusy
+            || pasteModel.pendingTargets != nil || document.offlineConflict != nil
+    }
+
+    /// `anySheetPresented` without the Repair Catalog sheet's own flag: what must be down before the repair sheet may be shown. Keep the two lists
+    /// in step (a source pin compares them).
+    private var anyOtherSheetPresented: Bool {
         exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
             || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented

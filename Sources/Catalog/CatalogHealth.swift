@@ -45,42 +45,64 @@ enum CatalogHealth {
     /// `PRAGMA foreign_key_check`. A file without a `photo` table is reported as `.unreadable` (an empty file or a non-catalog database would
     /// otherwise pass every pragma). Only CORRUPT / NOTADB errors (and a missing or non-file path) count as damage: any other error is
     /// `.couldNotCheck`.
-    static func check(atPath path: String, thorough: Bool = false) -> CatalogHealthResult {
-        var lines: [String] = []
+    static func check(atPath path: String, thorough: Bool = false, duringCheck: (() -> Void)? = nil) -> CatalogHealthResult {
         var configuration = Configuration()
         configuration.readonly = true
         let fileManager = FileManager.default
         do {
             let queue = try DatabaseQueue(path: path, configuration: configuration)
-            let hasCatalog = try queue.read { db -> Bool in
-                guard try db.tableExists("photo") else { return false }
-                let pragma = thorough ? "integrity_check" : "quick_check"
-                let rows = try String.fetchAll(db, sql: "PRAGMA \(pragma)")
-                if rows != ["ok"] { lines += rows }
-                if lines.isEmpty {
-                    let rows = try Row.fetchAll(db, sql: "PRAGMA foreign_key_check")
-                    for row in rows {
-                        let table: String = row[0]
-                        let rowid: Int64? = row[1]
-                        let parent: String = row[2]
-                        lines.append("\(foreignKeyPrefix) table \(table) row \(rowid.map(String.init) ?? "?") references missing \(parent)")
-                    }
-                }
-                return true
-            }
-            if !hasCatalog { return .damaged(messages: [noCatalogTablesMessage], kind: .unreadable) }
+            return try examine(queue, thorough: thorough, duringCheck: duringCheck)
         } catch {
-            switch outcome(for: error, path: pathState(of: path), journalExists: fileManager.fileExists(atPath: path + "-journal")) {
-            case .hotJournal:
-                return .damaged(messages: ["A hot rollback journal is waiting to be rolled back."], kind: .hotJournal)
-            case .damaged(let kind):
-                return .damaged(messages: capped(["\(error)"]), kind: kind)
-            case .couldNotCheck:
-                return .couldNotCheck(reason: "\(error)")
-            }
+            return result(for: error, path: pathState(of: path), journalExists: fileManager.fileExists(atPath: path + "-journal"))
         }
+    }
+
+    /// The same check run THROUGH the app's own open queue (`CatalogDatabase.dbQueue`), for use while the catalog is open. A second
+    /// read-only connection on the live file holds a shared lock for the whole check, and the app's own queue has no busy timeout, so every
+    /// app write would fail at once with SQLITE_BUSY meanwhile; through the app's queue a write simply waits its turn. Same pragmas, same
+    /// classification (`examine` / `classify` / `outcome`). The path-based `check(atPath:)` is for a catalog that is not open.
+    static func check(using queue: DatabaseQueue, thorough: Bool = false, duringCheck: (() -> Void)? = nil) -> CatalogHealthResult {
+        do {
+            return try examine(queue, thorough: thorough, duringCheck: duringCheck)
+        } catch {
+            return result(for: error, path: .file, journalExists: false)
+        }
+    }
+
+    /// Shared body of both checks. `duringCheck` is a test hook called once inside the read transaction, after the first pragma.
+    private static func examine(_ queue: DatabaseQueue, thorough: Bool, duringCheck: (() -> Void)?) throws -> CatalogHealthResult {
+        var lines: [String] = []
+        let hasCatalog = try queue.read { db -> Bool in
+            guard try db.tableExists("photo") else { return false }
+            let pragma = thorough ? "integrity_check" : "quick_check"
+            let rows = try String.fetchAll(db, sql: "PRAGMA \(pragma)")
+            duringCheck?()
+            if rows != ["ok"] { lines += rows }
+            if lines.isEmpty {
+                let rows = try Row.fetchAll(db, sql: "PRAGMA foreign_key_check")
+                for row in rows {
+                    let table: String = row[0]
+                    let rowid: Int64? = row[1]
+                    let parent: String = row[2]
+                    lines.append("\(foreignKeyPrefix) table \(table) row \(rowid.map(String.init) ?? "?") references missing \(parent)")
+                }
+            }
+            return true
+        }
+        if !hasCatalog { return .damaged(messages: [noCatalogTablesMessage], kind: .unreadable) }
         if lines.isEmpty { return .healthy }
         return .damaged(messages: capped(lines), kind: classify(lines))
+    }
+
+    private static func result(for error: Error, path: PathState, journalExists: Bool) -> CatalogHealthResult {
+        switch outcome(for: error, path: path, journalExists: journalExists) {
+        case .hotJournal:
+            return .damaged(messages: ["A hot rollback journal is waiting to be rolled back."], kind: .hotJournal)
+        case .damaged(let kind):
+            return .damaged(messages: capped(["\(error)"]), kind: kind)
+        case .couldNotCheck:
+            return .couldNotCheck(reason: "\(error)")
+        }
     }
 
     /// PURE: what a thrown error means. Decided ONLY by result codes: primary CORRUPT -> data, NOTADB -> unreadable, CANTOPEN on a path that

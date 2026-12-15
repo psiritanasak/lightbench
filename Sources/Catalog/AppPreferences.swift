@@ -35,6 +35,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let smartPreviewsBuildOnImport = "prefs.v1.smartPreviewsBuildOnImport"
         static let smartPreviewLongEdge = "prefs.v1.smartPreviewLongEdge"
         static let smartPreviewCapMegabytes = "prefs.v1.smartPreviewCapMegabytes"
+        static let lastCatalogHealthCheck = "prefs.v1.lastCatalogHealthCheck"
     }
 
     let defaults: UserDefaults
@@ -138,6 +139,19 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var findSmallFaces: Bool {
         get { bool(Key.findSmallFaces, default: false) }
         nonmutating set { defaults.set(newValue, forKey: Key.findSmallFaces) }
+    }
+
+    /// When the background catalog health check last RAN to a result (seconds since 1970). Missing, not a number or not finite reads as nil
+    /// (never checked); a nil write removes the key.
+    var lastCatalogHealthCheck: Date? {
+        get {
+            guard let seconds = defaults.object(forKey: Key.lastCatalogHealthCheck) as? Double, seconds.isFinite else { return nil }
+            return Date(timeIntervalSince1970: seconds)
+        }
+        nonmutating set {
+            if let newValue { defaults.set(newValue.timeIntervalSince1970, forKey: Key.lastCatalogHealthCheck) }
+            else { defaults.removeObject(forKey: Key.lastCatalogHealthCheck) }
+        }
     }
 
     /// How many backups of each kind (daily, manual) are kept in the Backups folder. The safety kinds (before-migration, before-restore, damaged)

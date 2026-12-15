@@ -298,7 +298,7 @@ final class CatalogModel: ObservableObject {
     /// A file tool (XMP read/write, Move to Trash, Copy Photos) is up or running: the menus that act on the selection's files wait for it.
     var fileToolBusy: Bool { fileToolBusyExceptRelocate || relocateFolderBusy }
     /// `fileToolBusy` without Relocate Folder's OWN flag.
-    var fileToolBusyExceptRelocate: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy || tetherBusy }
+    var fileToolBusyExceptRelocate: Bool { xmpBusy || trashBusy || importCopyBusy || dropImportBusy || tetherBusy || catalogRepairBusy }
     let relocateFolder = RelocateFolderModel()
     let xmp = XMPModel()
     let trash = TrashModel()
@@ -314,6 +314,19 @@ final class CatalogModel: ObservableObject {
     /// never clear the other's claim.
     var backUpNowRunning = false
     let catalogBackup = CatalogBackupModel()
+    /// Catalog health and repair (see `CatalogModel+Health.swift`, `CatalogRepairModel`). `repairRequested` is set by the File menu, the health
+    /// alert's Repair… button and the open-failed view; `CatalogRepairDialogModifier` presents the sheet. `catalogRepairBusy` mirrors "the sheet
+    /// is up or a check / repair is running".
+    @Published var repairRequested = false
+    @Published var catalogRepairBusy = false
+    @Published var catalogHealth: CatalogHealthState = .healthy
+    /// ONE health alert per session (`CatalogHealthReducer.shouldAlert`).
+    var healthAlertedThisSession = false
+    /// An on-demand check is running (`refreshRepairBusy` ORs it with the sheet's own busy state).
+    var healthCheckInFlight = false
+    let catalogRepair = CatalogRepairModel()
+    /// Seams for the health check (tests inject; the defaults are the real file and engine).
+    var healthSeams = CatalogHealthSeams()
     @Published var searchText: String = ""
 
     /// What the Library grid actually renders — `photos` (the
@@ -621,6 +634,8 @@ final class CatalogModel: ObservableObject {
                 }
                 // Smart Previews: the one offline-edit flusher, the volume observers and (unless this launch restored a catalog) the spool cleanup.
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startSmartPreviews(restoreReport: restoreReport) } }
+                // The daily health check runs AFTER everything above (`openSettled` was set long ago) and off the main actor.
+                if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.cleanStaleRepairScratch(); self?.startBackgroundHealthCheck() } }
             } catch {
                 await MainActor.run {
                     self?.initError = error
@@ -752,6 +767,7 @@ final class CatalogModel: ObservableObject {
         let outcome = await enqueueWrite { () -> Result<ImportResult, Error> in
             do { return .success(try await database.importCopiedFiles(urls, under: folder)) } catch { return .failure(error) }
         }.value
+        if case .failure(let error) = outcome { noteDatabaseError(error) }
         let result = try outcome.get()
         scheduleRefreshAfterWrites()
         await settleWrites()
@@ -866,6 +882,7 @@ final class CatalogModel: ObservableObject {
                 // A person deleted or merged away while the filter was on: drop the filter instead of showing nothing forever.
                 if let filter = personFilterID, !people.contains(where: { $0.id == filter }) { personFilterID = nil }
             } catch {
+                noteDatabaseError(error)
                 people = []
                 personIDsByPhotoID = [:]
                 peopleLoadFailed = true
@@ -875,6 +892,7 @@ final class CatalogModel: ObservableObject {
                 smartCollections = try await database.allSmartCollections()
                 smartCollectionLoadError = nil
             } catch {
+                noteDatabaseError(error)
                 // Report a given failure once, not on every refresh (refresh follows nearly every mutation, so the alert
                 // would keep returning and could overwrite an import summary).
                 let message = "Couldn't load smart collections: \(error.localizedDescription)"
@@ -904,7 +922,9 @@ final class CatalogModel: ObservableObject {
             normalizeFocus() // the photos or the stacks changed: focus must not name a member hidden inside a collapsed stack
         } catch {
             // Best-effort — a transient read failure shouldn't blank out
-            // an otherwise-valid, already-displayed library.
+            // an otherwise-valid, already-displayed library. Only a CORRUPT / NOTADB code is also told to the health state
+            // (`noteDatabaseError`); it changes nothing else about how the error is handled.
+            noteDatabaseError(error)
         }
     }
 
@@ -1012,7 +1032,7 @@ final class CatalogModel: ObservableObject {
         backupBusy = true
         defer { backUpNowRunning = false; backupBusy = catalogBackup.isBusy }
         do {
-            let file = try await database.backUpIntoBackupsFolder(folder, keepNewest: preferences.backupsToKeep)
+            let file = try await database.backUpIntoBackupsFolder(folder, keepNewest: preferences.backupsToKeep, skipPrune: catalogHealth.skipsPruning)
             return "Backed up as \(file.lastPathComponent)."
         } catch {
             return "Couldn't back up the catalog: \(error.localizedDescription)"
@@ -1726,7 +1746,7 @@ final class CatalogModel: ObservableObject {
         let clamped = min(max(rating, 0), 5)
         updatePhotoInPlace(id: id) { $0.rating = clamped }
         enqueueWrite { [weak self] in
-            do { try await database.setRating(clamped, for: id) } catch { await self?.scheduleRefreshAfterWrites() }
+            do { try await database.setRating(clamped, for: id) } catch { await self?.noteDatabaseError(error); await self?.scheduleRefreshAfterWrites() }
         }
     }
 
@@ -1736,7 +1756,7 @@ final class CatalogModel: ObservableObject {
         guard let database, let id = photo.id else { return }
         updatePhotoInPlace(id: id) { $0.flagStatus = status }
         enqueueWrite { [weak self] in
-            do { try await database.setFlagStatus(status, for: id) } catch { await self?.scheduleRefreshAfterWrites() }
+            do { try await database.setFlagStatus(status, for: id) } catch { await self?.noteDatabaseError(error); await self?.scheduleRefreshAfterWrites() }
         }
     }
 
@@ -1748,8 +1768,8 @@ final class CatalogModel: ObservableObject {
         guard let database else { return nil }
         guard !photoIDs.isEmpty else { return [] }
         updatePhotosInPlace(ids: Set(photoIDs)) { $0.flagStatus = status }
-        let outcome = await enqueueWrite { () -> Set<Int64>? in
-            do { return try await database.setFlagStatus(status, forPhotoIDs: photoIDs) } catch { return nil }
+        let outcome = await enqueueWrite { [weak self] () -> Set<Int64>? in
+            do { return try await database.setFlagStatus(status, forPhotoIDs: photoIDs) } catch { await self?.noteDatabaseError(error); return nil }
         }.value
         if outcome == nil { scheduleRefreshAfterWrites(); await settleWrites() }
         return outcome
@@ -1763,8 +1783,8 @@ final class CatalogModel: ObservableObject {
         guard !photoIDs.isEmpty else { return [] }
         let clamped = min(max(rating, 0), 5)
         updatePhotosInPlace(ids: Set(photoIDs)) { $0.rating = clamped }
-        let outcome = await enqueueWrite { () -> Set<Int64>? in
-            do { return try await database.setRating(clamped, forPhotoIDs: photoIDs) } catch { return nil }
+        let outcome = await enqueueWrite { [weak self] () -> Set<Int64>? in
+            do { return try await database.setRating(clamped, forPhotoIDs: photoIDs) } catch { await self?.noteDatabaseError(error); return nil }
         }.value
         if outcome == nil { scheduleRefreshAfterWrites(); await settleWrites() }
         return outcome
@@ -1775,8 +1795,8 @@ final class CatalogModel: ObservableObject {
         guard let database else { return nil }
         guard !photoIDs.isEmpty else { return [] }
         updatePhotosInPlace(ids: Set(photoIDs)) { $0.colorLabel = label }
-        let outcome = await enqueueWrite { () -> Set<Int64>? in
-            do { return try await database.setColorLabel(label, forPhotoIDs: photoIDs) } catch { return nil }
+        let outcome = await enqueueWrite { [weak self] () -> Set<Int64>? in
+            do { return try await database.setColorLabel(label, forPhotoIDs: photoIDs) } catch { await self?.noteDatabaseError(error); return nil }
         }.value
         if outcome == nil { scheduleRefreshAfterWrites(); await settleWrites() }
         return outcome
@@ -1802,7 +1822,7 @@ final class CatalogModel: ObservableObject {
 
     /// Every busy flag except the drop import's and Relocate Folder's own.
     private var toolSheetIsBusyCore: Bool {
-        keywordSheetPhotoIDs != nil || infoSheetPhotoIDs != nil || duplicatesSheetPresented || recentlyDeletedPresented || recentlyDeleted.isWorking || duplicates.isScanning || peopleSheetPresented || autoStackSheetPresented || autoStack.isWorking || faces.isWorking || mergeBusy || xmpBusy || trashBusy || importCopyBusy || tetherBusy || tetherSheetPresented || backupBusy
+        keywordSheetPhotoIDs != nil || infoSheetPhotoIDs != nil || duplicatesSheetPresented || recentlyDeletedPresented || recentlyDeleted.isWorking || duplicates.isScanning || peopleSheetPresented || autoStackSheetPresented || autoStack.isWorking || faces.isWorking || mergeBusy || xmpBusy || trashBusy || importCopyBusy || tetherBusy || tetherSheetPresented || backupBusy || catalogRepairBusy
     }
 
     /// The People sheet's scan: finds faces in the photos the Library is currently drawing from, then regroups ALL stored faces.
@@ -1818,7 +1838,7 @@ final class CatalogModel: ObservableObject {
         guard let database, let id = photo.id else { return }
         updatePhotoInPlace(id: id) { $0.colorLabel = label }
         enqueueWrite { [weak self] in
-            do { try await database.setColorLabel(label, for: id) } catch { await self?.scheduleRefreshAfterWrites() }
+            do { try await database.setColorLabel(label, for: id) } catch { await self?.noteDatabaseError(error); await self?.scheduleRefreshAfterWrites() }
         }
     }
 
@@ -2064,6 +2084,7 @@ final class CatalogModel: ObservableObject {
         enqueueWrite { [weak self] in
             do { try await database.setInfo(info, forPhotoIDs: ids, fields: fields) } catch {
                 await MainActor.run { self?.importStatusMessage = "Couldn't save the info: \(error.localizedDescription)" }
+                await self?.noteDatabaseError(error)
                 await self?.scheduleRefreshAfterWrites()
             }
         }
@@ -2106,6 +2127,7 @@ final class CatalogModel: ObservableObject {
                 _ = try await database.addKeywords(names, to: photoIDs)
             } catch {
                 await MainActor.run { self?.importStatusMessage = "Couldn't add keywords: \(error.localizedDescription)" }
+                await self?.noteDatabaseError(error)
             }
             await self?.scheduleRefreshAfterWrites()
         }
@@ -2136,6 +2158,7 @@ final class CatalogModel: ObservableObject {
                 }
             } catch {
                 await MainActor.run { self?.importStatusMessage = "Couldn't save keywords: \(error.localizedDescription)" }
+                await self?.noteDatabaseError(error)
             }
             await self?.scheduleRefreshAfterWrites()
         }
@@ -2149,7 +2172,7 @@ final class CatalogModel: ObservableObject {
             if keywordIDsByPhotoID[photoID]?.isEmpty == true { keywordIDsByPhotoID.removeValue(forKey: photoID) }
         }
         enqueueWrite { [weak self] in
-            do { try await database.removeKeyword(id: keywordID, from: photoIDs) } catch { await self?.scheduleRefreshAfterWrites() }
+            do { try await database.removeKeyword(id: keywordID, from: photoIDs) } catch { await self?.noteDatabaseError(error); await self?.scheduleRefreshAfterWrites() }
         }
     }
 
@@ -2165,7 +2188,7 @@ final class CatalogModel: ObservableObject {
         }
         if keywordFilterID == keywordID { keywordFilterID = nil }
         enqueueWrite { [weak self] in
-            do { try await database.deleteKeyword(id: keywordID) } catch { await self?.scheduleRefreshAfterWrites() }
+            do { try await database.deleteKeyword(id: keywordID) } catch { await self?.noteDatabaseError(error); await self?.scheduleRefreshAfterWrites() }
         }
     }
 
@@ -2219,6 +2242,7 @@ final class CatalogModel: ObservableObject {
             scheduleRefreshAfterWrites()
             return created
         case .failure(let error):
+            noteDatabaseError(error)
             post(.error("Couldn't create the collection", error.localizedDescription))
             scheduleRefreshAfterWrites()
             return nil
@@ -2237,7 +2261,10 @@ final class CatalogModel: ObservableObject {
         }
         scheduleRefreshAfterWrites()
         Task { [weak self] in
-            if let error = await task.value { self?.post(.error("Couldn't rename the collection", error.localizedDescription)) }
+            if let error = await task.value {
+                self?.noteDatabaseError(error)
+                self?.post(.error("Couldn't rename the collection", error.localizedDescription))
+            }
         }
     }
 
@@ -2346,6 +2373,7 @@ final class CatalogModel: ObservableObject {
                 // re-read knows — rare enough to just pay for.
                 if affectsCurrentFilter && willBeMember { await self?.scheduleRefreshAfterWrites() }
             } catch {
+                await self?.noteDatabaseError(error)
                 await self?.scheduleRefreshAfterWrites()
             }
         }
@@ -2405,6 +2433,7 @@ final class CatalogModel: ObservableObject {
 
     private func finishAdd(result: SidebarDrop.Result, collectionID: Int64, name: String, reportsResult: Bool, failure: Error?) {
         if let failure {
+            noteDatabaseError(failure)
             if reportsResult { post(.error("Couldn't add photos", failure.localizedDescription)) }
             scheduleRefreshAfterWrites()
             return

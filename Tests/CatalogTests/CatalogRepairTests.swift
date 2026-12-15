@@ -771,6 +771,27 @@ final class CatalogRepairTests: XCTestCase {
         print("PROBE shrunk rename_batch leaf: notApplicable (\(reason))")
     }
 
+    /// A page nothing refers to ("Page N: never used", no fragmentation line) is lost data as far as a quick repair can tell.
+    func testAnUnreferencedPageMeansNotApplicable() throws {
+        let file = url("neverused.sqlite")
+        try makePopulated(at: file)
+        let ps = try pageSize(file)
+        let handle = try FileHandle(forUpdating: file)
+        try handle.seek(toOffset: 28)
+        let count = Int(try XCTUnwrap(try handle.read(upToCount: 4)).reduce(0) { $0 << 8 | Int($1) })
+        try handle.seek(toOffset: 28)
+        handle.write(Data([UInt8((count + 1) >> 24 & 0xFF), UInt8((count + 1) >> 16 & 0xFF), UInt8((count + 1) >> 8 & 0xFF), UInt8((count + 1) & 0xFF)]))
+        try handle.seek(toOffset: UInt64(count * ps))
+        handle.write(Data(count: ps))
+        try handle.close()
+        let rows = try DatabaseQueue(path: file.path).read { try String.fetchAll($0, sql: "PRAGMA integrity_check(100)") }
+        print("PROBE integrity_check rows with an unreferenced page: \(rows.map { $0.replacingOccurrences(of: "\n", with: " | ") })")
+        guard case .notApplicable(let reason) = try CatalogRepair.quickRepair(damaged: file, scratchDir: scratch) else {
+            return XCTFail("an unreferenced page may hold lost rows")
+        }
+        XCTAssertTrue(reason.contains("never used"), reason)
+    }
+
     func testIntegrityLineClassification() {
         XCTAssertTrue(CatalogRepair.isIndexOnlyIntegrityMessage("*** in database main ***"))
         XCTAssertTrue(CatalogRepair.isIndexOnlyIntegrityMessage("row 3 missing from index photo_masterId"))

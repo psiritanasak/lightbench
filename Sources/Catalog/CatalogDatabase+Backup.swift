@@ -198,7 +198,9 @@ extension CatalogDatabase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(Self.backupFileName(.manual, at: now))
         try await backUp(to: destination)
-        Self.pruneBackups(in: directory, keepNewest: keepNewest, kinds: [.manual], protecting: destination.lastPathComponent)
+        // `backUp` validated the file it just published, so it needs no second integrity_check.
+        Self.pruneBackups(in: directory, keepNewest: keepNewest, kinds: [.manual], protecting: destination.lastPathComponent,
+                          knownValid: destination)
         return destination
     }
 
@@ -207,11 +209,18 @@ extension CatalogDatabase {
     /// Keeps the newest `keepNewest` backups of each kind in `kinds` (newest by the timestamp in the file name) and deletes the rest. The safety
     /// kinds (`-pre-migration`, `-before-restore`, `-damaged`) keep at least `safetyKeepAtLeast`, so a small "keep" preference cannot thin out
     /// the copies that exist to undo a migration or a restore. `protecting` names a file that is never removed. Files that are not ours are
-    /// never touched.
+    /// never touched. The newest backup of a `protectedBackupKinds` kind (daily, manual, pre-migration only) that passes `inspectCatalogFile`
+    /// (`latestValidBackup`) is ALSO never removed, whatever the keep count: it may be the only copy that can restore a damaged catalog. The
+    /// `-before-restore` and `-damaged` copies take no part in that protection: they are not backups to restore from. `skipPrune` (the caller
+    /// passes true while the live catalog is not known to be healthy) makes the call a no-op. `knownValid` is a file the caller has just validated (the
+    /// snapshot it wrote): it is accepted without another integrity check.
     @discardableResult
     static func pruneBackups(in directory: URL, keepNewest: Int, kinds: Set<CatalogBackupKind> = Set(CatalogBackupKind.allCases),
-                             safetyKeepAtLeast: Int = 1, protecting: String? = nil) -> [String] {
+                             safetyKeepAtLeast: Int = 1, protecting: String? = nil, skipPrune: Bool = false,
+                             knownValid: URL? = nil) -> [String] {
+        if skipPrune { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let lastValid = latestValidBackup(in: directory, knownValid: knownValid)?.lastPathComponent
         var removed: [String] = []
         for kind in CatalogBackupKind.allCases where kinds.contains(kind) {
             let isSafetyKind = kind == .preMigration || kind == .beforeRestore || kind == .damaged
@@ -220,11 +229,33 @@ extension CatalogDatabase {
                 guard let parsed = parseBackupFileName(name), parsed.kind == kind else { return nil }
                 return (name, parsed.stamp)
             }.sorted { $0.1 > $1.1 }
-            for (name, _) in ours.dropFirst(keep) where name != protecting {
+            for (name, _) in ours.dropFirst(keep) where name != protecting && name != lastValid {
                 if (try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))) != nil { removed.append(name) }
             }
         }
         return removed
+    }
+
+    /// The kinds whose newest valid file is protected from pruning and offered by `latestValidBackup`: a backup the user (or the launch
+    /// routine) took on purpose. `-before-restore` and `-damaged` are leftovers of a restore, not backups to fall back on.
+    static let protectedBackupKinds: Set<CatalogBackupKind> = [.automatic, .manual, .preMigration]
+
+    /// The newest backup file of a `protectedBackupKinds` kind in `directory` (by the timestamp in its name, ties broken by name) that passes
+    /// `inspectCatalogFile`, or nil. `knownValid` (a file the caller has just validated) is accepted without inspecting it again.
+    static func latestValidBackup(in directory: URL, knownValid: URL? = nil) -> URL? {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let ours = names.compactMap { name -> (String, String)? in
+            guard let parsed = parseBackupFileName(name), protectedBackupKinds.contains(parsed.kind) else { return nil }
+            return (name, parsed.stamp)
+        }.sorted { ($0.1, $0.0) > ($1.1, $1.0) }
+        for (name, _) in ours {
+            let url = directory.appendingPathComponent(name)
+            if let knownValid, knownValid.lastPathComponent == name, knownValid.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL {
+                return url
+            }
+            if (try? inspectCatalogFile(at: url)) != nil { return url }
+        }
+        return nil
     }
 
     // MARK: Launch
@@ -265,8 +296,10 @@ extension CatalogDatabase {
                 if let newest, now.timeIntervalSince(newest) < automaticBackupInterval { return }
                 kind = .automatic
             }
-            try snapshot(from: source, to: directory.appendingPathComponent(backupFileName(kind, at: now)))
-            pruneBackups(in: directory, keepNewest: keepNewest, safetyKeepAtLeast: defaultBackupsToKeep)
+            let written = directory.appendingPathComponent(backupFileName(kind, at: now))
+            try snapshot(from: source, to: written)
+            // `snapshot` validated `written`: do not run a second integrity_check on it while pruning.
+            pruneBackups(in: directory, keepNewest: keepNewest, safetyKeepAtLeast: defaultBackupsToKeep, knownValid: written)
         } catch {
             // Deliberately silent: see above.
         }

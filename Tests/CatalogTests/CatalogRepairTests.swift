@@ -369,6 +369,24 @@ final class CatalogRepairTests: XCTestCase {
                       outcome.report.summaryText)
     }
 
+    func testARowThatDoesNotFitTheNewSchemaCostsOnlyThatRow() throws {
+        let file = url("badrow.sqlite")
+        try makePopulated(at: file)
+        var configuration = Configuration()
+        configuration.prepareDatabase { try $0.execute(sql: "PRAGMA ignore_check_constraints = ON") }
+        let queue = try DatabaseQueue(path: file.path, configuration: configuration)
+        try queue.write { try $0.execute(sql: """
+            INSERT INTO photo (path, filename, fileSize, importedAt, masterId, versionKey) VALUES ('/tmp/bad.jpg', 'bad.jpg', 1, 0, 1, 'NOT-A-KEY')
+            """) }
+        let outcome = try CatalogRepair.salvage(damaged: file, scratchDir: scratch)
+        let photo = try XCTUnwrap(outcome.report.perTable.first { $0.name == "photo" })
+        XCTAssertEqual(photo.kept, photoTotal)
+        XCTAssertEqual(photo.lost, 1)
+        XCTAssertEqual(photo.status, .partial)
+        XCTAssertTrue(photo.note?.contains("did not fit") == true)
+        XCTAssertEqual(try counts(outcome.url)["keyword"], 5, "the rest of the catalog is unaffected")
+    }
+
     func testACatalogFromANewerBuildIsRefused() throws {
         let future = url("future.sqlite")
         try makePopulated(at: future)

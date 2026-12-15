@@ -135,6 +135,8 @@ final class CatalogHealthStateTests: XCTestCase {
         XCTAssertTrue(text.contains("Quit and reopen"))
         XCTAssertTrue(text.contains("-damaged"))
         XCTAssertTrue(text.contains("nothing has changed"))
+        XCTAssertTrue(text.contains("between now and the relaunch"))
+        XCTAssertTrue(text.contains("lost when the staged file is swapped in"), "changes made after staging are lost by the swap")
     }
 
     func testHealthyMessageSaysWhatWasChecked() {

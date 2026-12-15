@@ -1318,7 +1318,8 @@ struct ContentView: View {
         // together, hence one modifier with many sources.
         contentWithExportAlerts
             .feedbackAlert(feedbackSources, queues: feedbackQueues) { action in
-                if action == .openCatalogRepair { catalog.repairRequested = true }
+                // On the NEXT main-queue turn: the alert that carried the button may still be closing.
+                if action == .openCatalogRepair { DispatchQueue.main.async { catalog.repairRequested = true } }
             }
             // Sync Settings: the confirmation is a sheet with a checkbox per group of adjustments (`PasteSyncSheet.swift`); the open
             // photo has its History step, every other target is overwritten on disk (Undo Paste in the Photo menu reverses it).
@@ -1356,7 +1357,7 @@ struct ContentView: View {
         // reasonable time (measured: this split is what fixed it).
         mainContent
             .modifier(LibraryToolSheetsModifier(
-                catalog: catalog, blocked: otherSheetIsPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders,
+                catalog: catalog, blocked: otherSheetIsPresented, repairBlocked: otherSheetIsPresented || anyOtherSheetPresented, trashProviders: trashProviders, importCopyProviders: importCopyProviders,
                 tetherProviders: tetherProviders, relocateFolderProviders: relocateFolderProviders, openTetheredPhoto: openTetheredPhoto
             ))
             .sheet(isPresented: $exportModel.isPresentingOptions) {
@@ -1438,6 +1439,16 @@ struct ContentView: View {
             || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
             || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented
             || catalog.relocateFolderSheetPresented || catalog.catalogRepairBusy
+            || pasteModel.pendingTargets != nil || document.offlineConflict != nil
+    }
+
+    /// `anySheetPresented` without the Repair Catalog sheet's own flag: what must be down before the repair sheet may be shown. Keep the two lists
+    /// in step (a source pin compares them).
+    private var anyOtherSheetPresented: Bool {
+        exportModel.isPresentingOptions || renameModel.isPresentingSheet || catalog.keywordSheetPhotoIDs != nil
+            || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented
+            || catalog.recentlyDeletedPresented || catalog.autoStackSheetPresented || catalog.importCopySheetPresented || catalog.tetherSheetPresented
+            || catalog.relocateFolderSheetPresented
             || pasteModel.pendingTargets != nil || document.offlineConflict != nil
     }
 

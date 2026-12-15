@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 /// The seams of the catalog health check (tests inject; the defaults are the real catalog file and the real checker).
 struct CatalogHealthSeams {
@@ -6,7 +7,11 @@ struct CatalogHealthSeams {
     var catalogFilePath: () -> String? = {
         (try? CatalogDatabase.catalogDirectoryURL())?.appendingPathComponent("catalog.sqlite").path
     }
+    /// Used only when NO database is open (the file is checked through a second read-only connection).
     var check: @Sendable (_ path: String, _ thorough: Bool) -> CatalogHealthResult = { CatalogHealth.check(atPath: $0, thorough: $1) }
+    /// Used whenever the catalog is open: the check runs THROUGH the app's own queue, so app writes wait instead of failing with SQLITE_BUSY
+    /// (a second connection would hold a shared lock for the whole check; the app's queue has no busy timeout).
+    var checkOpen: @Sendable (_ queue: DatabaseQueue, _ thorough: Bool) -> CatalogHealthResult = { CatalogHealth.check(using: $0, thorough: $1) }
     var now: () -> Date = { Date() }
 }
 
@@ -14,6 +19,18 @@ struct CatalogHealthSeams {
 /// `CatalogHealth.swift`; the rules are the pure `CatalogHealthReducer`). Nothing here changes how a database error is otherwise handled.
 extension CatalogModel {
     // MARK: Runtime errors
+
+    /// Handles `repairRequested` (the File menu, the alert's Repair… button, the open-failed view). When `blocked` (another sheet is up) the
+    /// request is refused with a message and NOTHING is presented or marked busy, so state stays consistent and a later request works.
+    func handleRepairRequest(blocked: Bool) {
+        guard repairRequested else { return }
+        repairRequested = false
+        if blocked {
+            post(.error(CatalogRepairModel.feedbackTitle, "Close the open sheet first, then try again."))
+        } else {
+            catalogRepair.begin(initial: knownDamagedResult, thorough: catalogHealth == .suspected, catalog: self)
+        }
+    }
 
     /// Called from `refresh()`'s catches and the queued-write catches with the error they already handle. ONLY a CORRUPT / NOTADB error
     /// (`CatalogErrorClassifier.isCorruption`) counts; the first one in a session moves the state to `.suspected` and posts the one alert.
@@ -44,10 +61,16 @@ extension CatalogModel {
     /// Runs a check off the main actor on the live file. nil when the catalog's path is unknown. Stamps the daily stamp for a check that ran.
     @discardableResult
     func performHealthCheck(thorough: Bool, alert: Bool = true) async -> CatalogHealthResult? {
-        guard let path = healthSeams.catalogFilePath() else { return nil }
+        let queue = database?.dbQueue
+        let path = healthSeams.catalogFilePath()
+        guard queue != nil || path != nil else { return nil }
         applyHealth(.checkStarted, alert: alert)
         let check = healthSeams.check
-        let result = await Task.detached { check(path, thorough) }.value
+        let checkOpen = healthSeams.checkOpen
+        let result = await Task.detached { () -> CatalogHealthResult in
+            if let queue { return checkOpen(queue, thorough) }
+            return check(path ?? "", thorough)
+        }.value
         applyHealth(.checkFinished(result, thorough: thorough), alert: alert)
         if CatalogHealthSchedule.shouldStamp(result) { preferences.lastCatalogHealthCheck = healthSeams.now() }
         return result
@@ -92,6 +115,12 @@ extension CatalogModel {
                 repairRequested = true
             }
         }
+    }
+
+    /// At launch (never under XCTest): deletes `Repair/run-*` folders an earlier crashed repair left behind, off the main actor.
+    func cleanStaleRepairScratch() {
+        guard let directory = try? CatalogDatabase.catalogDirectoryURL() else { return }
+        Task.detached { CatalogRepairModel.removeStaleScratch(catalogDirectory: directory) }
     }
 
     /// `catalogRepairBusy` has two writers (the sheet's model and an on-demand check); this ORs them so neither clears the other's claim.

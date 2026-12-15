@@ -26,7 +26,9 @@ struct CatalogRepairSheetView: View {
     private var actions: SheetActions {
         switch model.step {
         case .choosing: return .done(returnKey: false)
-        case .working: return .commit(verb: "Working\u{2026}", enabled: false, primaryIsDefault: false, cancelEnabled: true)
+        case .working(let operation):
+            // Staging cannot be stopped: Cancel (and Esc) are off while it runs.
+            return .commit(verb: "Working\u{2026}", enabled: false, primaryIsDefault: false, cancelEnabled: operation != .staging)
         case .confirmingRestore: return .commit(verb: "Restore on Next Launch", primaryIsDefault: false)
         case .reviewingSalvage: return .commit(verb: "Use Recovered Catalog", primaryIsDefault: false)
         case .pendingConflict: return .commit(verb: "Discard Earlier Restore and Continue", primaryIsDefault: false)
@@ -217,18 +219,14 @@ struct CatalogRepairSheetView: View {
 struct CatalogRepairDialogModifier: ViewModifier {
     @ObservedObject var catalog: CatalogModel
     @ObservedObject var model: CatalogRepairModel
+    /// Every OTHER sheet that can be up (`ContentView.anyOtherSheetPresented`, the full set except this sheet's own flag) plus busy tools.
     let blocked: Bool
 
     func body(content: Content) -> some View {
         content
             .onChange(of: catalog.repairRequested, initial: true) { _, requested in
                 guard requested else { return }
-                catalog.repairRequested = false
-                if blocked {
-                    catalog.post(.error(CatalogRepairModel.feedbackTitle, "Close the open sheet first, then try again."))
-                } else {
-                    model.begin(initial: catalog.knownDamagedResult, thorough: catalog.catalogHealth == .suspected, catalog: catalog)
-                }
+                catalog.handleRepairRequest(blocked: blocked)
             }
             .sheet(isPresented: Binding(get: { model.isPresented }, set: { if !$0 { model.close() } })) {
                 CatalogRepairSheetView(model: model)

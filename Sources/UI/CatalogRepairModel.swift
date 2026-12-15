@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GRDB
 
 /// The "Repair Catalog" sheet's brain (engine: `CatalogHealth`, `CatalogRepair`, `CatalogDatabase+Backup`; rules: `CatalogRepairRules`).
 ///
@@ -48,10 +49,18 @@ final class CatalogRepairModel: ObservableObject {
     /// Everything outside the model: injectable so tests never touch the real catalog folder, a real panel or the real engine.
     struct Seams {
         var catalogDirectory: () throws -> URL = { try CatalogDatabase.defaultCatalogDirectory() }
+        /// Used only when the catalog is NOT open (open-failed): the file is checked through its own read-only connection.
         var check: @Sendable (_ path: String, _ thorough: Bool) -> CatalogHealthResult = { CatalogHealth.check(atPath: $0, thorough: $1) }
+        /// Used when the catalog is open: runs through the app's own queue (see `CatalogHealthSeams.checkOpen`).
+        var checkOpen: @Sendable (_ queue: DatabaseQueue, _ thorough: Bool) -> CatalogHealthResult = { CatalogHealth.check(using: $0, thorough: $1) }
         var inspectBackup: @Sendable (URL) throws -> CatalogFileInfo = { try CatalogDatabase.inspectCatalogFile(at: $0) }
-        var quickRepair: @Sendable (_ damaged: URL, _ scratch: URL) throws -> RepairOutcome = { try CatalogRepair.quickRepair(damaged: $0, scratchDir: $1) }
-        var salvage: @Sendable (_ damaged: URL, _ scratch: URL) throws -> SalvageOutcome = { try CatalogRepair.salvage(damaged: $0, scratchDir: $1) }
+        /// `live`: the app's open queue when the catalog is open (the copy is then taken through SQLite's backup API), nil for the file-only case.
+        var quickRepair: @Sendable (_ damaged: URL, _ scratch: URL, _ live: DatabaseQueue?) throws -> RepairOutcome = {
+            try CatalogRepair.quickRepair(damaged: $0, scratchDir: $1, liveSource: $2)
+        }
+        var salvage: @Sendable (_ damaged: URL, _ scratch: URL, _ live: DatabaseQueue?) throws -> SalvageOutcome = {
+            try CatalogRepair.salvage(damaged: $0, scratchDir: $1, liveSource: $2)
+        }
         var stageRepaired: @Sendable (_ validated: URL, _ scratch: URL, _ catalogDir: URL) throws -> CatalogFileInfo = {
             try CatalogRepair.stageRepaired(validated: $0, scratchDir: $1, catalogDir: $2)
         }
@@ -121,9 +130,14 @@ final class CatalogRepairModel: ObservableObject {
     private func runCheck(thorough: Bool, generation mine: Int) async {
         step = .working(.checking)
         let check = seams.check
+        let checkOpen = seams.checkOpen
+        let queue = catalog?.database?.dbQueue
         do {
             let path = try catalogFile().path
-            let result = await Task.detached { check(path, thorough) }.value
+            let result = await Task.detached { () -> CatalogHealthResult in
+                if let queue { return checkOpen(queue, thorough) }
+                return check(path, thorough)
+            }.value
             guard mine == generation else { return }
             finding = result
             if case .couldNotCheck(let reason) = result { setStatus(CatalogHealthMessages.couldNotCheck(reason: reason), .caution) }
@@ -178,9 +192,10 @@ final class CatalogRepairModel: ObservableObject {
         setStatus("Rebuilding the catalog\u{2019}s indexes in a copy\u{2026}", .info)
         cancelRequested = false
         let engine = seams.quickRepair
+        let live = catalog?.database?.dbQueue
         let mine = generation
         Task {
-            let result = await Task.detached { Result { try engine(damaged, scratch) } }.value
+            let result = await Task.detached { Result { try engine(damaged, scratch, live) } }.value
             guard mine == generation else { return }
             if cancelRequested { discardAfterCancel(); return }
             switch result {
@@ -209,9 +224,10 @@ final class CatalogRepairModel: ObservableObject {
         setStatus("Reading what can be read into a new catalog\u{2026} this can take a while.", .info)
         cancelRequested = false
         let engine = seams.salvage
+        let live = catalog?.database?.dbQueue
         let mine = generation
         Task {
-            let result = await Task.detached { Result { try engine(damaged, scratch) } }.value
+            let result = await Task.detached { Result { try engine(damaged, scratch, live) } }.value
             guard mine == generation else { return }
             if cancelRequested { discardAfterCancel(); return }
             switch result {
@@ -273,7 +289,7 @@ final class CatalogRepairModel: ObservableObject {
             return
         }
         step = .working(.staging)
-        setStatus("Preparing it for the next launch\u{2026}", .info)
+        setStatus("Staging for the next launch\u{2026} this step can\u{2019}t be cancelled.", .info)
         let scratch = scratchDir
         let stageRepaired = seams.stageRepaired
         let stageRestore = seams.stageRestore
@@ -337,7 +353,8 @@ final class CatalogRepairModel: ObservableObject {
 
     /// Cancel while an operation runs: its result will be discarded when it returns (see the type's note).
     func cancelWork() {
-        guard isWorking else { return }
+        // Staging cannot be cancelled: it would still finish, so Cancel is refused (the sheet disables the button too).
+        guard isWorking, step != .working(.staging) else { return }
         cancelRequested = true
         setStatus("Cancelling\u{2026} the step in progress has to finish first; nothing will be used.", .caution)
     }
@@ -400,6 +417,13 @@ final class CatalogRepairModel: ObservableObject {
         removeScratch()
         guard let root = try? scratchRoot(),
               let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+        for name in names where name.hasPrefix("run-") { try? FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
+    }
+
+    /// Launch-time cleanup of run folders a crashed repair left behind (nothing runs at launch). Pure file work, safe off the main actor.
+    nonisolated static func removeStaleScratch(catalogDirectory: URL) {
+        let root = catalogDirectory.appendingPathComponent("Repair", isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
         for name in names where name.hasPrefix("run-") { try? FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
     }
 

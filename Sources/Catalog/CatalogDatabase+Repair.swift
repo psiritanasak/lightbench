@@ -156,7 +156,7 @@ enum CatalogRepair {
     /// must be at least what the copy had and `foreign_key_check` must be empty. The row-count comparison is a BACKSTOP only: it guards
     /// REINDEX / VACUUM dropping rows relative to the damaged copy and cannot see rows that are already unreachable in the copy (the
     /// integrity-check rules above are what refuse those; no test isolates the backstop). Any failure is `.notApplicable` (fall back to salvage).
-    static func quickRepair(damaged: URL, scratchDir: URL, hooks: RepairHooks = RepairHooks()) throws -> RepairOutcome {
+    static func quickRepair(damaged: URL, scratchDir: URL, hooks: RepairHooks = RepairHooks(), liveSource: DatabaseQueue? = nil) throws -> RepairOutcome {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: scratchDir, withIntermediateDirectories: true)
         let work = scratchDir.appendingPathComponent("repair-work-\(UUID().uuidString)", isDirectory: true)
@@ -165,7 +165,7 @@ enum CatalogRepair {
 
         let source: DatabaseQueue
         do {
-            source = try openCopy(of: damaged, work: work, hooks: hooks)
+            source = try openCopy(of: damaged, work: work, hooks: hooks, liveSource: liveSource)
         } catch {
             return .notApplicable(describe(error, fallback: "The file could not be opened."))
         }
@@ -301,7 +301,7 @@ enum CatalogRepair {
     /// up to the LAST migration the damaged one had applied, the rows are copied, and the remaining migrations then run over the copied
     /// data, so conversions made by later migrations (for example Pick flags) are applied. Throws when the file is not a readable database
     /// at all, or nothing at all could be recovered.
-    static func salvage(damaged: URL, scratchDir: URL, hooks: RepairHooks = RepairHooks()) throws -> SalvageOutcome {
+    static func salvage(damaged: URL, scratchDir: URL, hooks: RepairHooks = RepairHooks(), liveSource: DatabaseQueue? = nil) throws -> SalvageOutcome {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: scratchDir, withIntermediateDirectories: true)
         let work = scratchDir.appendingPathComponent("salvage-work-\(UUID().uuidString)", isDirectory: true)
@@ -310,7 +310,7 @@ enum CatalogRepair {
 
         let source: DatabaseQueue
         do {
-            source = try openCopy(of: damaged, work: work, hooks: hooks)
+            source = try openCopy(of: damaged, work: work, hooks: hooks, liveSource: liveSource)
             // Reading the schema is the minimum: without it there is nothing to recover.
             _ = try source.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sqlite_master") }
         } catch {
@@ -404,8 +404,24 @@ enum CatalogRepair {
 
     /// The damaged catalog as a private COPY: symlinks resolved, `-journal` / `-wal` / `-shm` copied with it, the copy opened once so SQLite
     /// rolls back a hot journal or replays a WAL ON THE COPY. The original is never opened by SQLite, so it cannot be modified.
-    private static func openCopy(of file: URL, work: URL, hooks: RepairHooks) throws -> DatabaseQueue {
+    ///
+    /// `liveSource` (the app's own open queue for that same file): the private copy is then taken through SQLite's online backup API from that
+    /// queue, which is consistent while the app keeps writing (a plain file copy of a live file and its journal can be torn). If the backup
+    /// API fails (a badly damaged live file) it falls back to the plain file copy below, the same path the file-only case uses.
+    private static func openCopy(of file: URL, work: URL, hooks: RepairHooks, liveSource: DatabaseQueue? = nil) throws -> DatabaseQueue {
         let fileManager = FileManager.default
+        if let liveSource {
+            let backupCopy = work.appendingPathComponent("source.sqlite")
+            do {
+                let target = try DatabaseQueue(path: backupCopy.path)
+                try liveSource.backup(to: target)
+                let queue = try DatabaseQueue(path: backupCopy.path)
+                hooks.sourceOpened(URL(fileURLWithPath: queue.path))
+                return queue
+            } catch {
+                for suffix in ["", "-journal", "-wal", "-shm"] { try? fileManager.removeItem(atPath: backupCopy.path + suffix) }
+            }
+        }
         let resolved = file.resolvingSymlinksInPath()
         guard fileManager.fileExists(atPath: resolved.path) else {
             throw CatalogDatabaseError(message: "That file doesn't exist.")

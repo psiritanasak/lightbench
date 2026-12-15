@@ -112,10 +112,6 @@ enum CatalogHealthMessages {
     static let alertMessage = "The catalog may be damaged. Your photos and the edits stored next to them are not affected, but ratings, flags, "
         + "keywords and collections may not be saved correctly. Open Repair\u{2026} to see your options, or choose File \u{25B8} Check Catalog Health\u{2026}."
 
-    /// The alert with no button that opens the sheet (the menu path in words).
-    static let alertMessageNoAction = "The catalog may be damaged. Your photos and the edits stored next to them are not affected, but ratings, "
-        + "flags, keywords and collections may not be saved correctly. Choose File \u{25B8} Check Catalog Health\u{2026} to see your options."
-
     static let healthyMessage = "No problems found. The check read the whole catalog file (SQLite\u{2019}s full integrity check) and "
         + "checked that every row points to a row that exists (foreign keys)."
 
@@ -146,7 +142,8 @@ enum CatalogHealthMessages {
     static func stagedMessage(photoCount: Int, what: String) -> String {
         "Staged: \(what) with \(photoCount) photo\(photoCount == 1 ? "" : "s"). Quit and reopen \(AppInfo.name) to finish. "
             + "Until then nothing has changed, and your current catalog file is kept: after the swap it is saved in the Backups folder as a "
-            + "\u{201C}-damaged\u{201D} copy (or \u{201C}-before-restore\u{201D} if it can still be copied)."
+            + "\u{201C}-damaged\u{201D} copy (or \u{201C}-before-restore\u{201D} if it can still be copied). Anything you change in the catalog "
+            + "between now and the relaunch (ratings, flags, keywords, collections) is lost when the staged file is swapped in."
     }
 }
 

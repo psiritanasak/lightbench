@@ -635,7 +635,7 @@ final class CatalogModel: ObservableObject {
                 // Smart Previews: the one offline-edit flusher, the volume observers and (unless this launch restored a catalog) the spool cleanup.
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startSmartPreviews(restoreReport: restoreReport) } }
                 // The daily health check runs AFTER everything above (`openSettled` was set long ago) and off the main actor.
-                if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startBackgroundHealthCheck() } }
+                if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.cleanStaleRepairScratch(); self?.startBackgroundHealthCheck() } }
             } catch {
                 await MainActor.run {
                     self?.initError = error

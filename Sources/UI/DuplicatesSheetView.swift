@@ -182,6 +182,9 @@ struct DuplicatesSheetModifier: ViewModifier {
 struct LibraryToolSheetsModifier: ViewModifier {
     @ObservedObject var catalog: CatalogModel
     let blocked: Bool
+    /// The Repair Catalog sheet's own gate: every other sheet (`ContentView.anyOtherSheetPresented`, including the Tether, Smart Preview conflict
+    /// and Paste Settings sheets) plus `blocked`.
+    let repairBlocked: Bool
     /// What Move to Trash re-checks around its prompts (see `TrashModel`): the open photo and everything that makes moving files unsafe.
     let trashProviders: RenameProviders
     /// What Copy Photos into Library… re-checks around its panels and before every photo (see `ImportCopyModel`).
@@ -236,7 +239,7 @@ struct LibraryToolSheetsModifier: ViewModifier {
             ))
             .modifier(CatalogRepairDialogModifier(
                 catalog: catalog, model: catalog.catalogRepair,
-                blocked: blocked || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || catalog.backupBusy
+                blocked: repairBlocked || blocked || catalog.recentlyDeletedPresented || catalog.backupBusy
             ))
     }
 }

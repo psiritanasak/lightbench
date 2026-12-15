@@ -287,8 +287,7 @@ struct LibraryGridView: View {
                                                       isCollectionSelected: Self.isCollection(catalog.selectedFilter),
                                                       openFailed: catalog.openFailureMessage != nil)
                 if emptyKind == .openFailed {
-                    CatalogOpenFailedView(
-                        message: catalog.openFailureMessage ?? "",
+                    CatalogOpenFailedView(message: catalog.openFailureMessage ?? "",
                         restoreFromBackup: { catalog.backupRequested = .restore },
                         tryToRepair: { catalog.repairRequested = true },
                         showInFinder: { catalog.catalogRepair.showDamagedCatalogInFinder() })

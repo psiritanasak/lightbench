@@ -27,6 +27,8 @@ final class BackgroundWorkCenter: ObservableObject {
     /// The center paused the Smart Preview queue (only then may it resume it).
     var policyOwnsSmartPreviewPause = false
     private var provider: (any PowerStateProvider)?
+    /// A power provider is installed (never true in an app catalog under XCTest).
+    var isMonitoring: Bool { provider != nil }
 
     func attach(_ catalog: CatalogModel) { self.catalog = catalog }
 

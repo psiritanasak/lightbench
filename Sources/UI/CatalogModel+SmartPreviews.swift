@@ -63,6 +63,8 @@ final class SmartPreviewsCenter {
     var volumeObservers: [NSObjectProtocol] = []
     var volumeDebounce: Task<Void, Never>?
     var started = false
+    /// The launch catch-up ran (once per launch).
+    var catchUpDone = false
     /// Seconds to wait after a mount / unmount notification before probing (volumes settle; a by-eye number).
     var volumeSettleDelay: TimeInterval = 1.5
     var isCheckingOfflineEdits: Bool { passTask != nil }
@@ -104,6 +106,8 @@ extension CatalogModel {
             if clean { await self.cleanOfflineEditsOrphans() }
             await self.enforceSmartPreviewCap()
             await self.collectSmartPreviewGarbage()
+            // After the cap and the cleanup (a catch-up before the cap would be evicted again); startSmartPreviews itself runs after the first refresh.
+            await self.runSmartPreviewCatchUp()
         }
     }
 
@@ -533,6 +537,30 @@ extension CatalogModel {
     func smartPreviewBytesUsed() async -> Int64 {
         let store = smartPreviews.store
         return await Task.detached(priority: .utility) { store.bytesUsed() }.value
+    }
+
+    // MARK: - Launch catch-up
+
+    /// Once per launch, only with 'Build Smart Previews on import' ON: builds the previews that are missing (held and lost on quit, or never
+    /// built) through the SAME automatic path as build-on-import, so the Background Tasks policy holds and replays it like any automatic build.
+    /// The scan runs off the main actor; the queue is `.utility` priority, works between photos and can be paused or stopped. Returns how many
+    /// photos it handed to the queue (the queue de-duplicates owners already waiting). Not started under XCTest (tests call it directly).
+    @discardableResult
+    func runSmartPreviewCatchUp() async -> Int {
+        let center = smartPreviews
+        guard !center.catchUpDone, preferences.smartPreviewsBuildOnImport, let database else { return 0 }
+        center.catchUpDone = true
+        guard let photos = try? await database.allPhotos(), let records = try? await database.allSmartPreviews(),
+              let snapshot = await computeSmartPreviewSnapshot() else { return 0 }
+        let capBytes = SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
+        let used = capBytes > 0 ? await smartPreviewBytesUsed() : 0
+        let targets = await Task.detached(priority: .utility) {
+            SmartPreviewCatchUp.photosToBuild(
+                photos: photos, offlinePhotoIDs: snapshot.offlinePhotoIDs, validPreviewOwnerIDs: snapshot.previewOwnerIDs, records: records,
+                buildOnImportPreference: true, capBytes: capBytes, bytesUsed: used)
+        }.value
+        guard !targets.isEmpty else { return 0 }
+        return buildSmartPreviews(for: targets, automatic: true)
     }
 
     // MARK: - Build on import

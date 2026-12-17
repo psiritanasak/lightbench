@@ -101,7 +101,7 @@ struct PreferencesView: View {
             }
             Section("Background work") {
                 Toggle("Pause automatic background work in Low Power Mode or when the Mac is hot", isOn: $model.pauseAutomaticWorkOnPowerPressure)
-                Text("Holds only work the app starts by itself: Smart Previews built after an import and the camera-data scan for search. They continue on their own afterwards, except that Smart Previews held when you quit are not built automatically: use Photo \u{25B8} Build Smart Previews. Smart Previews, People and Duplicates that you start yourself are never held. \u{201C}Pause all background work\u{201D} (Library \u{25B8} Background Tasks\u{2026}) lasts until you quit the app, and a Smart Preview pause is not remembered after a relaunch.")
+                Text("Holds only work the app starts by itself: Smart Previews built after an import and the camera-data scan for search. They continue on their own afterwards. If the app is quit while Smart Previews are held, the next launch builds the missing ones (only while \u{201C}Build Smart Previews on import\u{201D} is on); otherwise use Photo \u{25B8} Build Smart Previews. Smart Previews, People and Duplicates that you start yourself are never held. \u{201C}Pause all background work\u{201D} (Library \u{25B8} Background Tasks\u{2026}) lasts until you quit the app, and a Smart Preview pause is not remembered after a relaunch.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textTertiary)
             }

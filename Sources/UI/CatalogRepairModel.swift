@@ -70,6 +70,9 @@ final class CatalogRepairModel: ObservableObject {
         var revealInFinder: @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
         var quit: @MainActor () -> Void = { NSApp.terminate(nil) }
         var now: () -> Date = { Date() }
+        /// One retry of the quit after this many seconds (a by-eye guess, not measured), in case the first attempt landed while the window still had
+        /// an attachment. Nil = no retry. If the first quit worked the process is gone and this never runs.
+        var quitRetryDelay: TimeInterval? = 1.0
     }
 
     static let feedbackTitle = "Repair Catalog"
@@ -87,6 +90,10 @@ final class CatalogRepairModel: ObservableObject {
     @Published private(set) var status: SheetStatus?
     /// The finished action's result, relayed to the window's one feedback inbox by `CatalogRepairDialogModifier`.
     @Published var feedback: Feedback?
+    /// The must-read 'staged' notice, released into `feedback` only when the sheet closes without Quit Now.
+    private(set) var stagedNotice: Feedback?
+    /// Set by `quitNow()`; the sheet's `onDismiss` (`sheetDidDismiss`) performs the quit once the sheet is really gone.
+    private(set) var quitAfterDismiss = false
 
     var seams = Seams()
 
@@ -112,6 +119,8 @@ final class CatalogRepairModel: ObservableObject {
         generation += 1
         let mine = generation
         cancelRequested = false
+        quitAfterDismiss = false
+        stagedNotice = nil
         finding = initial
         backups = []
         backupsLoaded = false
@@ -313,7 +322,8 @@ final class CatalogRepairModel: ObservableObject {
                 let text = CatalogHealthMessages.stagedMessage(photoCount: info.photoCount, what: label)
                 step = .staged(text)
                 setStatus(nil)
-                feedback = .notice(Self.feedbackTitle, text)
+                // Held until the sheet closes WITHOUT quitting: posted now it would attach an alert to the window just as Quit Now needs it clear.
+                stagedNotice = .notice(Self.feedbackTitle, text)
             case .failure(let error):
                 if let repairError = error as? CatalogRepairError, repairError == .restoreAlreadyPending {
                     step = .pendingConflict(what)
@@ -372,6 +382,8 @@ final class CatalogRepairModel: ObservableObject {
         generation += 1
         removeAllScratch()
         step = .choosing
+        if !quitAfterDismiss, let notice = stagedNotice { feedback = notice }
+        stagedNotice = nil
         isPresented = false
     }
 
@@ -391,13 +403,26 @@ final class CatalogRepairModel: ObservableObject {
         seams.revealInFinder(file)
     }
 
-    /// Quit Now: the sheet closes FIRST and the quit runs on the NEXT main-queue turn. `NSApp.terminate` called from inside the sheet's own
-    /// button action, while the sheet is still attached, did not quit (and an external quit was refused with -128 while it was open):
-    /// AppKit cancels a terminate that arrives during a sheet's modal session.
+    /// Quit Now (staged step only): closes the sheet and asks for the quit; `sheetDidDismiss` (the sheet's `onDismiss`) runs it once the sheet is
+    /// really gone. A quit is refused while a window has a sheet attached, and `close()` only flips `isPresented` (SwiftUI dismisses on a later
+    /// update), so neither a synchronous nor a next-turn terminate is enough. The staged notice is dropped on this path (the sheet showed it).
+    /// The staged restore file is not touched.
     func quitNow() {
-        let quit = seams.quit
+        guard case .staged = step else { return }
+        quitAfterDismiss = true
+        stagedNotice = nil
         close()
+    }
+
+    /// The sheet's `onDismiss`: performs a requested quit on the next main turn, with at most one delayed retry.
+    func sheetDidDismiss() {
+        guard quitAfterDismiss else { return }
+        quitAfterDismiss = false
+        let quit = seams.quit
         DispatchQueue.main.async { quit() }
+        if let delay = seams.quitRetryDelay {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { quit() }
+        }
     }
 
     // MARK: Scratch

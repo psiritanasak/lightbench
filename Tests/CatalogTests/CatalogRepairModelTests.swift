@@ -168,6 +168,8 @@ final class CatalogRepairModelTests: XCTestCase {
         await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
         XCTAssertEqual(stagedBox.all, ["repaired:repaired.sqlite:\(dir.lastPathComponent):true"])
         XCTAssertTrue(runFolders.isEmpty, "the scratch folder is removed after staging")
+        XCTAssertNil(model.feedback, "the notice is held until the sheet closes")
+        model.close()
         XCTAssertEqual(model.feedback?.kind, .notice)
         XCTAssertTrue(model.feedback?.message.contains("Quit and reopen") ?? false)
         XCTAssertTrue(model.feedback?.message.contains("7 photos") ?? false)
@@ -289,6 +291,7 @@ final class CatalogRepairModelTests: XCTestCase {
         model.confirmRestore()
         await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
         XCTAssertEqual(stagedBox.all, ["restore:\(backup.lastPathComponent)"])
+        model.close()
         XCTAssertTrue(model.feedback?.message.contains("4 photos") ?? false)
     }
 
@@ -366,39 +369,85 @@ final class CatalogRepairModelTests: XCTestCase {
         XCTAssertTrue(runFolders.isEmpty)
     }
 
-    func testFinderRevealAndQuitUseTheSeams() {
+    func testFinderRevealUsesTheSeam() {
         let revealed = URLBox()
         model.seams.revealInFinder = { revealed.url = $0 }
-        var quit = false
-        model.seams.quit = { quit = true }
         model.showDamagedCatalogInFinder()
-        model.quitNow()
         XCTAssertEqual(revealed.url, dir.appendingPathComponent("catalog.sqlite"))
-        XCTAssertFalse(quit, "the quit must not run synchronously inside the sheet's own action")
-        let ran = expectation(description: "next main turn")
-        DispatchQueue.main.async { ran.fulfill() }
-        wait(for: [ran], timeout: 2)
-        XCTAssertTrue(quit)
     }
 
-    func testQuitNowDismissesTheSheetBeforeQuitting() {
-        model.isPresented = true
+    private func stageOne() async {
+        installStubEngines()
+        model.seams.quitRetryDelay = nil
+        model.begin(initial: indexDamage, catalog: catalog)
+        model.startQuickRepair()
+        await waitUntil("staged") { if case .staged = self.model.step { return true } else { return false } }
+    }
+
+    func testQuitNowClosesTheSheetAndQuitsOnlyAfterOnDismiss() async {
+        await stageOne()
+        let pending = dir.appendingPathComponent(CatalogDatabase.pendingRestoreFileName)
+        try? Data("staged".utf8).write(to: pending)
+        var quits = 0
         var presentedAtQuit: Bool?
-        let ran = expectation(description: "quit")
-        model.seams.quit = { presentedAtQuit = self.model.isPresented; ran.fulfill() }
+        model.seams.quit = { quits += 1; presentedAtQuit = self.model.isPresented }
         model.quitNow()
-        XCTAssertFalse(model.isPresented, "the sheet is closed before the call returns")
-        wait(for: [ran], timeout: 2)
+        XCTAssertFalse(model.isPresented)
+        XCTAssertFalse(catalog.catalogRepairBusy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending.path), "closing for a quit must not delete the staged file")
+        let turn = expectation(description: "turn")
+        DispatchQueue.main.async { turn.fulfill() }
+        await fulfillment(of: [turn], timeout: 2)
+        XCTAssertEqual(quits, 0, "no quit before the sheet's onDismiss ran")
+        model.sheetDidDismiss()
+        XCTAssertEqual(quits, 0, "the quit runs on the next turn, not inside onDismiss")
+        let next = expectation(description: "next")
+        DispatchQueue.main.async { DispatchQueue.main.async { next.fulfill() } }
+        await fulfillment(of: [next], timeout: 2)
+        XCTAssertEqual(quits, 1)
         XCTAssertEqual(presentedAtQuit, false)
+        model.sheetDidDismiss()
+        XCTAssertFalse(model.quitAfterDismiss)
     }
 
-    func testQuitNowSourceDoesNotTerminateSynchronously() throws {
+    func testQuitNowPostsNoStagedNoticeButDoneDoes() async {
+        await stageOne()
+        model.quitNow()
+        XCTAssertNil(model.feedback, "the quit path must not attach a must-read alert")
+        await stageOne2()
+        model.close()
+        XCTAssertEqual(model.feedback?.kind, .notice)
+        XCTAssertTrue(model.feedback?.message.contains("Quit and reopen") ?? false)
+    }
+
+    private func stageOne2() async {
+        model.begin(initial: indexDamage, catalog: catalog)
+        model.startQuickRepair()
+        await waitUntil("staged again") { if case .staged = self.model.step { return true } else { return false } }
+    }
+
+    func testQuitNowOutsideTheStagedStepDoesNothing() {
+        model.begin(initial: indexDamage, catalog: catalog)
+        var quits = 0
+        model.seams.quit = { quits += 1 }
+        model.seams.quitRetryDelay = nil
+        model.quitNow()
+        model.sheetDidDismiss()
+        XCTAssertTrue(model.isPresented)
+        XCTAssertFalse(model.quitAfterDismiss)
+        XCTAssertEqual(quits, 0)
+    }
+
+    func testQuitNowSourcePins() throws {
         let text = try source("Sources/UI/CatalogRepairModel.swift")
         guard let start = text.range(of: "func quitNow()") else { return XCTFail("quitNow missing") }
-        let body = String(text[start.lowerBound...].prefix(400))
+        let body = String(text[start.lowerBound...].prefix(260))
+        XCTAssertTrue(body.contains("guard case .staged = step"))
         XCTAssertTrue(body.contains("close()"))
-        XCTAssertTrue(body.contains("DispatchQueue.main.async"))
-        XCTAssertFalse(body.contains("seams.quit()"))
+        XCTAssertFalse(body.contains("seams.quit"), "quitNow never calls the quit seam itself")
+        XCTAssertFalse(body.contains("terminate"))
+        let view = try source("Sources/UI/CatalogRepairSheetView.swift")
+        XCTAssertTrue(view.contains("onDismiss: { model.sheetDidDismiss() }"))
     }
 
     @MainActor private final class URLBox { var url: URL? }

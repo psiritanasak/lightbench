@@ -228,7 +228,7 @@ struct CatalogRepairDialogModifier: ViewModifier {
                 guard requested else { return }
                 catalog.handleRepairRequest(blocked: blocked)
             }
-            .sheet(isPresented: Binding(get: { model.isPresented }, set: { if !$0 { model.close() } })) {
+            .sheet(isPresented: Binding(get: { model.isPresented }, set: { if !$0 { model.close() } }), onDismiss: { model.sheetDidDismiss() }) {
                 CatalogRepairSheetView(model: model)
             }
             .relayFeedback($model.feedback, to: catalog.post)

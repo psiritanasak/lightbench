@@ -391,7 +391,14 @@ final class CatalogRepairModel: ObservableObject {
         seams.revealInFinder(file)
     }
 
-    func quitNow() { seams.quit() }
+    /// Quit Now: the sheet closes FIRST and the quit runs on the NEXT main-queue turn. `NSApp.terminate` called from inside the sheet's own
+    /// button action, while the sheet is still attached, did not quit (and an external quit was refused with -128 while it was open):
+    /// AppKit cancels a terminate that arrives during a sheet's modal session.
+    func quitNow() {
+        let quit = seams.quit
+        close()
+        DispatchQueue.main.async { quit() }
+    }
 
     // MARK: Scratch
 

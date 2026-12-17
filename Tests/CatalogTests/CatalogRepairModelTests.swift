@@ -374,7 +374,31 @@ final class CatalogRepairModelTests: XCTestCase {
         model.showDamagedCatalogInFinder()
         model.quitNow()
         XCTAssertEqual(revealed.url, dir.appendingPathComponent("catalog.sqlite"))
+        XCTAssertFalse(quit, "the quit must not run synchronously inside the sheet's own action")
+        let ran = expectation(description: "next main turn")
+        DispatchQueue.main.async { ran.fulfill() }
+        wait(for: [ran], timeout: 2)
         XCTAssertTrue(quit)
+    }
+
+    func testQuitNowDismissesTheSheetBeforeQuitting() {
+        model.isPresented = true
+        var presentedAtQuit: Bool?
+        let ran = expectation(description: "quit")
+        model.seams.quit = { presentedAtQuit = self.model.isPresented; ran.fulfill() }
+        model.quitNow()
+        XCTAssertFalse(model.isPresented, "the sheet is closed before the call returns")
+        wait(for: [ran], timeout: 2)
+        XCTAssertEqual(presentedAtQuit, false)
+    }
+
+    func testQuitNowSourceDoesNotTerminateSynchronously() throws {
+        let text = try source("Sources/UI/CatalogRepairModel.swift")
+        guard let start = text.range(of: "func quitNow()") else { return XCTFail("quitNow missing") }
+        let body = String(text[start.lowerBound...].prefix(400))
+        XCTAssertTrue(body.contains("close()"))
+        XCTAssertTrue(body.contains("DispatchQueue.main.async"))
+        XCTAssertFalse(body.contains("seams.quit()"))
     }
 
     @MainActor private final class URLBox { var url: URL? }

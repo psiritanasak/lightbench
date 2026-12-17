@@ -65,6 +65,8 @@ final class SmartPreviewsCenter {
     var started = false
     /// The launch catch-up ran (once per launch).
     var catchUpDone = false
+    /// Photos one launch may hand to the queue (tests lower it to prove the rotation).
+    var catchUpLimit = SmartPreviewCatchUp.maxPhotosPerLaunch
     /// An automatic run started by the catch-up: its unreachable originals are not reported (they stay wanted). Cleared when an automatic run ends.
     var catchUpQuiet = false
     /// In-memory copy of the persisted wanted set (nil = not loaded yet); every change is written straight through.
@@ -607,7 +609,7 @@ extension CatalogModel {
         }.value
         let plan = SmartPreviewCatchUp.plan(
             wanted: wantedSet.wanted, photos: photos, offlinePhotoIDs: snapshot.offlinePhotoIDs, validPreviewOwnerIDs: snapshot.previewOwnerIDs,
-            failureSkipOwnerIDs: skip, buildOnImportPreference: true, budget: budget)
+            failureSkipOwnerIDs: skip, buildOnImportPreference: true, budget: budget, limit: center.catchUpLimit)
         withWantedSet { set in
             set.remove(plan.resolved)
             set.rotate(plan.build.compactMap(\.id))

@@ -252,6 +252,43 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         XCTAssertEqual(third, 0, "nothing wanted any more")
     }
 
+    func testTheSameLaunchNeverRunsTheCatchUpTwiceEvenIfIdsAreWantedAgain() async throws {
+        try await importTwo()
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        let photos = try await db.allPhotos()
+        catalog.withWantedSet { $0.add(photos.compactMap(\.id)) }
+        let first = await catalog.runSmartPreviewCatchUp()
+        XCTAssertEqual(first, 2)
+        try await waitUntilIdle(catalog)
+        try await db.deleteAllSmartPreviews() // behind the model's back
+        await catalog.refreshSmartPreviewSnapshot()
+        catalog.withWantedSet { $0.add(photos.compactMap(\.id)) }
+        let second = await catalog.runSmartPreviewCatchUp()
+        XCTAssertEqual(second, 0, "once per launch")
+    }
+
+    func testAnUnreachableRunOfIdsCannotStarveTheOnesBehindIt() async throws {
+        let urls = [try writeJPEG("a.jpg"), try writeJPEG("b.jpg"), try writeJPEG("c.jpg")]
+        _ = try await db.importPhotos(at: urls)
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        let photos = try await db.allPhotos().sorted { $0.filename < $1.filename }
+        try FileManager.default.removeItem(atPath: photos[0].path)
+        try FileManager.default.removeItem(atPath: photos[1].path)
+        let ids = photos.compactMap(\.id)
+        catalog.withWantedSet { $0.add(ids) }
+        let first = relaunch()
+        first.smartPreviews.catchUpLimit = 2
+        _ = await first.runSmartPreviewCatchUp()
+        try await waitUntilIdle(first)
+        XCTAssertEqual(first.smartPreviewWantedSet.wanted, [ids[2], ids[0], ids[1]], "the handled, unreachable ids moved behind the rest")
+        let second = relaunch()
+        second.smartPreviews.catchUpLimit = 2
+        _ = await second.runSmartPreviewCatchUp()
+        try await waitUntilIdle(second)
+        let rows = await previews()
+        XCTAssertEqual(rows.map(\.photoId), [ids[2]], "the third photo is built on the next launch")
+    }
+
     func testCatchUpIsAutomaticSoThePolicyHoldsAndReplaysIt() async throws {
         try await importTwo()
         catalog.preferences.smartPreviewsBuildOnImport = true

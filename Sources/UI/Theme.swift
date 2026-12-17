@@ -21,6 +21,8 @@ enum Theme {
         static let sheetSmallWidth: CGFloat = 460, sheetMediumWidth: CGFloat = 580, sheetLargeWidth: CGFloat = 780
         /// The padding inside every sheet (`SheetScaffold`).
         static let sheetPadding: CGFloat = 20
+        /// The Background Tasks popover's width (a by-eye convention: the longest state text, "Paused (the Mac is hot)", plus three buttons).
+        static let backgroundPopoverWidth: CGFloat = 340
     }
 
     /// The spacing scale. `xs`...`xl` are the steps; the `px` values are EXACT off-scale numbers the UI already used (C3 changed no

@@ -14,6 +14,7 @@ final class PreferencesModel: ObservableObject {
     @Published var smartPreviewsBuildOnImport: Bool { didSet { store.smartPreviewsBuildOnImport = smartPreviewsBuildOnImport } }
     @Published var smartPreviewLongEdge: Int { didSet { store.smartPreviewLongEdge = smartPreviewLongEdge } }
     @Published var smartPreviewCapMegabytes: Int { didSet { store.smartPreviewCapMegabytes = smartPreviewCapMegabytes } }
+    @Published var pauseAutomaticWorkOnPowerPressure: Bool { didSet { store.pauseAutomaticWorkOnPowerPressure = pauseAutomaticWorkOnPowerPressure } }
     @Published var backupsToKeep: Int {
         didSet {
             let clamped = min(max(backupsToKeep, AppPreferences.keepBackupsRange.lowerBound), AppPreferences.keepBackupsRange.upperBound)
@@ -31,6 +32,7 @@ final class PreferencesModel: ObservableObject {
         smartPreviewsBuildOnImport = store.smartPreviewsBuildOnImport
         smartPreviewLongEdge = store.smartPreviewLongEdge
         smartPreviewCapMegabytes = store.smartPreviewCapMegabytes
+        pauseAutomaticWorkOnPowerPressure = store.pauseAutomaticWorkOnPowerPressure
         backupsToKeep = store.backupsToKeep
     }
 }
@@ -94,6 +96,12 @@ struct PreferencesView: View {
                     Text(smartPreviewStatus).font(.footnote).foregroundStyle(Theme.textSecondary)
                 }
                 Text("A Smart Preview is a small stand-in for an original on a drive that is not connected, so you can keep editing. The size applies to previews built from now on. When the folder grows past the limit the oldest previews are removed first, except those of photos that are offline now. Exports always use the original.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            Section("Background work") {
+                Toggle("Pause automatic background work in Low Power Mode or when the Mac is hot", isOn: $model.pauseAutomaticWorkOnPowerPressure)
+                Text("Holds only work the app starts by itself: Smart Previews built after an import and the camera-data scan for search. They continue on their own afterwards. Smart Previews, People and Duplicates that you start yourself are never held. \u{201C}Pause all background work\u{201D} (Library \u{25B8} Background Tasks\u{2026}) lasts until you quit the app, and a Smart Preview pause is not remembered after a relaunch.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textTertiary)
             }

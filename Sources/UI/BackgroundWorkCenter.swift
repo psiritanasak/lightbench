@@ -10,9 +10,10 @@ import Foundation
 /// - Only automatic work is held: Low Power Mode or a serious / critical thermal state (Preferences switch, default ON), or the user's
 ///   "Pause all background work" (session only, never persisted, so the app never starts silently paused).
 /// - A hold does not drop work while the app runs: the enqueue sites REMEMBER it (`heldBuilds`, `metadataScanWanted`) and a release replays it
-///   once. Across a QUIT, held Smart Preview builds are lost (in memory), but with 'Build Smart Previews on import' ON the
-///   next launch's catch-up (`SmartPreviewCatchUp`, `runSmartPreviewCatchUp`) looks for missing previews and builds them as an automatic build
-///   (held again if the policy says so); the camera-data scan simply runs again at the next launch.
+///   once. Across a QUIT the in-memory list is lost, but every automatic build is also
+///   remembered in a small persisted WANTED set (`SmartPreviewWantedSet`); with 'Build Smart Previews on import' ON the next launch's catch-up
+///   (`runSmartPreviewCatchUp`) builds only those, as an automatic build (held again if the policy says so). It never backfills a library
+///   and never rebuilds what the user discarded; a cache cap can leave it no room; the camera-data scan simply runs again at the next launch.
 /// - A release resumes only what the POLICY paused (`policyOwnsSmartPreviewPause`); a pause the user made by hand stays.
 /// - Pause takes effect only between photos (a RAW render holds `RenderGate` and never sees a cancellation): the row says "Pausing…"
 ///   until the queue reports paused.

@@ -637,7 +637,7 @@ final class BackgroundWorkTests: XCTestCase {
                     .disabled(cull.isActive || !showLibrary || catalog.photos.isEmpty)
 """), "no photos = no bottom bar to anchor the popover: the item is off")
         let prefs = try source("Sources/UI/PreferencesView.swift")
-        XCTAssertTrue(prefs.contains("the next launch builds the missing ones"))
+        XCTAssertTrue(prefs.contains("are built after the next launch"))
     }
 
     // MARK: Source pins

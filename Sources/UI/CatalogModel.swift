@@ -1880,6 +1880,7 @@ final class CatalogModel: ObservableObject {
         selectedPhotoIDs.remove(id)
         if !photo.isVirtualCopy { selectedPhotoIDs.subtract(removedCopyIDs) } // the cascade took the copies; they must not stay selected
         // The cascaded copies joined the master's collections, so their memberships (and per-photo maps) go with it.
+        withWantedSet { $0.remove([id]) } // a removed photo is no longer wanted by the Smart Preview catch-up
         for removedID in removedCopyIDs.union([id]) {
             membershipsByPhotoID.removeValue(forKey: removedID)
             keywordIDsByPhotoID.removeValue(forKey: removedID)

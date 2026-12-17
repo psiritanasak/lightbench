@@ -65,6 +65,10 @@ final class SmartPreviewsCenter {
     var started = false
     /// The launch catch-up ran (once per launch).
     var catchUpDone = false
+    /// An automatic run started by the catch-up: its unreachable originals are not reported (they stay wanted). Cleared when an automatic run ends.
+    var catchUpQuiet = false
+    /// In-memory copy of the persisted wanted set (nil = not loaded yet); every change is written straight through.
+    var wantedSet: SmartPreviewWantedSet?
     /// Seconds to wait after a mount / unmount notification before probing (volumes settle; a by-eye number).
     var volumeSettleDelay: TimeInterval = 1.5
     var isCheckingOfflineEdits: Bool { passTask != nil }
@@ -343,6 +347,8 @@ extension CatalogModel {
         guard database != nil, let queue = smartPreviews.queue else { return 0 }
         let targets = SmartPreviewTarget.targets(of: photos)
         guard !targets.isEmpty else { return 0 }
+        // An automatic build is remembered as wanted until it is built, found current, fails for good or is discarded (see the launch catch-up).
+        if automatic { withWantedSet { $0.add(targets.map(\.ownerID)) } }
         if automatic, backgroundWork.holdReason(for: .smartPreviews) != nil {
             // Background Tasks: held (Low Power Mode, heat, Pause all). Remembered, replayed once on release. A MANUAL build is never held.
             backgroundWork.heldBuilds.append((photos, true))
@@ -394,7 +400,9 @@ extension CatalogModel {
     }
 
     private func smartPreviewRunFinished(_ state: SmartPreviewQueueState, automatic: Bool) {
-        if let feedback = SmartPreviewFeedback.summary(state, automatic: automatic) { post(feedback) }
+        let quiet = automatic && smartPreviews.catchUpQuiet
+        if automatic { smartPreviews.catchUpQuiet = false }
+        if let feedback = SmartPreviewFeedback.summary(state, automatic: automatic, quietUnavailable: quiet) { post(feedback) }
         Task { await smartPreviewHousekeepingAfterRun() }
     }
 
@@ -428,9 +436,13 @@ extension CatalogModel {
         case .alreadyCurrent:
             // Skipped as current, but the edit file may have changed since the last capture (an online edit): keep the baseline fresh.
             await captureSidecarSnapshots(ownerID: job.ownerID, assumeReachable: true)
+            withWantedSet { $0.remove([job.ownerID]) }
             return .alreadyCurrent
         case .originalUnavailable: return .originalUnavailable
-        case .unreadable: return .failed("Couldn\u{2019}t read \u{201C}\(job.filename)\u{201D}, so no Smart Preview was made.")
+        case .unreadable:
+            // No size or mtime to key a failure on, and an alert at every launch would be worse than dropping it: forgotten.
+            withWantedSet { $0.remove([job.ownerID]) }
+            return .failed("Couldn\u{2019}t read \u{201C}\(job.filename)\u{201D}, so no Smart Preview was made.")
         case .build:
             do {
                 let result = try await Task.detached(priority: .utility) {
@@ -441,8 +453,15 @@ extension CatalogModel {
                 adjustPreviewOwners(insert: job.ownerID)
                 // The original is reachable right now: store the baseline of its edit file(s) the offline session will start from.
                 await captureSidecarSnapshots(ownerID: job.ownerID, assumeReachable: true)
+                withWantedSet { $0.remove([job.ownerID]); $0.dropFailures(owner: job.ownerID) }
                 return .built
             } catch {
+                // A permanent failure for THIS version of the original: forgotten from the wanted set and remembered, so no launch retries it
+                // (or alerts again) until the file's size or modification time changes.
+                withWantedSet { set in
+                    set.remove([job.ownerID])
+                    if let original { set.recordFailure(SmartPreviewWantedSet.failureKey(owner: job.ownerID, size: original.size, mtime: original.mtime)) }
+                }
                 return .failed("\u{201C}\(job.filename)\u{201D}: \(error.localizedDescription)")
             }
         }
@@ -459,6 +478,7 @@ extension CatalogModel {
             return
         }
         let owners = SmartPreviewTarget.targets(of: photos).map(\.ownerID)
+        withWantedSet { $0.remove(owners) } // a discard is the user's word: no relaunch builds these again
         let outcome: Feedback = await withSmartPreviewMaintenance {
             let records = (try? await database.allSmartPreviews()) ?? []
             let doomed = records.filter { owners.contains($0.photoId) }
@@ -519,6 +539,7 @@ extension CatalogModel {
                 return .error(Self.smartPreviewFeedbackTitle, "Smart Previews are being built. Stop or finish that first.")
             }
             let owners = Set(((try? await database.allSmartPreviews()) ?? []).map(\.photoId))
+            withWantedSet { $0.removeAll() }
             do { try await database.deleteAllSmartPreviews() } catch {
                 return .error(Self.smartPreviewFeedbackTitle, "Couldn\u{2019}t delete the Smart Previews: \(error.localizedDescription)")
             }
@@ -539,28 +560,61 @@ extension CatalogModel {
         return await Task.detached(priority: .utility) { store.bytesUsed() }.value
     }
 
+    // MARK: - Wanted set
+
+    func withWantedSet(_ change: (inout SmartPreviewWantedSet) -> Void) {
+        var set = smartPreviews.wantedSet ?? preferences.smartPreviewWantedSet
+        let before = set
+        change(&set)
+        smartPreviews.wantedSet = set
+        if set != before { preferences.smartPreviewWantedSet = set }
+    }
+
+    var smartPreviewWantedSet: SmartPreviewWantedSet { smartPreviews.wantedSet ?? preferences.smartPreviewWantedSet }
+
     // MARK: - Launch catch-up
 
-    /// Once per launch, only with 'Build Smart Previews on import' ON: builds the previews that are missing (held and lost on quit, or never
-    /// built) through the SAME automatic path as build-on-import, so the Background Tasks policy holds and replays it like any automatic build.
-    /// The scan runs off the main actor; the queue is `.utility` priority, works between photos and can be paused or stopped. Returns how many
-    /// photos it handed to the queue (the queue de-duplicates owners already waiting). Not started under XCTest (tests call it directly).
+    /// Once per launch, only with 'Build Smart Previews on import' ON: builds the previews an AUTOMATIC build was asked for and did not finish
+    /// (held and lost on quit, or still waiting when the app quit): the wanted set, nothing else. Goes through the SAME automatic path as
+    /// build-on-import, so the Background Tasks policy holds and replays it. The scan runs off the main actor; the queue is `.utility`
+    /// priority, works between photos and can be paused or stopped. Returns how many photos it handed to the queue. Not started under
+    /// XCTest (tests call it directly).
     @discardableResult
     func runSmartPreviewCatchUp() async -> Int {
         let center = smartPreviews
         guard !center.catchUpDone, preferences.smartPreviewsBuildOnImport, let database else { return 0 }
         center.catchUpDone = true
+        let wantedSet = smartPreviewWantedSet
+        guard !wantedSet.wanted.isEmpty else { return 0 }
         guard let photos = try? await database.allPhotos(), let records = try? await database.allSmartPreviews(),
               let snapshot = await computeSmartPreviewSnapshot() else { return 0 }
         let capBytes = SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
         let used = capBytes > 0 ? await smartPreviewBytesUsed() : 0
-        let targets = await Task.detached(priority: .utility) {
-            SmartPreviewCatchUp.photosToBuild(
-                photos: photos, offlinePhotoIDs: snapshot.offlinePhotoIDs, validPreviewOwnerIDs: snapshot.previewOwnerIDs, records: records,
-                buildOnImportPreference: true, capBytes: capBytes, bytesUsed: used)
+        let budget = SmartPreviewCatchUp.budget(capBytes: capBytes, bytesUsed: used, records: records)
+        // A failure counts only while the original is unchanged since: compare size and mtime (off-main; reachable originals only).
+        let stat = center.statOriginal
+        let reachable = wantedSet.wanted.filter { !snapshot.offlinePhotoIDs.contains($0) && wantedSet.hasFailure(owner: $0) }
+        let paths = Dictionary(photos.compactMap { photo in photo.id.map { ($0, photo.path) } }, uniquingKeysWith: { first, _ in first })
+        let skip: Set<Int64> = await Task.detached(priority: .utility) {
+            var result = Set<Int64>()
+            for owner in reachable {
+                guard let path = paths[owner], let now = stat(path) else { continue }
+                if wantedSet.failureKeys(owner: owner).contains(SmartPreviewWantedSet.failureKey(owner: owner, size: now.size, mtime: now.mtime)) {
+                    result.insert(owner)
+                }
+            }
+            return result
         }.value
-        guard !targets.isEmpty else { return 0 }
-        return buildSmartPreviews(for: targets, automatic: true)
+        let plan = SmartPreviewCatchUp.plan(
+            wanted: wantedSet.wanted, photos: photos, offlinePhotoIDs: snapshot.offlinePhotoIDs, validPreviewOwnerIDs: snapshot.previewOwnerIDs,
+            failureSkipOwnerIDs: skip, buildOnImportPreference: true, budget: budget)
+        withWantedSet { set in
+            set.remove(plan.resolved)
+            set.rotate(plan.build.compactMap(\.id))
+        }
+        guard !plan.build.isEmpty else { return 0 }
+        center.catchUpQuiet = true
+        return buildSmartPreviews(for: plan.build, automatic: true)
     }
 
     // MARK: - Build on import

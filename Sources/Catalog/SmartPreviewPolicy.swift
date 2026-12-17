@@ -432,15 +432,18 @@ enum SmartPreviewFeedback {
     static let title = "Smart Previews"
 
     /// One result for a finished run. `automatic` (build-on-import) stays silent on plain success but never hides a problem.
-    static func summary(_ state: SmartPreviewQueueState, automatic: Bool) -> Feedback? {
-        let notWritten = state.unavailable + state.failures.count
+    /// `quietUnavailable` (the launch catch-up's run): originals that are offline or cannot be read are neither counted as not written nor
+    /// mentioned (they stay wanted until reachable); only real build failures and a stop can alert.
+    static func summary(_ state: SmartPreviewQueueState, automatic: Bool, quietUnavailable: Bool = false) -> Feedback? {
+        let notWritten = (quietUnavailable ? 0 : state.unavailable) + state.failures.count
         let kind = FeedbackClassifier.batch(
-            written: state.built, unchanged: state.alreadyCurrent, notWritten: notWritten, caveats: state.wasCancelled ? 1 : 0)
+            written: state.built, unchanged: state.alreadyCurrent + (quietUnavailable ? state.unavailable : 0), notWritten: notWritten,
+            caveats: state.wasCancelled ? 1 : 0)
         if automatic, kind == .done || kind == .nothingToDo { return nil }
         var parts: [String] = []
         if state.built > 0 { parts.append("Built \(state.built) Smart Preview\(state.built == 1 ? "" : "s").") }
         if state.alreadyCurrent > 0 { parts.append("\(state.alreadyCurrent) already up to date.") }
-        if state.unavailable > 0 {
+        if state.unavailable > 0, !quietUnavailable {
             parts.append("\(state.unavailable) skipped because the original is offline or cannot be read.")
         }
         if !state.failures.isEmpty {

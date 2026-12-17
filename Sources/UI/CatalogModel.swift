@@ -242,6 +242,8 @@ final class CatalogModel: ObservableObject {
     let merge = MergeModel()
     /// The five tools' progress rows for the activity strip (see `ActivityCenter`; deliberately not `@Published` here).
     let activity = ActivityCenter()
+    /// Background Tasks: the hold policy for AUTOMATIC work and the popover's rows (a plain `let`, observed only by the popover / its button).
+    let backgroundWork = BackgroundWorkCenter()
     /// XMP sidecar read/write (see `XMPModel`): menus set `xmpRequested`; `XMPDialogModifier` performs it. `xmpBusy` mirrors "a confirmation is
     /// up or XMP files are being read/written".
     @Published var xmpRequested: XMPModel.Kind?
@@ -608,6 +610,7 @@ final class CatalogModel: ObservableObject {
         self.preferences = AppPreferences(defaults: defaults)
         self.showPhotosInSubfolders = preferences.showPhotosInSubfolders
         self.watchedFolderPaths = Set(preferences.watchedFolderPaths)
+        backgroundWork.attach(self)
         Task.detached { [weak self] in
             do {
                 let database = try CatalogDatabase()
@@ -634,6 +637,8 @@ final class CatalogModel: ObservableObject {
                 }
                 // Smart Previews: the one offline-edit flusher, the volume observers and (unless this launch restored a catalog) the spool cleanup.
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startSmartPreviews(restoreReport: restoreReport) } }
+                // Low Power Mode / heat watching for the Background Tasks manager (never under XCTest: the test host must not react to the real Mac).
+                if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.backgroundWork.startMonitoring(provider: LivePowerStateProvider()) } }
                 // The daily health check runs AFTER everything above (`openSettled` was set long ago) and off the main actor.
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.cleanStaleRepairScratch(); self?.startBackgroundHealthCheck() } }
             } catch {
@@ -667,6 +672,7 @@ final class CatalogModel: ObservableObject {
         self.showPhotosInSubfolders = preferences.showPhotosInSubfolders
         self.watchedFolderPaths = Set(preferences.watchedFolderPaths)
         openSettled = true
+        backgroundWork.attach(self)
         connectFaces()
     }
 
@@ -2796,6 +2802,12 @@ extension CatalogModel {
         guard database != nil else { return }
         let countChanged = metadataCheckedPhotoCount != photoCount
         guard !didFullMetadataPass || countChanged || metadataRetryRequested else { return }
+        // Background Tasks: while automatic work is held the scan is only REMEMBERED; a release replays it (`releaseMetadataScan`).
+        if backgroundWork.holdReason(for: .metadataScan) != nil {
+            metadataScanWanted = true
+            backgroundWork.refresh()
+            return
+        }
         if metadataScanTask != nil {
             metadataScanWanted = true
             return
@@ -2821,14 +2833,37 @@ extension CatalogModel {
                         guard let model = owner.model, model.metadataScanTask != nil, model.metadataScanGeneration == generation
                         else { return }
                         model.metadataScanProgress = progress
+                        model.backgroundWork.refresh()
                     }
                 }
-                _ = try? await Task.detached(priority: .utility) {
+                let work = Task.detached(priority: .utility) {
                     try await MetadataScanner.scan(photos: targets, database: database, progress: { sink.report($0) })
-                }.value
+                }
+                // A hold cancels this outer task; the detached scan must see it (it stops between photos; a batch of rows not yet saved may be dropped, the restart reads it again).
+                _ = try? await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
             }
             await owner.model?.finishMetadataScan(database: database)
         }
+        backgroundWork.refresh()
+    }
+
+    /// Background Tasks: automatic work is now held. A running scan is cancelled (its rows are cached, so the restart is cheap) and
+    /// remembered; the cancel path ends in `finishMetadataScan` like any other end, so `metadataScanTask` clears there.
+    func holdMetadataScan() {
+        guard let task = metadataScanTask else { return }
+        metadataScanWanted = true
+        // The next pass must be a FULL pass again (its own stat check reuses every current row), not just "photos without a row".
+        didFullMetadataPass = false
+        metadataCheckedPhotoCount = nil
+        task.cancel()
+    }
+
+    /// Background Tasks: the hold ended. Replays a remembered scan once (single-flight: `startMetadataScanIfNeeded` refuses a second task).
+    /// With a cancelled scan still finishing, `finishMetadataScan` starts the replay itself.
+    func releaseMetadataScan() {
+        guard metadataScanWanted, metadataScanTask == nil else { return }
+        metadataScanWanted = false
+        startMetadataScanIfNeeded()
     }
 
     private func finishMetadataScan(database: CatalogDatabase) async {
@@ -2839,6 +2874,7 @@ extension CatalogModel {
             metadataScanWanted = false
             startMetadataScanIfNeeded()
         }
+        backgroundWork.refresh()
     }
 }
 

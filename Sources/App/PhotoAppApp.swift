@@ -419,6 +419,10 @@ struct PhotoAppApp: App {
                     if catalog.smartPreviewsPaused { catalog.resumeSmartPreviews() } else { catalog.pauseSmartPreviews() }
                 }
                 .disabled(!catalog.smartPreviewQueueBusy)
+                // A popover from the Library's bottom bar, not a sheet: it lists what runs in the background and what is held.
+                // Its button lives in the grid's bottom bar, which an empty Library does not show: without photos the request would wait and pop open later.
+                Button("Background Tasks…") { catalog.backgroundWork.popoverPresented = true }
+                    .disabled(cull.isActive || !showLibrary || catalog.photos.isEmpty)
             }
         }
         Window("Keyboard Shortcuts", id: AboutAndHelpCommands.shortcutsWindowID) {
@@ -434,6 +438,7 @@ struct PhotoAppApp: App {
                             deleteAllSmartPreviews: { await catalog.deleteAllSmartPreviews().message },
                             applySmartPreviewCap: { await catalog.enforceSmartPreviewCap() })
                 .tint(Theme.controlTint)
+                .onChange(of: preferences.pauseAutomaticWorkOnPowerPressure) { _, _ in catalog.backgroundWork.reevaluate() }
         }
     }
 

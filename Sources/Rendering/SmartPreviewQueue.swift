@@ -27,6 +27,8 @@ final class SmartPreviewQueue {
     }
 
     var isBusy: Bool { state.isBusy }
+    /// Whether the current run was started by the app (a user-started enqueue made it manual). The Background Tasks policy holds only these.
+    var isAutomaticRun: Bool { runIsAutomatic }
 
     /// Adds jobs and starts the worker. Returns how many were new.
     @discardableResult

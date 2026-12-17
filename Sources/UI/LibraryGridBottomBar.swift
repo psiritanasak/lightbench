@@ -20,6 +20,7 @@ struct LibraryGridBottomBar: View {
     var body: some View {
         HStack(spacing: Theme.Space.px10) {
             statusSlot
+            BackgroundTasksButton(center: catalog.backgroundWork, faces: catalog.faces, duplicates: catalog.duplicates, catalog: catalog)
             Image(systemName: "arrow.up.arrow.down")
                 .font(.caption)
                 .foregroundStyle(Theme.textSecondary)

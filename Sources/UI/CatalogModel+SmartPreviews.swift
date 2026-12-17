@@ -339,24 +339,47 @@ extension CatalogModel {
         guard database != nil, let queue = smartPreviews.queue else { return 0 }
         let targets = SmartPreviewTarget.targets(of: photos)
         guard !targets.isEmpty else { return 0 }
+        if automatic, backgroundWork.holdReason(for: .smartPreviews) != nil {
+            // Background Tasks: held (Low Power Mode, heat, Pause all). Remembered, replayed once on release. A MANUAL build is never held.
+            backgroundWork.heldBuilds.append((photos, true))
+            backgroundWork.refresh()
+            return targets.count
+        }
         if smartPreviews.maintenanceDepth > 0 {
-            // The preview folder is being changed: hold the request, it is queued when that ends.
+            // The preview folder is being changed: hold the request, it is queued when that ends. A deferred manual build changes nothing
+            // about a held automatic run (the policy pause is lifted only by a REAL enqueue below).
             smartPreviews.deferredBuilds.append((photos, automatic))
+            backgroundWork.reevaluate()
             return targets.count
         }
         let accepted = queue.enqueue(targets, automatic: automatic)
+        if !automatic, accepted > 0, backgroundWork.policyOwnsSmartPreviewPause {
+            // The user asked for these previews and they joined the run (which is now manual): lift the policy's own pause (a pause made by
+            // hand is not touched). Nothing accepted = the run stays automatic and stays held.
+            backgroundWork.policyOwnsSmartPreviewPause = false
+            queue.resume()
+        } else if accepted == 0 {
+            backgroundWork.reevaluate()
+        }
         if accepted == 0, !automatic {
             post(Feedback(kind: .nothingToDo, title: Self.smartPreviewFeedbackTitle, message: "Those photos are already in the build queue."))
         }
         return accepted
     }
 
-    func pauseSmartPreviews() { smartPreviews.queue?.pause() }
+    /// A pause by hand takes the queue over from the policy: a later release does not resume it.
+    func pauseSmartPreviews() {
+        backgroundWork.policyOwnsSmartPreviewPause = false
+        smartPreviews.queue?.pause()
+    }
     func resumeSmartPreviews() { smartPreviews.queue?.resume() }
     func cancelSmartPreviews() { smartPreviews.queue?.cancel() }
     var smartPreviewsPaused: Bool { smartPreviews.queue?.state.isPaused ?? false }
 
     private func smartPreviewQueueChanged(_ state: SmartPreviewQueueState) {
+        // The policy "owns" a pause only while the queue IS paused: a resume (by anyone) or a cancel ends it.
+        if !state.isPaused { backgroundWork.policyOwnsSmartPreviewPause = false }
+        defer { backgroundWork.refresh() }
         if smartPreviewQueueBusy != state.isBusy { smartPreviewQueueBusy = state.isBusy }
         if state.isBusy {
             activity.set(.smartPreviews, .buildingSmartPreviews(

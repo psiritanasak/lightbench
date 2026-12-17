@@ -35,6 +35,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let smartPreviewsBuildOnImport = "prefs.v1.smartPreviewsBuildOnImport"
         static let smartPreviewLongEdge = "prefs.v1.smartPreviewLongEdge"
         static let smartPreviewCapMegabytes = "prefs.v1.smartPreviewCapMegabytes"
+        static let pauseAutomaticWorkOnPowerPressure = "prefs.v1.pauseAutomaticWorkOnPowerPressure"
         static let lastCatalogHealthCheck = "prefs.v1.lastCatalogHealthCheck"
     }
 
@@ -94,6 +95,15 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var smartPreviewCapMegabytes: Int {
         get { SmartPreviewSettings.normalizedCapMB(defaults.object(forKey: Key.smartPreviewCapMegabytes) as? Int ?? SmartPreviewSettings.defaultCapMB) }
         nonmutating set { defaults.set(SmartPreviewSettings.normalizedCapMB(newValue), forKey: Key.smartPreviewCapMegabytes) }
+    }
+
+    /// Background Tasks: hold the app's AUTOMATIC background work (Smart Previews built after an import, the camera-data scan) while Low Power Mode
+    /// is on or the Mac reports a serious / critical thermal state; it resumes by itself afterwards. Default ON: macOS asks apps to do less in
+    /// Low Power Mode and a hot Mac is already throttling, and the switch touches only work the user did not start (a Build Smart Previews
+    /// the user chose, and the People / Duplicates scans, are never held), whose progress is cached, so pausing loses nothing.
+    var pauseAutomaticWorkOnPowerPressure: Bool {
+        get { bool(Key.pauseAutomaticWorkOnPowerPressure, default: true) }
+        nonmutating set { defaults.set(newValue, forKey: Key.pauseAutomaticWorkOnPowerPressure) }
     }
 
     /// Library: folders (by path) marked "Watch for New Photos". Default none; a value of the wrong type reads as none; stored sorted and de-duplicated.

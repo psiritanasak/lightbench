@@ -150,11 +150,16 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         let again = await catalog.runSmartPreviewCatchUp()
         XCTAssertEqual(again, 0, "once per launch, even when previews are missing again")
         XCTAssertFalse(catalog.smartPreviews.queue?.isBusy ?? true)
-        // A new launch (flag reset) finds everything current and enqueues nothing.
+        // A new launch (flag reset) finds the two missing previews again and builds them ...
+        catalog.smartPreviews.catchUpDone = false
+        let third = await catalog.runSmartPreviewCatchUp()
+        XCTAssertEqual(third, 2)
+        try await waitUntilIdle()
+        // ... and the launch after that finds everything current and enqueues nothing.
         catalog.smartPreviews.catchUpDone = false
         await catalog.refreshSmartPreviewSnapshot()
-        let third = await catalog.runSmartPreviewCatchUp()
-        XCTAssertEqual(third, 0)
+        let fourth = await catalog.runSmartPreviewCatchUp()
+        XCTAssertEqual(fourth, 0)
         XCTAssertFalse(catalog.smartPreviews.queue?.isBusy ?? true)
     }
 

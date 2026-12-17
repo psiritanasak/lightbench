@@ -51,7 +51,7 @@ enum BackgroundJobKind: String, CaseIterable, Sendable {
     var supportsStop: Bool { self != .metadataScan }
 }
 
-/// When automatic background work is held. Pure. Holds only AUTOMATIC work: a manual "Build Smart Previews" and the sheet scans are never held.
+/// When automatic background work is held. Pure. Holds only AUTOMATIC work: a build the user asked for and the sheet scans are never held.
 ///
 /// `pauseOnPowerPressure` is the Preferences switch (default ON): it gates Low Power Mode and heat, NOT the user's own "Pause all".
 struct BackgroundPolicy: Equatable, Sendable {

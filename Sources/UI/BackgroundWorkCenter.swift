@@ -9,7 +9,9 @@ import Foundation
 /// Rules (the tests pin each):
 /// - Only automatic work is held: Low Power Mode or a serious / critical thermal state (Preferences switch, default ON), or the user's
 ///   "Pause all background work" (session only, never persisted, so the app never starts silently paused).
-/// - A hold never throws work away: the enqueue sites REMEMBER it (`heldBuilds`, `metadataScanWanted`) and a release replays it once.
+/// - A hold does not drop work while the app runs: the enqueue sites REMEMBER it (`heldBuilds`, `metadataScanWanted`) and a release replays it
+///   once. Across a QUIT, held Smart Preview builds are lost (in memory; nothing at launch looks for missing previews: an open product
+///   question); the camera-data scan simply runs again at the next launch.
 /// - A release resumes only what the POLICY paused (`policyOwnsSmartPreviewPause`); a pause the user made by hand stays.
 /// - Pause takes effect only between photos (a RAW render holds `RenderGate` and never sees a cancellation): the row says "Pausing…"
 ///   until the queue reports paused.
@@ -41,9 +43,6 @@ final class BackgroundWorkCenter: ObservableObject {
     func holdReason(for kind: BackgroundJobKind, automaticWork: Bool = true) -> HoldReason? {
         policy.holdReason(for: kind, automaticWork: automaticWork)
     }
-
-    /// True while the policy holds anything the popover should explain (a note is shown).
-    var holdReasonForNote: HoldReason? { holdReason(for: .smartPreviews) }
 
     // MARK: Power monitoring
 

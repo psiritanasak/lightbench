@@ -2839,7 +2839,7 @@ extension CatalogModel {
                 let work = Task.detached(priority: .utility) {
                     try await MetadataScanner.scan(photos: targets, database: database, progress: { sink.report($0) })
                 }
-                // A hold cancels this outer task; the detached scan must see it (it stops between photos, rows read so far are kept).
+                // A hold cancels this outer task; the detached scan must see it (it stops between photos; a batch of rows not yet saved may be dropped, the restart reads it again).
                 _ = try? await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
             }
             await owner.model?.finishMetadataScan(database: database)

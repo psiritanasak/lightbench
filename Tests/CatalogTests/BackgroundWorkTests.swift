@@ -73,12 +73,17 @@ final class BackgroundWorkTests: XCTestCase {
         private let lock = NSLock()
         private var count = 0
         let gate: Gate?
+        private var cancelledAfterGate: [Bool] = []
         init(gate: Gate? = nil) { self.gate = gate }
+        /// `Task.isCancelled` as seen by each job right after the gate opened.
+        var cancellationSeen: [Bool] { lock.lock(); defer { lock.unlock() }; return cancelledAfterGate }
+        private func record(_ value: Bool) { lock.lock(); cancelledAfterGate.append(value); lock.unlock() }
         var calls: Int { lock.lock(); defer { lock.unlock() }; return count }
         private func bump() { lock.lock(); count += 1; lock.unlock() }
         func availability(ofFileAtPath path: String) async -> OriginalAvailability {
             bump()
             if let gate { await gate.wait() }
+            record(Task.isCancelled)
             return .unreachable(.volumeOffline)
         }
     }
@@ -533,6 +538,8 @@ final class BackgroundWorkTests: XCTestCase {
         XCTAssertEqual(first, 1, "the refresh started a scan")
         XCTAssertNotNil(catalog.metadataScanTask)
         power.emit(lowPower)
+        XCTAssertFalse(catalog.didFullMetadataPass, "the restart must be a full pass again, not just photos without a row")
+        XCTAssertNil(catalog.metadataCheckedPhotoCount)
         XCTAssertNotNil(catalog.metadataScanTask, "cancelled, but only `finishMetadataScan` clears the task")
         XCTAssertTrue(catalog.metadataScanWanted)
         try await waitUntil { self.catalog.metadataScanTask == nil }
@@ -544,6 +551,93 @@ final class BackgroundWorkTests: XCTestCase {
         try await waitUntil { self.catalog.metadataScanGeneration == 2 && self.catalog.metadataScanTask == nil }
         XCTAssertEqual(catalog.metadataScanGeneration, 2, "single-flight: one restart")
         XCTAssertEqual(catalog.metadataByPhotoID.count, 300)
+    }
+
+    // MARK: Review fixes
+
+    func testAPauseNeverCancelsTheJobInFlight() async throws {
+        let gate = Gate()
+        let probe = CountingProbe(gate: gate)
+        catalog.smartPreviews.probe = probe
+        let photos = try await ghostPhotos(2)
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntil { gate.waiting == 1 }
+        power.emit(lowPower) // the hold arrives while the job waits
+        gate.open()
+        try await waitUntil { self.queue.state.inFlight == nil }
+        XCTAssertEqual(probe.cancellationSeen, [false], "a RAW render holds RenderGate and must never see a cancellation")
+        power.emit(PowerSnapshot())
+        try await waitForQueueIdle()
+        XCTAssertGreaterThanOrEqual(probe.cancellationSeen.count, 2)
+        XCTAssertFalse(probe.cancellationSeen.contains(true))
+    }
+
+    func testADeferredManualBuildDuringMaintenanceDoesNotRestartAHeldAutomaticRun() async throws {
+        let gate = Gate()
+        catalog.smartPreviews.probe = CountingProbe(gate: gate)
+        let photos = try await ghostPhotos(3)
+        catalog.buildSmartPreviews(for: Array(photos.prefix(2)), automatic: true)
+        try await waitUntil { gate.waiting == 1 }
+        power.emit(lowPower)
+        XCTAssertTrue(center.policyOwnsSmartPreviewPause)
+        catalog.smartPreviews.maintenanceDepth = 1
+        catalog.buildSmartPreviews(for: [photos[2]], automatic: false) // only deferred
+        XCTAssertTrue(queue.state.isPaused, "the run stays held")
+        XCTAssertTrue(center.policyOwnsSmartPreviewPause)
+        XCTAssertTrue(queue.isAutomaticRun)
+        XCTAssertNotEqual(center.jobs.first?.state, .running)
+        catalog.smartPreviews.maintenanceDepth = 0
+        catalog.smartPreviews.deferredBuilds = []
+        gate.open()
+        try await waitUntil { self.queue.state.inFlight == nil }
+        power.emit(PowerSnapshot())
+        try await waitForQueueIdle()
+    }
+
+    func testAManualBuildThatAcceptsNothingLeavesTheHeldRunHeld() async throws {
+        let gate = Gate()
+        catalog.smartPreviews.probe = CountingProbe(gate: gate)
+        let photos = try await ghostPhotos(3)
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntil { gate.waiting == 1 }
+        power.emit(lowPower)
+        catalog.buildSmartPreviews(for: photos, automatic: false) // every photo is already queued: 0 accepted
+        XCTAssertTrue(queue.state.isPaused)
+        XCTAssertTrue(center.policyOwnsSmartPreviewPause)
+        XCTAssertTrue(queue.isAutomaticRun)
+        gate.open()
+        try await waitUntil { self.queue.state.inFlight == nil }
+        power.emit(PowerSnapshot())
+        try await waitForQueueIdle()
+        XCTAssertEqual(queue.state.completed, 3)
+    }
+
+    func testTurningThePreferenceOffReleasesAPowerHoldThroughTheCenter() async throws {
+        let gate = Gate()
+        catalog.smartPreviews.probe = CountingProbe(gate: gate)
+        let photos = try await ghostPhotos(3)
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntil { gate.waiting == 1 }
+        power.emit(lowPower)
+        XCTAssertTrue(queue.state.isPaused)
+        catalog.preferences.pauseAutomaticWorkOnPowerPressure = false // the Preferences switch
+        center.reevaluate() // what the Settings scene's onChange calls
+        XCTAssertFalse(queue.state.isPaused, "released although Low Power Mode is still on")
+        XCTAssertFalse(center.policyOwnsSmartPreviewPause)
+        gate.open()
+        try await waitForQueueIdle()
+        XCTAssertEqual(queue.state.completed, 3)
+    }
+
+    func testSettingsAndMenuWiringPins() throws {
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        XCTAssertTrue(app.contains(".onChange(of: preferences.pauseAutomaticWorkOnPowerPressure) { _, _ in catalog.backgroundWork.reevaluate() }"))
+        XCTAssertTrue(app.contains("""
+                Button("Background Tasks…") { catalog.backgroundWork.popoverPresented = true }
+                    .disabled(cull.isActive || !showLibrary || catalog.photos.isEmpty)
+"""), "no photos = no bottom bar to anchor the popover: the item is off")
+        let prefs = try source("Sources/UI/PreferencesView.swift")
+        XCTAssertTrue(prefs.contains("Smart Previews held when you quit are not built automatically"))
     }
 
     // MARK: Source pins

@@ -345,17 +345,22 @@ extension CatalogModel {
             backgroundWork.refresh()
             return targets.count
         }
-        if !automatic, backgroundWork.policyOwnsSmartPreviewPause {
-            // The user asked for these previews: lift the policy's own pause (a pause made by hand is not touched).
-            backgroundWork.policyOwnsSmartPreviewPause = false
-            queue.resume()
-        }
         if smartPreviews.maintenanceDepth > 0 {
-            // The preview folder is being changed: hold the request, it is queued when that ends.
+            // The preview folder is being changed: hold the request, it is queued when that ends. A deferred manual build changes nothing
+            // about a held automatic run (the policy pause is lifted only by a REAL enqueue below).
             smartPreviews.deferredBuilds.append((photos, automatic))
+            backgroundWork.reevaluate()
             return targets.count
         }
         let accepted = queue.enqueue(targets, automatic: automatic)
+        if !automatic, accepted > 0, backgroundWork.policyOwnsSmartPreviewPause {
+            // The user asked for these previews and they joined the run (which is now manual): lift the policy's own pause (a pause made by
+            // hand is not touched). Nothing accepted = the run stays automatic and stays held.
+            backgroundWork.policyOwnsSmartPreviewPause = false
+            queue.resume()
+        } else if accepted == 0 {
+            backgroundWork.reevaluate()
+        }
         if accepted == 0, !automatic {
             post(Feedback(kind: .nothingToDo, title: Self.smartPreviewFeedbackTitle, message: "Those photos are already in the build queue."))
         }

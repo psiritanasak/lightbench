@@ -26,8 +26,9 @@ enum CatalogRestoreReport: Equatable, Sendable {
     case restored(photoCount: Int)
     /// The restore failed and the old catalog is still the live one (ids in it stay valid).
     case failed(String)
-    /// The restore failed AND the set-aside catalog could not be put back: the app opens a fresh empty catalog, so anything keyed by the
-    /// old catalog's ids (the Smart Previews wanted set) is stale. Same user-facing text as `.failed`.
+    /// The restore failed AND the live catalog is no longer the pre-restore one: either the set-aside catalog could not be put back (the app
+    /// opens a fresh empty catalog) or the swap already happened before the install reported its error (the restored file is live). Either
+    /// way anything keyed by the old catalog's ids (the Smart Previews wanted set) is stale. The message says which.
     case failedCatalogLost(String)
 
     /// True when the live catalog is no longer the one that was open before the restore step.
@@ -330,6 +331,23 @@ extension CatalogDatabase {
         return try snapshot(from: source, to: catalogDirectory.appendingPathComponent(pendingRestoreFileName))
     }
 
+    /// A cheap identity of a file (device, inode, size, modification time), used to tell whether the file at a path is still the same one
+    /// after a swap that reported an error. `nil` when the file does not exist.
+    struct FileIdentity: Equatable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+    }
+
+    static func fileIdentity(at url: URL) -> FileIdentity? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return FileIdentity(device: Int64(info.st_dev), inode: UInt64(info.st_ino), size: Int64(info.st_size),
+                            modifiedSeconds: Int(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int(info.st_mtimespec.tv_nsec))
+    }
+
     /// Puts the staged file in place of the catalog (a seam so a failing swap can be tested).
     static let defaultInstall: @Sendable (URL, URL) throws -> Void = { staged, catalog in
         if FileManager.default.fileExists(atPath: catalog.path) {
@@ -340,7 +358,7 @@ extension CatalogDatabase {
     }
 
     /// At launch, BEFORE the catalog is opened: if a restore is staged, set the current catalog aside (a normal `-before-restore` backup, or
-    /// `-damaged` if it cannot be copied) and swap the staged file in. Any failure leaves the current catalog in place and discards the stage.
+    /// `-damaged` if it cannot be copied) and swap the staged file in. Any failure leaves the current catalog in place and discards the stage, unless the install swapped before it failed (see the identity check below).
     @discardableResult
     static func applyPendingRestore(in catalogDirectory: URL, now: Date = Date(),
                                     install: (_ staged: URL, _ catalog: URL) throws -> Void = defaultInstall) -> CatalogRestoreReport? {
@@ -353,6 +371,8 @@ extension CatalogDatabase {
         var journalAside: URL?
         // Decided from what is on disk afterwards: a catalog that existed before and is gone now is lost, however the swap failed.
         let hadCatalog = fileManager.fileExists(atPath: catalogURL.path)
+        // `replaceItemAt` can throw AFTER it swapped the files. A set-aside catalog that is moved back keeps its identity (same volume).
+        let identityBefore = fileIdentity(at: catalogURL)
         do {
             let info = try inspectCatalogFile(at: staging)
             if fileManager.fileExists(atPath: catalogURL.path) {
@@ -405,15 +425,22 @@ extension CatalogDatabase {
                 } catch { restoredOriginal = false }
             }
             // Only reachable through the seam when something already sits at catalogURL after a set-aside: defaultInstall's
-            // same-directory moveItem cannot leave a foreign file there, so that case is not treated as lost.
+            // same-directory moveItem cannot leave a foreign file there, so that case is not treated as lost (a swap that happened and then threw is handled separately by the identity check below).
             let lost = hadCatalog && !fileManager.fileExists(atPath: catalogURL.path)
-            // An old journal is never moved back beside a catalog that is gone.
-            if restoredOriginal, !lost, let journalAside, fileManager.fileExists(atPath: journalAside.path), !fileManager.fileExists(atPath: journalURL.path) {
+            // The install reported an error but the file at the catalog path is no longer the pre-restore one: the swap happened, the restored
+            // catalog is live. Nothing is moved back beside it (the old journal would be rolled into it), and the report must not say "not changed".
+            let swapped = !lost && restoredOriginal && identityBefore != nil && fileIdentity(at: catalogURL) != identityBefore
+            // An old journal is never moved back beside a catalog that is gone or was replaced.
+            if restoredOriginal, !lost, !swapped, let journalAside, fileManager.fileExists(atPath: journalAside.path), !fileManager.fileExists(atPath: journalURL.path) {
                 // The journal belongs to the catalog that is back in place.
                 try? fileManager.moveItem(at: journalAside, to: journalURL)
             }
             let reason = (error as? CatalogDatabaseError)?.message ?? error.localizedDescription
-            let text = (reason.hasSuffix(".") ? reason : reason + ".") + (!lost && restoredOriginal ? " Your current catalog was not changed." : " Your previous catalog is in the Backups folder.")
+            let base = reason.hasSuffix(".") ? reason : reason + "."
+            if swapped {
+                return .failedCatalogLost(base + " The restore may have been partly applied, so the restored catalog may be the one now in use. Your previous catalog is in the Backups folder.")
+            }
+            let text = base + (!lost && restoredOriginal ? " Your current catalog was not changed." : " Your previous catalog is in the Backups folder.")
             return (lost || !restoredOriginal) ? .failedCatalogLost(text) : .failed(text)
         }
     }

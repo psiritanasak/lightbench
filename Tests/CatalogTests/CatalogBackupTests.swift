@@ -361,6 +361,39 @@ final class CatalogBackupTests: XCTestCase {
         XCTAssertEqual(report?.feedback.kind, .error)
     }
 
+    func testAnInstallThatSwapsThenThrowsDoesNotMoveTheOldJournalBackAndReportsTheLiveCatalogChanged() async throws {
+        try await makeCatalog(at: url("catalog.sqlite"), photos: 1)
+        try Data("old journal".utf8).write(to: url("catalog.sqlite-journal"))
+        try await makeCatalog(at: url("good.sqlite"), photos: 2)
+        try CatalogDatabase.stageRestore(from: url("good.sqlite"), into: dir)
+        let report = CatalogDatabase.applyPendingRestore(in: dir) { staged, catalog in
+            try FileManager.default.removeItem(at: catalog)
+            try FileManager.default.moveItem(at: staged, to: catalog) // the swap happened ...
+            throw SwapFailure()                                       // ... and then the call reported an error
+        }
+        guard case .failedCatalogLost(let reason)? = report else { return XCTFail("expected the live-catalog-changed failure, got \(String(describing: report))") }
+        XCTAssertEqual(report?.replacedLiveCatalog, true)
+        XCTAssertFalse(reason.contains("was not changed"))
+        XCTAssertTrue(reason.contains("partly applied"))
+        XCTAssertTrue(reason.contains("Backups folder"))
+        XCTAssertEqual(report?.feedback.kind, .error)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url("catalog.sqlite-journal").path), "no stale journal beside the restored catalog")
+        let backups = CatalogDatabase.backupsDirectory(in: dir)
+        XCTAssertTrue(names(backups).contains { $0.hasSuffix(".old.journal") }, "the old journal stays in the Backups folder")
+    }
+
+    func testAnInstallThatThrowsWithoutTouchingTheCatalogMovesTheJournalBack() async throws {
+        try await makeCatalog(at: url("catalog.sqlite"), photos: 1)
+        try Data("old journal".utf8).write(to: url("catalog.sqlite-journal"))
+        try await makeCatalog(at: url("good.sqlite"), photos: 2)
+        try CatalogDatabase.stageRestore(from: url("good.sqlite"), into: dir)
+        let report = CatalogDatabase.applyPendingRestore(in: dir) { _, _ in throw SwapFailure() }
+        guard case .failed(let reason)? = report else { return XCTFail("expected a plain failure, got \(String(describing: report))") }
+        XCTAssertTrue(reason.contains("current catalog was not changed"))
+        XCTAssertEqual(report?.replacedLiveCatalog, false)
+        XCTAssertEqual(try String(contentsOf: url("catalog.sqlite-journal"), encoding: .utf8), "old journal")
+    }
+
     func testAFailedSwapWithNoCatalogBeforeIsAPlainFailure() async throws {
         try await makeCatalog(at: url("good.sqlite"), photos: 1)
         try CatalogDatabase.stageRestore(from: url("good.sqlite"), into: dir)

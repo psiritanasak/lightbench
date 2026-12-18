@@ -624,14 +624,17 @@ final class CatalogModel: ObservableObject {
                     let saved = await MainActor.run { self?.folderBookmarks ?? [:] }
                     resolved = Self.resolveAll(saved)
                 }
+                // Taken BEFORE the catalog is published: a restored or repaired catalog replaced the one the Smart Preview wanted set was
+                // written for, and nothing (a Finder open, a drop, a watched folder) may add new-catalog ids that the clearing then erases.
+                let restoreReport = CatalogRestoreReportStore.shared.take()
                 await MainActor.run {
                     self?.database = database
+                    if Self.replacedCatalog(by: restoreReport) { self?.forgetSmartPreviewWantedSet() }
                     if !resolved.isEmpty { self?.activateKnownFolders(resolved: resolved) }
                     self?.openSettled = true
                 }
                 await self?.refresh()
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startWatchedFolders() } }
-                let restoreReport = CatalogRestoreReportStore.shared.take()
                 if let report = restoreReport {
                     await MainActor.run { self?.catalogFeedback = report.feedback }
                 }
@@ -1880,6 +1883,7 @@ final class CatalogModel: ObservableObject {
         selectedPhotoIDs.remove(id)
         if !photo.isVirtualCopy { selectedPhotoIDs.subtract(removedCopyIDs) } // the cascade took the copies; they must not stay selected
         // The cascaded copies joined the master's collections, so their memberships (and per-photo maps) go with it.
+        withWantedSet { $0.remove([id]) } // a removed photo is no longer wanted by the Smart Preview catch-up
         for removedID in removedCopyIDs.union([id]) {
             membershipsByPhotoID.removeValue(forKey: removedID)
             keywordIDsByPhotoID.removeValue(forKey: removedID)

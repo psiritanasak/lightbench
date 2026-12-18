@@ -32,6 +32,8 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let toolPanelOpenSections = "prefs.v1.toolPanelOpenSections"
         static let pasteSyncGroups = "prefs.v1.pasteSyncGroups"
         static let watchedFolderPaths = "prefs.v1.watchedFolderPaths"
+        static let smartPreviewWanted = "prefs.v1.smartPreviewWanted"
+        static let smartPreviewFailures = "prefs.v1.smartPreviewFailures"
         static let smartPreviewsBuildOnImport = "prefs.v1.smartPreviewsBuildOnImport"
         static let smartPreviewLongEdge = "prefs.v1.smartPreviewLongEdge"
         static let smartPreviewCapMegabytes = "prefs.v1.smartPreviewCapMegabytes"
@@ -111,6 +113,20 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var watchedFolderPaths: [String] {
         get { WatchedFolderSet.normalized(defaults.stringArray(forKey: Key.watchedFolderPaths) ?? []) }
         nonmutating set { defaults.set(WatchedFolderSet.normalized(newValue), forKey: Key.watchedFolderPaths) }
+    }
+
+    /// Smart Previews: the owner ids an automatic build was asked for and has not finished, and the permanent decode failures
+    /// (`SmartPreviewWantedSet`). Stored as strings; entries of the wrong shape are ignored, a value of the wrong type reads as empty.
+    var smartPreviewWantedSet: SmartPreviewWantedSet {
+        get {
+            SmartPreviewWantedSet(
+                wanted: (defaults.stringArray(forKey: Key.smartPreviewWanted) ?? []).compactMap { Int64($0) },
+                failures: defaults.stringArray(forKey: Key.smartPreviewFailures) ?? [])
+        }
+        nonmutating set {
+            defaults.set(newValue.wanted.map(String.init), forKey: Key.smartPreviewWanted)
+            defaults.set(newValue.failures, forKey: Key.smartPreviewFailures)
+        }
     }
 
     /// Editor: the names (`AdjustSection` raw values) of the open Edit-tab sections. nil = never stored (the panel then opens Light and Color);

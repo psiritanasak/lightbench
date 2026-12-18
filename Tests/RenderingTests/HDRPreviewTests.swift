@@ -85,8 +85,8 @@ final class HDRPreviewTests: XCTestCase {
 
     private func makeContext() throws -> (MTLDevice, CIContext) {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
-        // The same options `ImageRenderer.init` builds its context with.
-        return (device, CIContext(mtlDevice: device, options: [.workingColorSpace: linearSRGB, .workingFormat: CIFormat.RGBAh]))
+        // The renderer's own factory, so this is the context the real draw path uses.
+        return (device, ImageRenderer.makeContext(device: device))
     }
 
     private func half(_ h: UInt16) -> Float {
@@ -128,7 +128,7 @@ final class HDRPreviewTests: XCTestCase {
     }
 
     func testEDRModeKeepsAThreeTimesWhitePatchInTheTarget() throws {
-        // Uses the renderer's own `outputColorSpace` with a context built like the renderer's. It does not go through `draw(in:)` (needs a
+        // Uses the renderer's own `outputColorSpace` through the renderer's own context factory. It does not go through `draw(in:)` (needs a
         // drawable from a real MTKView), so it proves the colour-space half, not the presenting half.
         let (device, ctx) = try makeContext()
         let renderer = ImageRenderer(device: device)
@@ -140,7 +140,7 @@ final class HDRPreviewTests: XCTestCase {
         XCTAssertEqual(r, 3.0, accuracy: 0.05)
     }
 
-    func testSDRModeRenderIsByteIdenticalToTheOldSRGBConstant() throws {
+    func testRendererOutputSpaceInSDRModeRendersLikeAPlainSRGBSpace() throws {
         let (device, ctx) = try makeContext()
         let renderer = ImageRenderer(device: device)
         let image = gradientWithPatches()
@@ -158,6 +158,19 @@ final class HDRPreviewTests: XCTestCase {
         XCTAssertTrue(renderer.contains("var outputColorSpace: CGColorSpace { previewMode.outputColorSpace }"))
         let squashed = renderer.components(separatedBy: .whitespacesAndNewlines).joined()
         XCTAssertTrue(squashed.contains("colorSpace:outputColorSpace)"), "the final render reads the SAME property the layer tag does")
+    }
+
+    func testUpdateNSViewRefreshesTheModeAfterTheRendererAssignments() throws {
+        let view = try text("Sources/Rendering/MetalImageView.swift")
+        let body = try XCTUnwrap(view.components(separatedBy: "func updateNSView").last?.components(separatedBy: "func makeCoordinator").first)
+        let refreshes = body.components(separatedBy: "refreshHDRMode()").count - 1
+        XCTAssertEqual(refreshes, 2, "one per branch (unchanged early return, and the changed path)")
+        let assign = try XCTUnwrap(body.range(of: "renderer.panOffset = panOffset"))
+        let lastRefresh = try XCTUnwrap(body.range(of: "refreshHDRMode()", options: .backwards))
+        XCTAssertLessThan(assign.lowerBound, lastRefresh.lowerBound, "the changed path refreshes after copying the new image/edit state")
+        let refresh = try XCTUnwrap(view.components(separatedBy: "func refreshHDRMode").last?.components(separatedBy: "var potentialEDR").first)
+        XCTAssertTrue(refresh.contains("setNeedsDisplay(bounds)") && refresh.contains("draw()"), "a flip queues a display AND draws (deliberately twice)")
+        XCTAssertTrue(body.contains("if !flipped { nsView.setNeedsDisplay"), "a flip queues its own display, so updateNSView does not add another")
     }
 
     func testMetalImageViewWiresTheSwitchAndTheScreenNotifications() throws {

@@ -67,6 +67,8 @@ final class SmartPreviewsCenter {
     var catchUpDone = false
     /// Photos one launch may hand to the queue (tests lower it to prove the rotation).
     var catchUpLimit = SmartPreviewCatchUp.maxPhotosPerLaunch
+    /// How long a coalesced wanted-set write waits (tests shorten it so they poll instead of sleeping past a fixed timer).
+    var wantedPersistDelayNanoseconds: UInt64 = 1_000_000_000
     /// Owner ids the launch catch-up handed to the queue and that have not started yet: only THEIR unreachable originals are not reported
     /// (they stay wanted). A job takes its id out when it starts; a manual build of the id, a run's end and Stop clear them.
     var catchUpOwnerIDs = Set<Int64>()
@@ -609,8 +611,9 @@ extension CatalogModel {
         case .immediate: flushWantedSet()
         case .coalesced:
             guard smartPreviews.wantedPersistTask == nil else { return }
+            let delay = smartPreviews.wantedPersistDelayNanoseconds
             smartPreviews.wantedPersistTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: delay)
                 guard !Task.isCancelled else { return }
                 self?.flushWantedSet()
             }

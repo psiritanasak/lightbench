@@ -1,9 +1,8 @@
-<!-- TO RESOLVE BEFORE PUBLISHING: (1) the Intel/Rosetta sentence near the top ("compiled ... not run") must be updated if a Rosetta launch is done, or kept as is; (2) delete this comment and the DRAFT marker in the title. -->
-# Lightbench 1.6.0 (DRAFT: not released, nothing here is tagged or published)
+# Lightbench 1.6.0
 
 Everything in 1.5.0, plus the items below. Your original files are still never modified (the one deliberate exception is the explicit, confirmed "Move to Trash"), and nothing is uploaded.
 
-Requires macOS 14 or later. This build is **universal**: it contains both Apple silicon (arm64) and Intel (x86_64) code (1.5.0 was arm64 only). The Intel slice was **compiled and checked with `lipo`, but not run**: not on an Intel Mac, and not under Rosetta 2 for this release [UPDATE if a Rosetta launch is done before release; 1.0.0 had one]. It has only been used on an Apple silicon Mac.
+Requires macOS 14 or later. This build is **universal**: it contains both Apple silicon (arm64) and Intel (x86_64) code (1.5.0 was arm64 only). The Intel slice was **compiled and checked with `lipo`, but not run**: not on an Intel Mac, and not under Rosetta 2 for this release. It has only been used on an Apple silicon Mac.
 
 ## Installing this build (unsigned)
 This download is **not notarized**, so macOS blocks the first launch.
@@ -35,6 +34,15 @@ The catalog format is unchanged since 1.5.0 (no new migration), so your library 
 **Zoom while cropping**
 - On the Crop tab, **Z** zooms the picture while the crop overlay follows it.
 
+**HDR on screen and in files (new, opt-in, NOT verified on an HDR display)**
+- **HDR preview**: Preferences ▸ Editor ▸ **HDR preview** (off by default, available only when your display reports HDR headroom) lets the Editor show highlights above white. Turning it off restores the ordinary look exactly.
+- **HDR gain map export**: the Export **Dynamic range** row also offers **HDR gain map (SDR compatible)** for rendered **HEIC and JPEG**: an ordinary SDR picture plus an HDR gain map, so HDR-aware apps (for example Photos) should show highlights above white on an HDR display and other apps should show the normal SDR picture. It appears only where the system passes a test encode (macOS 15 or later). Not combined with a file-size limit.
+
+**Safer catalog**
+- **Catalog health and repair**: File ▸ **Check Catalog Health…** (also a quiet daily check) finds a damaged catalog; a **Repair Catalog** sheet can restore a backup or recover what is readable into a fresh catalog, always keeping the old one. If the catalog cannot be opened at all, the Library now says so and offers Restore, Repair and Show in Finder.
+- **Background Tasks** (Library ▸ Background Tasks…): see and pause or stop Smart Previews, the metadata scan, and face and duplicate scans; automatic work is held in Low Power Mode, under serious heat, or when you choose Pause all (work you start yourself is never held).
+- **Smart Previews catch-up**: previews that were held or never built are built at the next launch (only with build-on-import on); Stop and Pause do not survive a relaunch.
+
 **Smaller changes**
 - Sheets never grow wider than their window, the Export, People, Duplicates and Recently Deleted sheets fit the default window with their buttons visible, and the main window now has a minimum content height of 412 pt.
 - Export errors for AVIF/WebP name the photo.
@@ -44,7 +52,8 @@ The catalog format is unchanged since 1.5.0 (no new migration), so your library 
 
 ## Good to know
 - **Checked on screen** (test builds, scratch photos): AVIF export; the Export, People, Duplicates and Recently Deleted sheets keeping their buttons visible at the default window, and Duplicates (with a populated list), (empty) People and Recently Deleted at 900 x 412; folder-mode tethering; the queued sidebar Rename; Relocate Folder on a scratch folder tree; the core paths of Zoom while cropping (Z in and out, handle drags and the picture's pan with the overlay following, Rotate Right at 200%).
-- **Not checked:** WebP and AVIF files opened in other apps; populated People and Recently Deleted lists at the narrow window; HDR export (neither on screen nor on an HDR display, nor opened in other apps); Focus stacking on real photographs (synthetic frames only; a fixture with only fine detail failed to align frames two focus steps apart); camera-mode tethering (never run against a camera); on the Crop tab: Space + drag, arrow-key pan, scroll and pinch zoom, corner handles in a narrow pane; a sheet does not follow a resize of its window while it is open.
+- **Not checked:** WebP and AVIF files opened in other apps; populated People and Recently Deleted lists at the narrow window; HDR export, the HDR preview and the HDR gain map export (none checked on an HDR display or opened in other apps); Focus stacking on real photographs (synthetic frames only; a fixture with only fine detail failed to align frames two focus steps apart); camera-mode tethering (never run against a camera); on the Crop tab: Space + drag, arrow-key pan, scroll and pinch zoom, corner handles in a narrow pane; a sheet does not follow a resize of its window while it is open.
 - Zoom while cropping, known limit: with no crop yet and zoom above 100% a plain drag does nothing (pan with Space + drag or the arrow keys).
+- Checked on screen in test builds with scratch data: the open-failed screen and Repair sheet (Recover What Is Readable, Restore, Quit Now), the Background Tasks popover (Pause, Resume, Stop, Pause all). Not checked: Low Power Mode and heat holds, the Smart Previews catch-up on screen, camera tethering.
 - Intel: see the line at the top; nothing was tested on an Intel GPU, on macOS 14, or for speed.
 - Everything listed under "Good to know" in the earlier notes still applies (RAW tested with Nikon D610 files only, slow Clarity + Dehaze on very large images, little real-world testing of panorama and 3+ frame HDR merges).

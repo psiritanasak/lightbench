@@ -2,7 +2,8 @@ import Foundation
 
 /// Launch catch-up for Smart Previews. It covers ONLY what an AUTOMATIC build was asked to do and did not finish: the owners in the
 /// persisted WANTED set (`SmartPreviewWantedSet`). An owner enters the set when an automatic build is queued, held or deferred, and leaves
-/// it when its preview is built, found current, permanently fails, is discarded, or its photo is gone. A library that merely lacks previews
+/// it when its preview is built, found current, permanently fails, is discarded, or its photo is gone (a photo removed from the catalog
+/// leaves at once; one that vanished some other way, e.g. moved to the Trash, leaves at the next launch's 'photo gone' rule). A library that merely lacks previews
 /// is never backfilled, and Discard / Delete All are never undone by a relaunch.
 /// Pure: the model gathers the facts. The build queue stays the last judge (it re-stats the original and skips a current preview).
 
@@ -65,6 +66,15 @@ struct SmartPreviewWantedSet: Equatable, Sendable {
 
     func hasFailure(owner: Int64) -> Bool { failures.contains { $0.hasPrefix("\(owner)|") } }
     func failureKeys(owner: Int64) -> [String] { failures.filter { $0.hasPrefix("\(owner)|") } }
+    /// Every remembered failure key by owner, built in ONE pass (a per-owner lookup over a long list is quadratic).
+    func failureKeysByOwner() -> [Int64: [String]] {
+        var result: [Int64: [String]] = [:]
+        for key in failures {
+            guard let bar = key.firstIndex(of: "|"), let owner = Int64(key[key.startIndex..<bar]) else { continue }
+            result[owner, default: []].append(key)
+        }
+        return result
+    }
     mutating func dropFailures(owner: Int64) { failures.removeAll { $0.hasPrefix("\(owner)|") } }
 }
 
@@ -84,8 +94,6 @@ enum SmartPreviewCatchUp {
         var build: [Photo] = []
         /// Wanted ids to forget now: the photo is gone, or already has a valid preview.
         var resolved: [Int64] = []
-        /// A cap is set and leaves no room: nothing is built this launch (quietly), the ids stay wanted.
-        var budgetExhausted = false
     }
 
     /// How many more previews fit under the cap's headroom. `Int.max` without a cap; never negative.
@@ -118,9 +126,6 @@ enum SmartPreviewCatchUp {
             if validPreviewOwnerIDs.contains(owner) || failureSkipOwnerIDs.contains(owner) { plan.resolved.append(owner); continue }
             if offlinePhotoIDs.contains(owner) { continue }
             if plan.build.count < allowed { plan.build.append(photo) }
-        }
-        plan.budgetExhausted = budget <= 0 && wanted.contains { id in
-            byID[id] != nil && !validPreviewOwnerIDs.contains(id) && !failureSkipOwnerIDs.contains(id) && !offlinePhotoIDs.contains(id)
         }
         return plan
     }

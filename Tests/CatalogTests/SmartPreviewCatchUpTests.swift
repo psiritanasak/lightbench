@@ -78,9 +78,7 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         XCTAssertEqual(built(plan(wanted: [1, 2, 3], limit: 1)), [1])
         let none = plan(wanted: [1, 2], budget: 0)
         XCTAssertEqual(built(none), [])
-        XCTAssertTrue(none.budgetExhausted)
-        XCTAssertFalse(plan(wanted: [1], valid: [1], budget: 0).budgetExhausted, "nothing left to build: not an exhausted budget")
-        XCTAssertFalse(plan(wanted: [1], budget: 5).budgetExhausted)
+        XCTAssertTrue(none.resolved.isEmpty, "no room is not a reason to forget the ids")
     }
 
     func testBudgetFromCapUsedAndAverageSize() {
@@ -129,17 +127,17 @@ final class SmartPreviewCatchUpTests: XCTestCase {
     }
 
     func testQuietSummaryHidesOnlyUnreachableOriginals() {
-        func state(offline: Int, failed: [String]) -> SmartPreviewQueueState {
+        func state(offline: Int, failed: [String], quiet: Bool = false) -> SmartPreviewQueueState {
             var state = SmartPreviewQueueState()
             let targets = (0..<(offline + failed.count)).map { SmartPreviewTarget(ownerID: Int64($0 + 1), path: "/p/\($0)", filename: "\($0)") }
             state.enqueue(targets)
-            for _ in 0..<offline { _ = state.next(); state.finish(.originalUnavailable) }
+            for _ in 0..<offline { _ = state.next(); state.finish(quiet ? .originalUnavailableQuiet : .originalUnavailable) }
             for message in failed { _ = state.next(); state.finish(.failed(message)) }
             return state
         }
         XCTAssertEqual(SmartPreviewFeedback.summary(state(offline: 2, failed: []), automatic: true)?.kind, .incomplete, "the normal automatic run reports it")
-        XCTAssertNil(SmartPreviewFeedback.summary(state(offline: 2, failed: []), automatic: true, quietUnavailable: true))
-        let real = SmartPreviewFeedback.summary(state(offline: 2, failed: ["bad"]), automatic: true, quietUnavailable: true)
+        XCTAssertNil(SmartPreviewFeedback.summary(state(offline: 2, failed: [], quiet: true), automatic: true))
+        let real = SmartPreviewFeedback.summary(state(offline: 2, failed: ["bad"], quiet: true), automatic: true)
         XCTAssertEqual(real?.kind, .incomplete, "a real failure still alerts")
         XCTAssertFalse(real?.message.contains("offline") ?? true)
     }
@@ -424,6 +422,185 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         try await waitUntilIdle(changed)
     }
 
+    // MARK: Review fixes
+
+    private func removedPhotos(_ count: Int, prefix: String) async throws -> [Photo] {
+        let urls = try (0..<count).map { try writeJPEG("\(prefix)\($0).jpg") }
+        let before = Set(try await db.allPhotos().compactMap(\.id))
+        _ = try await db.importPhotos(at: urls)
+        let fresh = try await db.allPhotos().filter { !before.contains($0.id ?? -1) }.sorted { $0.filename < $1.filename }
+        for photo in fresh { try FileManager.default.removeItem(atPath: photo.path) }
+        return fresh
+    }
+
+    func testAnImportsUnavailableOriginalIsStillReportedWhileACatchUpRuns() async throws {
+        let owned = try await removedPhotos(1, prefix: "owned")
+        let imported = try await removedPhotos(1, prefix: "import")
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        catalog.withWantedSet { $0.add(owned.compactMap(\.id)) }
+        let next = relaunch()
+        let count = await next.runSmartPreviewCatchUp()
+        XCTAssertEqual(count, 1)
+        // Same queue run (the worker has not started): a build-on-import of a photo whose original is gone.
+        XCTAssertEqual(next.buildSmartPreviews(for: imported, automatic: true), 1)
+        try await waitUntilIdle(next)
+        let message = try XCTUnwrap(next.postedFeedback.first?.message, "the import's unreachable original must be reported")
+        XCTAssertTrue(message.contains("1 skipped"), "only the import's photo counts, not the catch-up's: \(message)")
+        XCTAssertTrue(Set(owned.compactMap(\.id)).isSubset(of: next.smartPreviewWantedSet.wanted), "the catch-up's photo stays wanted")
+    }
+
+    func testAManualBuildJoiningACatchUpRunIsReportedAndLaterImportsAreNotSilenced() async throws {
+        let lost = try await removedPhotos(2, prefix: "lost")
+        let later = try await removedPhotos(1, prefix: "later")
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        catalog.withWantedSet { $0.add(lost.compactMap(\.id)) }
+        let next = relaunch()
+        let count = await next.runSmartPreviewCatchUp()
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(next.smartPreviews.catchUpOwnerIDs.count, 2)
+        next.buildSmartPreviews(for: [lost[1]], automatic: false) // the user asks for one of them by hand: joins the run, which is now manual
+        XCTAssertEqual(next.smartPreviews.catchUpOwnerIDs, Set(lost.prefix(1).compactMap(\.id)), "the manually asked id is no longer quiet")
+        try await waitUntilIdle(next)
+        let first = try XCTUnwrap(next.postedFeedback.map(\.message).first { $0.contains("skipped") }, "the manually asked photo is reported")
+        XCTAssertTrue(first.contains("1 skipped"), first)
+        XCTAssertTrue(next.smartPreviews.catchUpOwnerIDs.isEmpty, "cleared when the run ends")
+        // A later build-on-import in the same session reports its unreachable original.
+        next.postedFeedback.removeAll()
+        XCTAssertEqual(next.buildSmartPreviews(for: later, automatic: true), 1)
+        try await waitUntilIdle(next)
+        XCTAssertFalse(next.postedFeedback.isEmpty, "not silenced by an earlier catch-up")
+    }
+
+    func testStopClearsTheCatchUpOwnership() async throws {
+        let lost = try await removedPhotos(2, prefix: "stop")
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        catalog.withWantedSet { $0.add(lost.compactMap(\.id)) }
+        let next = relaunch()
+        _ = await next.runSmartPreviewCatchUp()
+        next.cancelSmartPreviews()
+        XCTAssertTrue(next.smartPreviews.catchUpOwnerIDs.isEmpty)
+        try await waitUntilIdle(next)
+    }
+
+    func testADiscardDuringTheCatchUpsAwaitsIsNotUndone() async throws {
+        try await importTwo()
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        let photos = try await db.allPhotos().sorted { $0.filename < $1.filename }
+        let ids = photos.compactMap(\.id)
+        // A remembered failure for the first photo makes the detached scan stat it: the closure holds the scan so the discard lands inside it.
+        catalog.withWantedSet { $0.add(ids); $0.recordFailure(SmartPreviewWantedSet.failureKey(owner: ids[0], size: 1, mtime: 1)) }
+        let next = relaunch()
+        next.smartPreviews.statOriginal = { path in
+            Thread.sleep(forTimeInterval: 0.5)
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+            return ((attributes?[.size] as? Int64) ?? 0, 0)
+        }
+        let run = Task { await next.runSmartPreviewCatchUp() }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        await next.discardSmartPreviews(for: [photos[0]])
+        let count = await run.value
+        XCTAssertEqual(count, 1, "the discarded photo is not enqueued")
+        XCTAssertEqual(next.smartPreviewWantedSet.wanted, [ids[1]])
+        try await waitUntilIdle(next)
+        let rows = await previews()
+        XCTAssertEqual(rows.map(\.photoId), [ids[1]])
+    }
+
+    func testTheCatchUpStopsIfBuildOnImportWasSwitchedOffMeanwhile() async throws {
+        try await importTwo()
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        let ids = try await db.allPhotos().compactMap(\.id)
+        catalog.withWantedSet { $0.add(ids); $0.recordFailure(SmartPreviewWantedSet.failureKey(owner: ids[0], size: 1, mtime: 1)) }
+        let next = relaunch()
+        next.smartPreviews.statOriginal = { _ in Thread.sleep(forTimeInterval: 0.5); return (0, 0) }
+        let run = Task { await next.runSmartPreviewCatchUp() }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        next.preferences.smartPreviewsBuildOnImport = false
+        let count = await run.value
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(next.smartPreviewWantedSet.wanted.count, 2)
+    }
+
+    func testAReplacedCatalogForgetsBothStoredLists() async throws {
+        catalog.withWantedSet { $0.add([1, 2]); $0.recordFailure("1|2|3") }
+        XCTAssertFalse(AppPreferences(defaults: defaults).smartPreviewWantedSet.wanted.isEmpty)
+        catalog.forgetSmartPreviewWantedSet()
+        XCTAssertEqual(AppPreferences(defaults: defaults).smartPreviewWantedSet, SmartPreviewWantedSet())
+        XCTAssertEqual(catalog.smartPreviewWantedSet, SmartPreviewWantedSet())
+        XCTAssertEqual(relaunch().smartPreviewWantedSet, SmartPreviewWantedSet())
+    }
+
+    func testFailureKeysByOwnerMatchesPerOwnerLookup() {
+        let set = SmartPreviewWantedSet(wanted: [], failures: ["1|10|20", "2|1|1", "1|11|21", "junk"])
+        let byOwner = set.failureKeysByOwner()
+        XCTAssertEqual(byOwner[1], set.failureKeys(owner: 1))
+        XCTAssertEqual(byOwner[2], set.failureKeys(owner: 2))
+        XCTAssertNil(byOwner[3])
+    }
+
+    func testPerJobOutcomesCoalesceTheirWritesUntilTheTimerOrTheRunEnd() async throws {
+        try await importTwo()
+        let photos = try await db.allPhotos()
+        let ids = photos.compactMap(\.id)
+        let stored = { AppPreferences(defaults: self.defaults).smartPreviewWantedSet.wanted }
+        catalog.withWantedSet { $0.add(ids) }
+        XCTAssertEqual(stored(), ids)
+        catalog.withWantedSet(persist: .coalesced) { $0.remove([ids[0]]) }
+        XCTAssertEqual(catalog.smartPreviewWantedSet.wanted, [ids[1]], "in memory at once")
+        XCTAssertEqual(stored(), ids, "the stored set is unchanged right after the job")
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertEqual(stored(), [ids[1]], "written by the timer, no run end needed")
+
+        // forget cancels a pending timer: nothing is written after it.
+        catalog.withWantedSet { $0.add([ids[0]]) }
+        catalog.withWantedSet(persist: .coalesced) { $0.remove([ids[1]]) }
+        catalog.forgetSmartPreviewWantedSet()
+        XCTAssertNil(catalog.smartPreviews.wantedPersistTask, "forget drops the pending timer")
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertEqual(stored(), [], "the stale timer did not write the old set back")
+        XCTAssertEqual(catalog.smartPreviewWantedSet, SmartPreviewWantedSet())
+    }
+
+    func testARunEndFlushesCoalescedWrites() async throws {
+        try await importTwo()
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        let photos = try await db.allPhotos()
+        catalog.buildSmartPreviews(for: photos, automatic: true)
+        try await waitUntilIdle(catalog)
+        XCTAssertTrue(AppPreferences(defaults: defaults).smartPreviewWantedSet.wanted.isEmpty, "flushed at the run's end")
+    }
+
+    func testAHeldCatchUpKeepsItsQuietIdsWhenAnotherRunEndsBeforeTheRelease() async throws {
+        let lost = try await removedPhotos(2, prefix: "held")
+        try await importTwo()
+        let other = Array(try await db.allPhotos().filter { photo in !lost.contains { $0.id == photo.id } }.prefix(1))
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        catalog.withWantedSet { $0.add(lost.compactMap(\.id)) }
+        let next = relaunch()
+        let power = FakePower()
+        next.backgroundWork.startMonitoring(provider: power)
+        defer { next.backgroundWork.stopMonitoring() }
+        power.emit(PowerSnapshot(lowPowerMode: true, thermal: .nominal))
+        let count = await next.runSmartPreviewCatchUp()
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(next.backgroundWork.heldBuilds.count, 1)
+        // A manual build of another photo runs and finishes while the catch-up is held.
+        next.buildSmartPreviews(for: other, automatic: false)
+        try await waitUntilIdle(next)
+        XCTAssertEqual(next.smartPreviews.catchUpOwnerIDs, Set(lost.compactMap(\.id)), "still owned: the held catch-up has not run")
+        next.postedFeedback.removeAll()
+        power.emit(PowerSnapshot()) // release: the catch-up replays
+        try await waitUntilIdle(next)
+        XCTAssertTrue(next.postedFeedback.isEmpty, "no alert for the catch-up's offline originals: \(next.postedFeedback)")
+        XCTAssertEqual(Set(next.smartPreviewWantedSet.wanted), Set(lost.compactMap(\.id)))
+    }
+
+    func testAFailedRestoreDoesNotClearTheSetButARestoredOneDoes() {
+        XCTAssertFalse(CatalogModel.replacedCatalog(by: .failed("x")))
+        XCTAssertFalse(CatalogModel.replacedCatalog(by: nil))
+        XCTAssertTrue(CatalogModel.replacedCatalog(by: .restored(photoCount: 3)))
+    }
+
     // MARK: Source pins
 
     private func source(_ path: String) throws -> String {
@@ -433,11 +610,12 @@ final class SmartPreviewCatchUpTests: XCTestCase {
 
     func testSourcePins() throws {
         let model = try source("Sources/UI/CatalogModel+SmartPreviews.swift")
-        XCTAssertTrue(model.contains("return buildSmartPreviews(for: plan.build, automatic: true)"), "automatic, or the policy hold is bypassed")
+        XCTAssertTrue(model.contains("return buildSmartPreviews(for: build, automatic: true, catchUp: true)"), "automatic, or the policy hold is bypassed")
+        XCTAssertFalse(model.contains("catchUpQuiet"), "quiet belongs to the handed-over photos, not to a run")
         XCTAssertTrue(model.contains("guard !center.catchUpDone, preferences.smartPreviewsBuildOnImport"))
         XCTAssertTrue(model.contains("if automatic { withWantedSet { $0.add(targets.map(\\.ownerID)) } }"))
         XCTAssertTrue(model.contains("withWantedSet { $0.removeAll() }"), "Delete All clears the set")
-        XCTAssertTrue(model.contains("quietUnavailable: quiet"))
+        XCTAssertTrue(model.contains("return quiet ? .originalUnavailableQuiet : .originalUnavailable"))
         let start = try XCTUnwrap(model.range(of: "func startSmartPreviews"))
         let body = String(model[start.lowerBound...])
         let refresh = try XCTUnwrap(body.range(of: "await self.refreshSmartPreviewSnapshot()"))
@@ -445,6 +623,10 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         let catchUp = try XCTUnwrap(body.range(of: "await self.runSmartPreviewCatchUp()"))
         XCTAssertTrue(refresh.lowerBound < cap.lowerBound && cap.lowerBound < catchUp.lowerBound)
         let catalogModel = try source("Sources/UI/CatalogModel.swift")
+        XCTAssertTrue(catalogModel.contains("if Self.replacedCatalog(by: restoreReport) { self?.forgetSmartPreviewWantedSet() }"), "a FAILED restore keeps the old catalog")
+        let forget = try XCTUnwrap(catalogModel.range(of: "self?.forgetSmartPreviewWantedSet()"))
+        let settled = try XCTUnwrap(catalogModel.range(of: "self?.openSettled = true"))
+        XCTAssertTrue(forget.lowerBound < settled.lowerBound, "cleared before anything can add new-catalog ids")
         XCTAssertFalse(catalogModel.contains("runSmartPreviewCatchUp"), "init never calls it: it cannot delay openSettled")
         XCTAssertTrue(catalogModel.contains("if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startSmartPreviews"))
         let prefs = try source("Sources/UI/PreferencesView.swift")

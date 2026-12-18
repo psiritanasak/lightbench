@@ -92,6 +92,8 @@ struct SmartPreviewQueueState: Equatable, Sendable {
         case built
         case alreadyCurrent
         case originalUnavailable
+        /// An unreachable original of a photo the launch catch-up handed over: counted, never reported (it stays wanted until reachable).
+        case originalUnavailableQuiet
         case failed(String)
     }
 
@@ -103,12 +105,13 @@ struct SmartPreviewQueueState: Equatable, Sendable {
     private(set) var built = 0
     private(set) var alreadyCurrent = 0
     private(set) var unavailable = 0
+    private(set) var quietUnavailable = 0
     private(set) var failures: [String] = []
     private(set) var wasCancelled = false
     /// Jobs dropped by `cancel` that had not started.
     private(set) var droppedByCancel = 0
 
-    var completed: Int { built + alreadyCurrent + unavailable + failures.count }
+    var completed: Int { built + alreadyCurrent + unavailable + quietUnavailable + failures.count }
     var isBusy: Bool { phase != .idle }
     var isPaused: Bool { phase == .paused }
 
@@ -148,6 +151,7 @@ struct SmartPreviewQueueState: Equatable, Sendable {
         case .built: built += 1
         case .alreadyCurrent: alreadyCurrent += 1
         case .originalUnavailable: unavailable += 1
+        case .originalUnavailableQuiet: quietUnavailable += 1
         case .failed(let message): failures.append(message)
         }
         // Idle whenever nothing is left, running or paused: a pause during the last job must not leave a stuck "paused" queue.
@@ -183,6 +187,7 @@ struct SmartPreviewQueueState: Equatable, Sendable {
         built = 0
         alreadyCurrent = 0
         unavailable = 0
+        quietUnavailable = 0
         failures = []
         wasCancelled = false
         droppedByCancel = 0
@@ -432,18 +437,18 @@ enum SmartPreviewFeedback {
     static let title = "Smart Previews"
 
     /// One result for a finished run. `automatic` (build-on-import) stays silent on plain success but never hides a problem.
-    /// `quietUnavailable` (the launch catch-up's run): originals that are offline or cannot be read are neither counted as not written nor
-    /// mentioned (they stay wanted until reachable); only real build failures and a stop can alert.
-    static func summary(_ state: SmartPreviewQueueState, automatic: Bool, quietUnavailable: Bool = false) -> Feedback? {
-        let notWritten = (quietUnavailable ? 0 : state.unavailable) + state.failures.count
+    /// `state.quietUnavailable` (jobs the launch catch-up handed over whose original is offline): neither counted as not written nor
+    /// mentioned (they stay wanted until reachable); `state.unavailable` (every other job) is reported exactly as before.
+    static func summary(_ state: SmartPreviewQueueState, automatic: Bool) -> Feedback? {
+        let notWritten = state.unavailable + state.failures.count
         let kind = FeedbackClassifier.batch(
-            written: state.built, unchanged: state.alreadyCurrent + (quietUnavailable ? state.unavailable : 0), notWritten: notWritten,
+            written: state.built, unchanged: state.alreadyCurrent + state.quietUnavailable, notWritten: notWritten,
             caveats: state.wasCancelled ? 1 : 0)
         if automatic, kind == .done || kind == .nothingToDo { return nil }
         var parts: [String] = []
         if state.built > 0 { parts.append("Built \(state.built) Smart Preview\(state.built == 1 ? "" : "s").") }
         if state.alreadyCurrent > 0 { parts.append("\(state.alreadyCurrent) already up to date.") }
-        if state.unavailable > 0, !quietUnavailable {
+        if state.unavailable > 0 {
             parts.append("\(state.unavailable) skipped because the original is offline or cannot be read.")
         }
         if !state.failures.isEmpty {

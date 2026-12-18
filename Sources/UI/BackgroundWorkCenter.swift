@@ -13,7 +13,7 @@ import Foundation
 ///   once. Across a QUIT the in-memory list is lost, but every automatic build is also
 ///   remembered in a small persisted WANTED set (`SmartPreviewWantedSet`); with 'Build Smart Previews on import' ON the next launch's catch-up
 ///   (`runSmartPreviewCatchUp`) builds only those, as an automatic build (held again if the policy says so). It never backfills a library
-///   and never rebuilds what the user discarded; a cache cap can leave it no room; the camera-data scan simply runs again at the next launch.
+///   and never rebuilds what the user discarded; Stop and a pause by hand are not remembered either, so a relaunch builds what is still wanted; a cache cap can leave it no room; the camera-data scan simply runs again at the next launch.
 /// - A release resumes only what the POLICY paused (`policyOwnsSmartPreviewPause`); a pause the user made by hand stays.
 /// - Pause takes effect only between photos (a RAW render holds `RenderGate` and never sees a cancellation): the row says "Pausing…"
 ///   until the queue reports paused.

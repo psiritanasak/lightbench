@@ -21,6 +21,9 @@ struct MetalImageView: NSViewRepresentable {
     var onScrollZoom: ((CGPoint, CGFloat) -> Void)?
     /// Trackpad pinch: (pane fraction y-DOWN, incremental magnification).
     var onMagnifyZoom: ((CGPoint, CGFloat) -> Void)?
+    /// The user's opt-in for the HDR preview (default off). The view still shows SDR unless the screen's potential EDR headroom is > 1:
+    /// see `HDRPreviewPolicy.mode`.
+    var hdrPreview: Bool = false
 
     func makeNSView(context: Context) -> MTKView {
         let renderer = context.coordinator
@@ -44,7 +47,14 @@ struct MetalImageView: NSViewRepresentable {
         // a hypothetical.
         let metalLayer = view.layer as? CAMetalLayer
         assert(metalLayer != nil, "MTKView's backing layer was expected to be a CAMetalLayer")
-        metalLayer?.colorspace = renderer.outputColorSpace
+        // The layer's EDR flag and colour space are set together from the renderer's mode (`.sdr` here: sRGB, no EDR); `userWantsHDR` makes
+        // the view re-evaluate against its screen once it is in a window.
+        view.userWantsHDR = hdrPreview
+        view.potentialEDR = { [weak view] in
+            (view?.window?.screen ?? NSScreen.main)?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1
+        }
+        view.renderer = renderer
+        if let metalLayer { HDRPreviewPolicy.apply(.sdr, renderer: renderer, layer: metalLayer) }
         // D82: the renderer is reached through a weak capture, so the view -> watchdog -> closure chain holds no cycle.
         view.drawCount = { [weak renderer] in renderer?.drawCount ?? 0 }
         renderer.onInternalRedraw = { [weak view] in view?.watchdog.requested() }
@@ -68,6 +78,9 @@ struct MetalImageView: NSViewRepresentable {
     /// changing during a scroll/pan).
     func updateNSView(_ nsView: MTKView, context: Context) {
         let renderer = context.coordinator
+        // `hdrPreview` is a render-affecting input (the output colour space): it changes the mode, which redraws inside `refreshHDRMode`.
+        (nsView as? ResizingMTKView)?.userWantsHDR = hdrPreview
+        (nsView as? ResizingMTKView)?.refreshHDRMode()
         guard image !== renderer.image || editState != renderer.editState || compare != renderer.compare
             || zoomScale != renderer.zoomScale || panOffset != renderer.panOffset
         else {
@@ -116,6 +129,40 @@ private final class ResizingMTKView: MTKView {
     /// This is the standard, accepted pattern for tearing down an
     /// `NSEvent` monitor (or similar legacy-API handle) from `deinit`.
     nonisolated(unsafe) private var scrollMonitor: Any?
+
+    /// Set from `MetalImageView.hdrPreview`; `renderer` is set once in `makeNSView`.
+    var userWantsHDR = false
+    weak var renderer: ImageRenderer?
+    nonisolated(unsafe) private var screenObservers: [NSObjectProtocol] = []
+
+    /// Recomputes the preview mode from the user's switch and THIS window's screen, and when it changed applies the layer config and the
+    /// renderer's mode together and redraws. Called from `updateNSView` and from the screen-change notifications.
+    func refreshHDRMode() {
+        guard let renderer, let metalLayer = layer as? CAMetalLayer else { return }
+        let changed = HDRPreviewPolicy.refresh(userEnabled: userWantsHDR, potentialEDR: potentialEDR, renderer: renderer, layer: metalLayer)
+        guard changed else { return }
+        setNeedsDisplay(bounds)
+        // Present the new frame with the new tag now, so no frame is shown with a mismatched pair (only when there is something to draw into).
+        if window != nil, bounds.width > 0, bounds.height > 0 { draw() }
+        watchdog.requested()
+    }
+
+    /// The screen headroom source: THIS window's screen (else the main one). A property so the logic around it is testable.
+    var potentialEDR: () -> CGFloat = { 1 }
+
+    private func installScreenObservers() {
+        for observer in screenObservers { NotificationCenter.default.removeObserver(observer) }
+        screenObservers = []
+        guard let window else { return }
+        let center = NotificationCenter.default
+        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshHDRMode() }
+        }
+        screenObservers = [
+            center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main, using: refresh)
+        ]
+    }
 
     /// Set in `makeNSView`: the renderer's draw counter (see `DrawWatchdog`).
     var drawCount: () -> Int = { 0 }
@@ -171,6 +218,8 @@ private final class ResizingMTKView: MTKView {
         super.viewDidMoveToWindow()
         installScrollMonitorIfNeeded()
         installMagnifyMonitorIfNeeded()
+        installScreenObservers()
+        refreshHDRMode()
     }
 
     /// `nonisolated(unsafe)` for the same reason as `scrollMonitor` above: it is read in `deinit`, which is not main-actor isolated.
@@ -216,6 +265,7 @@ private final class ResizingMTKView: MTKView {
     }
 
     deinit {
+        for observer in screenObservers { NotificationCenter.default.removeObserver(observer) }
         if let magnifyMonitor { NSEvent.removeMonitor(magnifyMonitor) }
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)

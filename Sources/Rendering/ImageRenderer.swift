@@ -38,7 +38,12 @@ final class ImageRenderer: NSObject, MTKViewDelegate {
     /// file in Preview.app or this app's own (correctly-tagged) exported
     /// files, despite identical working/output color-space math in both
     /// paths.
-    let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    /// Derived from `previewMode` (`.sdr`, the default, is exactly the sRGB constant this property used to be), so the layer tag and the
+    /// final render read ONE value. See `HDRPreviewPolicy`.
+    var outputColorSpace: CGColorSpace { previewMode.outputColorSpace }
+
+    /// `.sdr` unless the user opted into the HDR preview AND the screen can show it (set by `MetalImageView`).
+    var previewMode: HDRPreviewMode = .sdr
 
     var image: CIImage?
     var editState: EditState = .identity

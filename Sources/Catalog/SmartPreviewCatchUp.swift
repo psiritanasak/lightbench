@@ -76,6 +76,19 @@ struct SmartPreviewWantedSet: Equatable, Sendable {
         return result
     }
     mutating func dropFailures(owner: Int64) { failures.removeAll { $0.hasPrefix("\(owner)|") } }
+
+    /// Forgets wanted ids and failure keys whose photo is no longer in the catalog (`existingIDs`). Ids that still exist are untouched, a
+    /// failure key whose owner cannot be parsed is kept (never guess), and order is preserved. Returns true when something was dropped.
+    @discardableResult
+    mutating func prune(existingIDs: Set<Int64>) -> Bool {
+        let wantedBefore = wanted.count, failuresBefore = failures.count
+        wanted.removeAll { !existingIDs.contains($0) }
+        failures.removeAll { key in
+            guard let bar = key.firstIndex(of: "|"), let owner = Int64(key[key.startIndex..<bar]) else { return false }
+            return !existingIDs.contains(owner)
+        }
+        return wanted.count != wantedBefore || failures.count != failuresBefore
+    }
 }
 
 // MARK: - The rule

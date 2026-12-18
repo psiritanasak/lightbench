@@ -4,6 +4,7 @@
 #   scripts/release.sh --check     Preflight that needs NO Apple account: builds Release (ad-hoc signed, UNIVERSAL arm64 + x86_64) and verifies what a
 #                                  shippable bundle must contain (icon, notices, version, hardened runtime, sandbox + USB entitlements, depth model,
 #                                  both architecture slices in the app and every nested binary, libwebp, every .cikernel). Run it any time.
+#   scripts/release.sh --selftest-zip  Proves the final zip gate (verify_zip) rejects AppleDouble zips and accepts a clean one. No build.
 #   scripts/release.sh --unsigned  NO paid account: runs the preflight, then zips the ad-hoc-signed app as build/unsigned/<Name>-<version>-unsigned.zip.
 #                                  Gatekeeper blocks it on other Macs until the user approves it once (macOS 15+: System Settings → Privacy &
 #                                  Security → Open Anyway; see docs/RELEASE.md). Written to build/unsigned/ so it never deletes a notarized zip.
@@ -106,6 +107,62 @@ verify_bundle() {
     echo "   size  $(du -sh "$app" | cut -f1)"
 }
 
+# Extended attributes (e.g. com.apple.TextEncoding on the compiled model's metadata.json) are packed by `ditto -c -k` as AppleDouble `._*`
+# entries; a plain `unzip`/third-party extractor turns them into real files INSIDE the sealed bundle and `codesign --verify` then fails.
+# The seal covers file contents, not xattrs, so stripping them keeps a valid signature valid. Zip with --noextattr --norsrc as well.
+strip_xattrs() { xattr -cr "$1"; }
+zip_app() { ditto -c -k --keepParent --noextattr --norsrc "$1" "$2"; }
+
+# Final gate: extract the zip with PLAIN unzip (what a non-Finder user gets) and require a clean seal and no AppleDouble entries.
+# The listing is captured first (`unzip -l | grep -q` under pipefail dies of SIGPIPE and the check could never fail); a failed listing is a failure.
+verify_zip() {
+    local zip="$1" tmp app listing hits
+    say "Zip check (plain unzip): $zip"
+    if ! listing="$(unzip -l "$zip" 2>&1)"; then bad "unzip -l failed on $zip"; return 0; fi
+    hits="$(grep -E '(^|[[:space:]/])\._|__MACOSX' <<<"$listing" || true)"
+    if [ -n "$hits" ]; then bad "zip contains AppleDouble (._*) entries"; head -5 <<<"$hits"; else ok "no ._ entries in the zip"; fi
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' RETURN
+    if ! unzip -q "$zip" -d "$tmp"; then bad "plain unzip failed on $zip"; return 0; fi
+    app="$(find "$tmp" -maxdepth 1 -name '*.app' -print -quit)"
+    if [ -n "$app" ] && codesign --verify --deep --strict "$app" 2>/dev/null; then
+        ok "plain-unzip extract passes codesign --verify --deep --strict"
+    else
+        bad "plain-unzip extract FAILS codesign --verify --deep --strict"
+        if [ -n "$app" ]; then codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | head -5 || true; fi
+    fi
+    return 0
+}
+
+# scripts/release.sh --selftest-zip: proves verify_zip fails on bad zips and passes on a clean one (no build, no Apple account).
+selftest_zip() {
+    local d fails=0 r
+    d="$(mktemp -d)"
+    trap 'rm -rf "$d"' RETURN
+    mkdir -p "$d/Fake.app/Contents/MacOS" "$d/Fake.app/Contents/Resources"
+    printf '#!/bin/sh\n' > "$d/Fake.app/Contents/MacOS/Fake"; chmod +x "$d/Fake.app/Contents/MacOS/Fake"
+    printf '{}' > "$d/Fake.app/Contents/Resources/metadata.json"
+    printf '<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Fake</string><key>CFBundleIdentifier</key><string>test.fake</string></dict></plist>' > "$d/Fake.app/Contents/Info.plist"
+    codesign --force --sign - "$d/Fake.app" 2>/dev/null
+    cp -R "$d/Fake.app" "$d/Dirty.app"
+    xattr -w com.apple.TextEncoding "utf-8;134217984" "$d/Dirty.app/Contents/Resources/metadata.json"
+    ditto -c -k --keepParent "$d/Dirty.app" "$d/xattr.zip"                          # the 1.6.0 shape: AppleDouble inside the bundle
+    mkdir "$d/top"; cp -R "$d/Fake.app" "$d/top/"; : > "$d/top/._Fake.app"
+    ( cd "$d/top" && zip -qr "$d/toplevel.zip" Fake.app ._Fake.app )                # AppleDouble outside the bundle
+    cp -R "$d/Fake.app" "$d/Clean.app"; strip_xattrs "$d/Clean.app"
+    zip_app "$d/Clean.app" "$d/clean.zip"
+    for z in xattr toplevel; do
+        FAILED=0; verify_zip "$d/$z.zip" >"$d/$z.out" 2>&1; r=$FAILED
+        cat "$d/$z.out"; [ "$r" = 1 ] && echo "   selftest ok: $z.zip is rejected" || { echo "   SELFTEST FAIL: $z.zip was accepted"; fails=1; }
+    done
+    FAILED=0; verify_zip "$d/clean.zip"; r=$FAILED
+    [ "$r" = 0 ] && echo "   selftest ok: clean.zip is accepted" || { echo "   SELFTEST FAIL: clean.zip was rejected"; fails=1; }
+    FAILED=0; verify_zip "$d/missing.zip"; r=$FAILED
+    [ "$r" = 1 ] && echo "   selftest ok: an unreadable zip is rejected" || { echo "   SELFTEST FAIL: unreadable zip accepted"; fails=1; }
+    return $fails
+}
+if [ "${1:-}" = "--selftest-zip" ]; then selftest_zip && { say "SELFTEST PASSED"; exit 0; } || { say "SELFTEST FAILED"; exit 1; }; fi
+
 say "Generating the Xcode project"
 xcodegen generate >/dev/null
 
@@ -127,8 +184,12 @@ if [ "$MODE" = "check" ] || [ "$MODE" = "unsigned" ]; then
         UOUT="build/unsigned"
         rm -rf "$UOUT"; mkdir -p "$UOUT/stage"
         ditto "$APP" "$UOUT/stage/$NAME.app"         # the bundle folder name is not part of the signature, so renaming the copy is safe
-        ditto -c -k --keepParent "$UOUT/stage/$NAME.app" "$UOUT/$NAME-$VERSION-unsigned.zip"
+        strip_xattrs "$UOUT/stage/$NAME.app"
+        codesign --verify --deep --strict "$UOUT/stage/$NAME.app" || { echo "signature broke after stripping xattrs" >&2; exit 1; }
+        zip_app "$UOUT/stage/$NAME.app" "$UOUT/$NAME-$VERSION-unsigned.zip"
         rm -rf "$UOUT/stage"
+        verify_zip "$UOUT/$NAME-$VERSION-unsigned.zip"
+        [ "$FAILED" = 0 ] || { echo "the zip failed its check (above); do not publish it" >&2; exit 1; }
         say "DONE: $UOUT/$NAME-$VERSION-unsigned.zip (NOT notarized — see docs/RELEASE.md, 'Without a paid Apple account')"
     fi
     exit 0
@@ -166,7 +227,9 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/
 NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Contents/Info.plist")"
 ZIP="$OUT/$NAME-$VERSION.zip"
 say "Notarizing (this waits for Apple, usually a few minutes)"
-ditto -c -k --keepParent "$APP" "$OUT/notarize-upload.zip"
+strip_xattrs "$APP"                                    # before the upload; the Developer ID seal covers contents, not xattrs
+codesign --verify --deep --strict "$APP"
+zip_app "$APP" "$OUT/notarize-upload.zip"
 NOTARY_OUT="$(xcrun notarytool submit "$OUT/notarize-upload.zip" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1)" || true
 echo "$NOTARY_OUT"
 # `--wait` can exit 0 even for an Invalid result: require the explicit verdict.
@@ -181,8 +244,12 @@ xcrun stapler validate "$APP"
 spctl -a -t exec -vv "$APP"
 FINAL="$OUT/$NAME.app"
 ditto "$APP" "$FINAL"                                  # ship it under the product name (the stapled ticket and signature are unaffected)
+strip_xattrs "$FINAL"                                  # last byte-level change; Gatekeeper is re-checked on the final bytes below
+xcrun stapler validate "$FINAL"
 spctl -a -t exec -vv "$FINAL"
-ditto -c -k --keepParent "$FINAL" "$ZIP"
+zip_app "$FINAL" "$ZIP"
 rm -f "$OUT/notarize-upload.zip"
+verify_zip "$ZIP"
+[ "$FAILED" = 0 ] || { echo "the zip failed its check (above); do not publish it" >&2; exit 1; }
 say "DONE: $ZIP"
 echo "Next: test it on a Mac that has never run the app (docs/RELEASE.md, 'Clean-machine test')."

@@ -68,9 +68,9 @@ struct RenameSheetView: View {
 
             HStack {
                 Text(summary).font(.caption).foregroundStyle(Theme.textSecondary)
-                if model.isLoadingDates || model.isLoadingOwners {
+                if model.isLoadingDates || model.isLoadingOwners || model.isPlanning {
                     ProgressView().controlSize(.small)
-                    Text(model.isLoadingDates ? "Reading capture dates…" : "Checking the library…")
+                    Text(model.isLoadingDates ? "Reading capture dates…" : model.isLoadingOwners ? "Checking the library…" : "Checking…")
                         .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
             }

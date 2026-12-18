@@ -97,10 +97,17 @@ final class RenameModel: ObservableObject {
     /// its Export/Enhance state); `ContentView` observes it, clears it, and acts with its own providers.
     @Published var request: Request?
 
-    @Published var isPresentingSheet = false
-    @Published var template = NamingTemplate.defaultTemplate { didSet { recomputePlan() } }
-    @Published var sequenceStartText = "1" { didSet { recomputePlan() } }
+    @Published var isPresentingSheet = false {
+        // Every way the sheet closes (Cancel, Done after apply, the sheet vanishing) drops a pending or in-flight plan build.
+        didSet { if !isPresentingSheet { cancelPlanning() } }
+    }
+    @Published var template = NamingTemplate.defaultTemplate { didSet { recomputePlan(debounced: true) } }
+    @Published var sequenceStartText = "1" { didSet { recomputePlan(debounced: true) } }
+    /// The preview. Never a plan for an older template/start/selection than the sheet's fields: it is set to nil the moment an input
+    /// changes and re-published only by the NEWEST build (see `recomputePlan`).
     @Published private(set) var plan: RenamePlan?
+    /// True from the moment an input changes (or the sheet opens) until the newest plan build has been published. Disables Rename.
+    @Published private(set) var isPlanning = false
     @Published private(set) var templateError: NamingError?
     @Published private(set) var sequenceStartMessage: String?
     @Published private(set) var isLoadingDates = false
@@ -142,9 +149,45 @@ final class RenameModel: ObservableObject {
 
     var photoCount: Int { targets.count }
 
-    /// The Rename button's enabled state: a fully-loaded, fully-clean plan and nothing in flight.
+    /// Debounce before a plan build after a template/start-number change: a by-eye convention (not measured as a threshold; the build itself
+    /// measured ~60 ms at 1,000 photos and ~250 ms at 5,000 on a local disk), so a burst of keystrokes builds once. The first plan when the
+    /// sheet opens and the rebuilds after dates / catalog owners load are NOT debounced. A seam: tests pass a different value.
+    static let defaultPlanDebounceNanoseconds: UInt64 = 150_000_000
+    private let planDebounceNanoseconds: UInt64
+
+    init(planDebounceNanoseconds: UInt64 = RenameModel.defaultPlanDebounceNanoseconds) {
+        self.planDebounceNanoseconds = planDebounceNanoseconds
+    }
+
+    /// Everything the published plan depends on, so a plan is only ever applied for the inputs it was built from.
+    struct PlanInputs: Equatable {
+        var template: String
+        var sequenceStartText: String
+        var targetIDs: [Int64?]
+        var datesRevision: Int
+        var ownersRevision: Int
+        var openPhotoPath: String?
+    }
+
+    private func currentInputs() -> PlanInputs {
+        PlanInputs(template: template, sequenceStartText: sequenceStartText, targetIDs: targets.map(\.id),
+                   datesRevision: datesRevision, ownersRevision: ownersRevision, openPhotoPath: openPhotoPath)
+    }
+
+    private var datesRevision = 0
+    private var ownersRevision = 0
+    private var plannedInputs: PlanInputs?
+    private var planGeneration = 0
+    private var planTask: Task<Void, Never>?
+
+    /// True when the published plan was built, by the newest build, for exactly the present template / start number / selection.
+    var planIsCurrent: Bool {
+        !isPlanning && plan != nil && plannedInputs == currentInputs()
+    }
+
+    /// The Rename button's enabled state: a fully-loaded, fully-clean, CURRENT plan and nothing in flight.
     var canApply: Bool {
-        (plan?.isApplicable ?? false) && !isWorking && !isLoadingDates && !isLoadingOwners
+        planIsCurrent && (plan?.isApplicable ?? false) && !isWorking && !isLoadingDates && !isLoadingOwners
     }
 
     /// Bumped by every `begin`, so a slow background read (capture dates, catalog path owners) from an
@@ -181,19 +224,24 @@ final class RenameModel: ObservableObject {
         pathOwners = [:]
         openPhotoPath = providers.openPhotoPath()
         plan = nil
+        plannedInputs = nil
+        cancelPlanning()
+        datesRevision += 1
+        ownersRevision += 1
         sheetError = nil
         isLoadingOwners = true
         let present = { [weak self] in
             guard let self, self.generation == myGeneration else { return }
             self.isPresentingSheet = true
-            self.recomputePlan()
+            self.recomputePlan(debounced: false)
             Task { [weak self] in
                 let owners = await catalog.cataloguedPathOwners()
                 await MainActor.run {
                     guard let self, self.generation == myGeneration else { return }
                     self.pathOwners = owners
                     self.isLoadingOwners = false
-                    self.recomputePlan()
+                    self.ownersRevision += 1
+                    self.recomputePlan(debounced: false)
                 }
             }
         }
@@ -267,18 +315,63 @@ final class RenameModel: ObservableObject {
         )
     }
 
-    private func recomputePlan() {
+    /// Drops any pending or in-flight plan build: its result can never be published (the generation no longer matches).
+    private func cancelPlanning() {
+        planTask?.cancel()
+        planTask = nil
+        planGeneration += 1
+        isPlanning = false
+    }
+
+    /// Validates the template and start number SYNCHRONOUSLY (cheap, and it keeps the error text in step with the fields), then builds the
+    /// plan OFF the main actor from inputs captured by value. Only the newest build is published: each call cancels the previous one and bumps
+    /// `planGeneration`, so a stale result is dropped. While a build is pending `plan` is nil and `isPlanning` is true (Rename disabled).
+    private func recomputePlan(debounced: Bool) {
         guard isPresentingSheet else { return }
+        let compiled: CompiledNamingTemplate
         switch NamingTemplate.compile(template) {
         case .failure(let error):
             templateError = error
+            cancelPlanning()
             plan = nil
+            plannedInputs = nil
             return
-        case .success(let compiled):
+        case .success(let value):
             templateError = nil
-            if compiled.usesCaptureDate { loadCaptureDatesIfNeeded() }
+            compiled = value
+            if value.usesCaptureDate { loadCaptureDatesIfNeeded() }
         }
-        plan = makePlan()
+        guard let start = parsedStart() else {
+            cancelPlanning()
+            plan = nil
+            plannedInputs = nil
+            return
+        }
+        planTask?.cancel()
+        planGeneration += 1
+        let myGeneration = planGeneration
+        let inputs = currentInputs()
+        let photos = targets
+        let dates = captureDates
+        let environment = environment()
+        let delay = debounced ? planDebounceNanoseconds : 0
+        plan = nil
+        plannedInputs = nil
+        isPlanning = true
+        planTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+                if Task.isCancelled { return }
+            }
+            let built = await Task.detached(priority: .userInitiated) {
+                RenamePlan.make(photos: photos, template: compiled, sequenceStart: start, captureDates: dates, environment: environment)
+            }.value
+            guard let self, !Task.isCancelled, self.planGeneration == myGeneration else { return }
+            self.plan = built
+            self.plannedInputs = inputs
+            self.isPlanning = false
+            self.planTask = nil
+        }
     }
 
     /// Reads every target's capture date ONCE, off the main thread, the first time a date token is used.
@@ -298,7 +391,8 @@ final class RenameModel: ObservableObject {
                 self.captureDates = dates
                 self.datesLoaded = true
                 self.isLoadingDates = false
-                self.recomputePlan()
+                self.datesRevision += 1
+                self.recomputePlan(debounced: false)
             }
         }
     }
@@ -308,6 +402,11 @@ final class RenameModel: ObservableObject {
     /// The sheet's "Rename" button. Single flight: `isWorking` flips synchronously.
     func apply() {
         guard !isWorking else { return }
+        // Second guard behind the button's disabled state: never act on a plan that is pending or was built for older inputs.
+        guard planIsCurrent, !isLoadingDates, !isLoadingOwners else {
+            sheetError = "The preview is still being checked — wait a moment, then press Rename again."
+            return
+        }
         isWorking = true
         catalog?.isRenameInProgress = true // catalog import/locate/remove refuse meanwhile
         sheetError = nil
@@ -330,7 +429,11 @@ final class RenameModel: ObservableObject {
         openPhotoPath = providers.openPhotoPath()
         let confirmed = plan
         let fresh = makePlan()
+        // `openPhotoPath` / owners just changed and `fresh` was built synchronously for the CURRENT fields: drop any keystroke-started build
+        // (it captured the old open path and would publish a plan that is never "current"), then publish this one as the current plan.
+        cancelPlanning()
         plan = fresh
+        plannedInputs = currentInputs() // built synchronously, just now, for the present inputs
         guard let fresh, fresh.isApplicable else {
             report("Things changed since the preview — review it and try again.")
             return
@@ -356,7 +459,9 @@ final class RenameModel: ObservableObject {
         openPhotoPath = providers.openPhotoPath()
         let recheck = makePlan()
         guard recheck == fresh else {
+            cancelPlanning() // same reason as above
             plan = recheck
+            plannedInputs = currentInputs()
             report("Things changed while waiting for folder access — review the preview and try again.")
             return
         }

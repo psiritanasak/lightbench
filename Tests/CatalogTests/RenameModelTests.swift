@@ -25,7 +25,7 @@ final class RenameModelTests: XCTestCase {
         db = try CatalogDatabase(inMemory: true)
         suiteName = "RenameModelTests-\(UUID().uuidString)"
         catalog = CatalogModel(database: db, defaults: UserDefaults(suiteName: suiteName)!)
-        model = RenameModel()
+        model = RenameModel(planDebounceNanoseconds: 0)
         busyReason = nil
         openPath = nil
         accessRequests = 0
@@ -71,11 +71,16 @@ final class RenameModelTests: XCTestCase {
         }
     }
 
+    /// Waits for the catalog path owners AND the (off-main, debounced) plan build to land.
+    private func settlePlan() async throws {
+        try await waitUntil("catalog path owners and the plan build") { !self.model.isLoadingOwners && !self.model.isPlanning }
+    }
+
     private func beginAndSettle(_ photos: [Photo], template: String? = nil) async throws {
         model.begin(photos: photos, catalog: catalog, providers: providers)
         if let template { model.template = template }
         // begin() fetches the catalog's path owners asynchronously; wait until that has landed.
-        try await waitUntil("catalog path owners") { !self.model.isLoadingOwners }
+        try await settlePlan()
     }
 
     private func applyAndWait() async throws {
@@ -106,6 +111,7 @@ final class RenameModelTests: XCTestCase {
         try await beginAndSettle(photos, template: "Trip_{seq:2}")
         XCTAssertEqual(model.plan?.entries.compactMap(\.newName), ["Trip_01.jpg", "Trip_02.jpg"])
         model.sequenceStartText = "10"
+        try await settlePlan()
         XCTAssertEqual(model.plan?.entries.compactMap(\.newName), ["Trip_10.jpg", "Trip_11.jpg"])
         XCTAssertTrue(model.plan?.isApplicable ?? false)
     }
@@ -117,6 +123,7 @@ final class RenameModelTests: XCTestCase {
         XCTAssertEqual(model.templateError, .unknownToken("bogus"))
         model.template = "ok_{seq}"
         XCTAssertNil(model.templateError)
+        try await settlePlan()
         XCTAssertNotNil(model.plan)
         model.sequenceStartText = "-3"
         XCTAssertNil(model.plan)
@@ -146,7 +153,118 @@ final class RenameModelTests: XCTestCase {
 
         try await beginAndSettle(photos, template: "{date}_{seq}")
         try await waitUntil("capture dates") { !self.model.isLoadingDates }
+        try await settlePlan()
         XCTAssertEqual(model.plan?.entries.first?.newName, "2024-12-25_001.jpg")
+    }
+
+    // MARK: Off-main, debounced, generation-guarded plan (D42)
+
+    /// A model whose debounce is `nanoseconds`, wired like the one `setUp` makes.
+    private func useModel(debounce nanoseconds: UInt64) {
+        model = RenameModel(planDebounceNanoseconds: nanoseconds)
+        model.acquireWriteAccess = { [unowned self] _ in
+            accessRequests += 1
+            return grantAccess ? RenameModel.WriteAccess(release: {}) : nil
+        }
+    }
+
+    func testTheOffMainPlanEqualsASynchronousMakeForTheSameInputs() async throws {
+        let photos = try await makePhotos(["a.jpg", "b.jpg", "c.jpg"])
+        openPath = path("b.jpg")
+        try await beginAndSettle(photos, template: "Trip_{seq:2}")
+        model.sequenceStartText = "7"
+        try await settlePlan()
+        let owners = await catalog.cataloguedPathOwners()
+        let compiled = try NamingTemplate.compile("Trip_{seq:2}").get()
+        let expected = RenamePlan.make(
+            photos: photos, template: compiled, sequenceStart: 7, captureDates: [:],
+            environment: RenameEnvironment(
+                fileExists: { FileManager.default.fileExists(atPath: $0) }, catalogPhotoID: { owners[$0] }, openPhotoPath: openPath)
+        )
+        XCTAssertEqual(model.plan, expected)
+        XCTAssertTrue(model.planIsCurrent)
+    }
+
+    func testWhileAPlanIsPendingThePreviewIsHiddenAndRenameIsRefused() async throws {
+        useModel(debounce: 5_000_000_000) // far longer than the test: the build stays pending
+        let photos = try await makePhotos(["a.jpg"])
+        try await beginAndSettle(photos) // the first plan is not debounced
+        XCTAssertTrue(model.planIsCurrent)
+        model.template = "new"
+        XCTAssertTrue(model.isPlanning)
+        XCTAssertNil(model.plan, "a plan for the OLD template must never be shown")
+        XCTAssertFalse(model.planIsCurrent)
+        XCTAssertFalse(model.canApply)
+
+        model.apply() // the button is disabled, but the second guard must hold too
+        XCTAssertFalse(model.isWorking)
+        XCTAssertNotNil(model.sheetError)
+        XCTAssertEqual(accessRequests, 0)
+        XCTAssertNotNil(read("a.jpg")) // nothing moved
+    }
+
+    func testAStaleBuildIsDroppedWhenANewerKeystrokeArrives() async throws {
+        useModel(debounce: 0)
+        let photos = try await makePhotos(["a.jpg", "b.jpg"])
+        try await beginAndSettle(photos)
+        model.template = "first_{seq}"
+        model.template = "second_{seq}" // same turn: the first build is cancelled / its generation is stale
+        XCTAssertNil(model.plan)
+        try await settlePlan()
+        XCTAssertEqual(model.plan?.entries.compactMap(\.newName), ["second_001.jpg", "second_002.jpg"])
+        try await Task.sleep(nanoseconds: 100_000_000) // a late stale result must not overwrite it
+        XCTAssertEqual(model.plan?.entries.compactMap(\.newName), ["second_001.jpg", "second_002.jpg"])
+        XCTAssertTrue(model.canApply)
+    }
+
+    func testABurstOfKeystrokesInsideTheDebounceBuildsTheLastTemplateOnly() async throws {
+        useModel(debounce: 150_000_000)
+        let photos = try await makePhotos(["a.jpg"])
+        try await beginAndSettle(photos)
+        for text in ["x", "xy", "xyz"] {
+            model.template = text
+            try await Task.sleep(nanoseconds: 20_000_000)
+            XCTAssertNil(model.plan)
+            XCTAssertTrue(model.isPlanning)
+        }
+        try await settlePlan()
+        XCTAssertEqual(model.plan?.entries.compactMap(\.newName), ["xyz.jpg"])
+    }
+
+    func testClosingTheSheetCancelsAPendingBuild() async throws {
+        useModel(debounce: 50_000_000)
+        let photos = try await makePhotos(["a.jpg"])
+        try await beginAndSettle(photos)
+        model.template = "later"
+        XCTAssertTrue(model.isPlanning)
+        model.cancel()
+        XCTAssertFalse(model.isPlanning)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(model.plan, "a cancelled build must not publish after the sheet closed")
+        XCTAssertFalse(model.isPlanning)
+    }
+
+    func testTypingDuringApplyLeavesTheSheetWithACurrentPlan() async throws {
+        useModel(debounce: 400_000_000) // the keystroke's build is still sleeping when apply finishes
+        let photos = try await makePhotos(["a.jpg"])
+        try await beginAndSettle(photos)
+        openPath = path("elsewhere.jpg") // apply re-reads the open photo, so its inputs change mid-apply
+        model.apply()
+        XCTAssertTrue(model.isWorking)
+        model.template = "other" // a keystroke while apply is in flight starts a build with the OLD open path
+        try await waitUntil("apply to finish") { !self.model.isWorking }
+        XCTAssertNotNil(model.sheetError) // the unconfirmed preview was refused
+        XCTAssertNotNil(read("a.jpg")) // nothing moved
+        XCTAssertTrue(model.planIsCurrent, "Rename must not stay disabled until another edit")
+    }
+
+    func testApplyStillRevalidatesAgainstTheDiskAfterAnOffMainPlan() async throws {
+        let photos = try await makePhotos(["a.jpg"])
+        try await beginAndSettle(photos, template: "new")
+        try Data("x".utf8).write(to: dir.appendingPathComponent("new.jpg")) // appears after the preview
+        try await applyAndWait()
+        XCTAssertNotNil(read("a.jpg"))
+        XCTAssertNotNil(model.sheetError)
     }
 
     // MARK: Apply
@@ -402,7 +520,7 @@ final class RenameModelTests: XCTestCase {
         model.template = "new"
         XCTAssertTrue(model.isLoadingOwners)
         XCTAssertFalse(model.canApply) // path owners not loaded yet
-        try await waitUntil("catalog path owners") { !self.model.isLoadingOwners }
+        try await settlePlan()
         XCTAssertTrue(model.canApply)
     }
 
@@ -546,7 +664,7 @@ final class RenameModelTests: XCTestCase {
         model.cancel() // re-open the sheet with the sabotaging providers installed
         model.begin(photos: photos, catalog: catalog, providers: sabotaging)
         model.template = "new"
-        try await waitUntil("catalog path owners") { !self.model.isLoadingOwners }
+        try await settlePlan()
         openPathCalls = 0
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
 

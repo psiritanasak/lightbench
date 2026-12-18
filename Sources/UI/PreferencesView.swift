@@ -11,6 +11,7 @@ final class PreferencesModel: ObservableObject {
     @Published var cullStartUnflaggedOnly: Bool { didSet { store.cullStartUnflaggedOnly = cullStartUnflaggedOnly } }
     @Published var autoReadXMPOnImport: Bool { didSet { store.autoReadXMPOnImport = autoReadXMPOnImport } }
     @Published var quickRawPreviews: Bool { didSet { store.quickRawPreviews = quickRawPreviews } }
+    @Published var hdrPreview: Bool { didSet { store.hdrPreview = hdrPreview } }
     @Published var smartPreviewsBuildOnImport: Bool { didSet { store.smartPreviewsBuildOnImport = smartPreviewsBuildOnImport } }
     @Published var smartPreviewLongEdge: Int { didSet { store.smartPreviewLongEdge = smartPreviewLongEdge } }
     @Published var smartPreviewCapMegabytes: Int { didSet { store.smartPreviewCapMegabytes = smartPreviewCapMegabytes } }
@@ -29,6 +30,7 @@ final class PreferencesModel: ObservableObject {
         cullStartUnflaggedOnly = store.cullStartUnflaggedOnly
         autoReadXMPOnImport = store.autoReadXMPOnImport
         quickRawPreviews = store.quickRawPreviews
+        hdrPreview = store.hdrPreview
         smartPreviewsBuildOnImport = store.smartPreviewsBuildOnImport
         smartPreviewLongEdge = store.smartPreviewLongEdge
         smartPreviewCapMegabytes = store.smartPreviewCapMegabytes
@@ -53,6 +55,8 @@ struct PreferencesView: View {
     var deleteAllSmartPreviews: () async -> String = { "" }
     /// Applies the cap right now (the same eviction the launch and the end of a build run); returns how many previews were removed.
     var applySmartPreviewCap: () async -> Int = { 0 }
+    /// Recomputed when the screens change; the HDR preview switch is disabled while no screen can show more than SDR white.
+    @State private var hdrAvailable = HDRPreviewPolicy.isAvailable(potentialEDR: HDRPreviewPolicy.bestPotentialEDR(of: NSScreen.screens))
     @State private var backupStatus: String?
     @State private var smartPreviewUsed: Int64?
     @State private var smartPreviewStatus: String?
@@ -74,6 +78,15 @@ struct PreferencesView: View {
                     .foregroundStyle(Theme.textTertiary)
                 Toggle("Show a quick preview while RAW thumbnails render", isOn: $model.quickRawPreviews)
                 Text("Uses the camera\u{2019}s own JPEG preview, so a thumbnail may change colour a little when the real render arrives.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            Section("Editor") {
+                Toggle("HDR preview", isOn: $model.hdrPreview)
+                    .disabled(!hdrAvailable && !model.hdrPreview)
+                Text(hdrAvailable
+                     ? "Shows highlights brighter than white on a display that supports it. Off keeps the ordinary view. Exports are set in the Export sheet."
+                     : "No connected display reports room for HDR highlights, so the preview stays in the ordinary view.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textTertiary)
             }
@@ -135,6 +148,9 @@ struct PreferencesView: View {
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
         .task { await refreshSmartPreviewUsed() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            hdrAvailable = HDRPreviewPolicy.isAvailable(potentialEDR: HDRPreviewPolicy.bestPotentialEDR(of: NSScreen.screens))
+        }
         .onChange(of: model.smartPreviewCapMegabytes) { _, _ in
             Task {
                 _ = await applySmartPreviewCap()

@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 
 struct ContentView: View {
+    /// The Editor's HDR preview switch (Preferences > Editor). The same `UserDefaults` key `AppPreferences.hdrPreview` writes, so a change in
+    /// the Preferences window reaches the open Editor at once.
+    @AppStorage(AppPreferences.Key.hdrPreview) private var hdrPreviewOn = false
     /// Owned by `PhotoAppApp`, not this view — lifted there so the Edit
     /// menu's `.commands { CommandGroup(replacing: .undoRedo) }` (a
     /// Scene-level construct) can act on the SAME document instance the
@@ -2026,7 +2029,8 @@ struct ContentView: View {
                             image: document.currentImage, editState: compareMode == .before ? compareOriginalEditState : displayEditState, compare: compareRenderConfig,
                             zoomScale: zoomScale, panOffset: panOffset, zoomEnabled: canZoom,
                             onScrollZoom: { fraction, delta in handleScrollZoom(paneFraction: fraction, delta: delta) },
-                            onMagnifyZoom: { fraction, magnification in handleMagnifyZoom(paneFraction: fraction, magnification: magnification) }
+                            onMagnifyZoom: { fraction, magnification in handleMagnifyZoom(paneFraction: fraction, magnification: magnification) },
+                            hdrPreview: hdrPreviewOn
                         )
                         // Covers the async gap while a RAW photo's one-time
                         // `RawDecoder.materialize` is in flight (see

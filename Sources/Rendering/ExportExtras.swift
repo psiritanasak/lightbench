@@ -161,13 +161,25 @@ enum ExportSheetRules {
     /// The size limit is a JPEG/HEIC rendered-export option (AVIF and WebP encodes are too slow for the quality search).
     /// Not offered for an HDR file: the quality search re-encodes 8-bit images (`PhotoExporter.writeLimited`).
     static func sizeLimitAvailable(_ settings: ExportSettings) -> Bool {
-        settings.kind == .rendered && settings.format.supportsSizeLimit && !settings.usesHDR
+        settings.kind == .rendered && settings.format.supportsSizeLimit && !settings.usesHDR && !settings.usesGainMap
     }
 
-    /// The Dynamic range row: only for a rendered HEIC (the probe, a real encode, is NOT evaluated for any other format), and only where this machine can write a 10-bit HEIC (`HDRExportSupport`).
-    static func dynamicRangeRowVisible(_ settings: ExportSettings, hdrWritable: @autoclosure () -> Bool) -> Bool {
-        settings.kind == .rendered && settings.format == .heic && hdrWritable()
+    /// The Dynamic range choices offered for these settings: SDR always; HDR (PQ / HLG) for a HEIC where the 10-bit probe passes; the gain map
+    /// for a HEIC or JPEG where its own probe (`GainMapSupport`, per format) passes. Probes are autoclosures: evaluated only for the formats
+    /// that could use them. Rendered export only (an empty list otherwise).
+    static func dynamicRangeOptions(_ settings: ExportSettings, hdrWritable: @autoclosure () -> Bool, gainMapWritable: (ExportFormat) -> Bool, gainMapProbeAnswered: Bool = true) -> [ExportDynamicRange] {
+        guard settings.kind == .rendered else { return [] }
+        var options: [ExportDynamicRange] = [.sdr]
+        if settings.format == .heic, hdrWritable() { options += [.hdrPQ, .hdrHLG] }
+        // Until the probe has answered, a REMEMBERED gain-map choice stays offered (it is active: the notice and the size-limit state already
+        // follow it); once answered, a failing probe has reset the setting and the choice goes away.
+        let pendingRemembered = !gainMapProbeAnswered && settings.usesGainMap
+        if GainMapExport.supportedFormats.contains(settings.format), pendingRemembered || (gainMapProbeAnswered && gainMapWritable(settings.format)) { options.append(.gainMap) }
+        return options
     }
+
+    /// Shown under the Dynamic range picker while the gain-map choice is active.
+    static let gainMapNotice = "An ordinary SDR picture plus an HDR gain map. Apps that support HDR, such as Apple Photos, should show highlights above white on HDR displays; other apps should show the SDR picture. 8-bit; the file is larger by the gain map. A file-size limit is not available."
 
     /// Shown under the Dynamic range picker while an HDR choice is active.
     static let hdrNotice = "Apps that support HDR, such as Apple Photos, should show highlights above white on HDR displays. Other apps may show it dimmer or clipped. 10-bit. A file-size limit is not available."

@@ -60,14 +60,14 @@ final class HDRExportTests: XCTestCase {
     // MARK: Pure rules
 
     func testTheEnumAndItsConstants() {
-        XCTAssertEqual(ExportDynamicRange.allCases, [.sdr, .hdrPQ, .hdrHLG])
+        XCTAssertEqual(ExportDynamicRange.allCases, [.sdr, .hdrPQ, .hdrHLG, .gainMap])
         XCTAssertEqual(ExportSettings().dynamicRange, .sdr, "SDR is the default")
         XCTAssertNil(ExportDynamicRange.sdr.cgColorSpace)
         XCTAssertEqual(ExportDynamicRange.hdrPQ.cgColorSpace?.name as String?, CGColorSpace.itur_2100_PQ as String)
         XCTAssertEqual(ExportDynamicRange.hdrHLG.cgColorSpace?.name as String?, CGColorSpace.itur_2100_HLG as String)
         XCTAssertEqual(ExportDynamicRange.referenceWhiteScale, 1, "measured: linear 1.0 already lands at 203 nits (PQ) / 75% (HLG)")
         XCTAssertEqual(ExportDynamicRange.headroomCeiling, 4)
-        XCTAssertEqual(ExportDynamicRange.allCases.map(\.label), ["SDR", "HDR (PQ)", "HDR (HLG)"])
+        XCTAssertEqual(ExportDynamicRange.allCases.map(\.label), ["SDR", "HDR (PQ)", "HDR (HLG)", "HDR gain map (SDR compatible)"])
     }
 
     func testOnlyARenderedHEICUsesHDRAndItIsNeverSizeLimited() {

@@ -132,9 +132,12 @@ struct ExportSettings: Sendable, Equatable {
     /// Whether this export writes the 10-bit HDR file: a rendered HEIC with an HDR dynamic range.
     var usesHDR: Bool { kind == .rendered && format == .heic && dynamicRange.isHDR }
 
+    /// Whether this export adds an HDR gain map to its 8-bit file: a rendered HEIC or JPEG with the gain-map dynamic range.
+    var usesGainMap: Bool { kind == .rendered && GainMapExport.supportedFormats.contains(format) && dynamicRange == .gainMap }
+
     /// The byte limit that actually applies to the file this export writes, nil when none does.
     var sizeLimitBytes: Int? {
-        guard kind == .rendered, format.supportsSizeLimit, !usesHDR, let kb = Self.sanitizedFileSizeKB(maxFileSizeKB) else { return nil }
+        guard kind == .rendered, format.supportsSizeLimit, !usesHDR, !usesGainMap, let kb = Self.sanitizedFileSizeKB(maxFileSizeKB) else { return nil }
         return kb * 1024
     }
 }
@@ -208,7 +211,8 @@ struct ExportSettingsStore {
     func load(
         avifWritable: @autoclosure () -> Bool = AVIFSupport.isWritable,
         webpWritable: @autoclosure () -> Bool = WebPSupport.isWritable,
-        hdrWritable: @autoclosure () -> Bool = HDRExportSupport.isWritable
+        hdrWritable: @autoclosure () -> Bool = HDRExportSupport.isWritable,
+        gainMapWritable: (ExportFormat) -> Bool = { GainMapSupport.isWritable(for: $0) }
     ) -> ExportSettings {
         if let data = defaults.data(forKey: Self.key) {
             var stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
@@ -217,7 +221,14 @@ struct ExportSettingsStore {
             if stored.format == .webp, !webpWritable() { stored.format = ExportSettings().format }
             // A remembered HDR choice resets to SDR when the format is no longer HEIC or this machine cannot write HDR (the probe
             // is a real encode, so it runs only when an HDR choice is stored, like the AVIF one).
-            if stored.dynamicRange != .sdr, stored.format != .heic || !hdrWritable() { stored.dynamicRange = ExportSettings().dynamicRange }
+            switch stored.dynamicRange {
+            case .sdr: break
+            case .hdrPQ, .hdrHLG:
+                if stored.format != .heic || !hdrWritable() { stored.dynamicRange = ExportSettings().dynamicRange }
+            case .gainMap:
+                // Same rule for the gain map: only HEIC / JPEG, only where this OS wrote one in the real round trip.
+                if !GainMapExport.supportedFormats.contains(stored.format) || !gainMapWritable(stored.format) { stored.dynamicRange = ExportSettings().dynamicRange }
+            }
             return stored
         }
         guard let legacy = defaults.data(forKey: Self.legacyKey),
@@ -611,6 +622,10 @@ enum PhotoExporter {
         dynamicRange: ExportDynamicRange = .sdr
     ) throws {
         let outputColorSpace = colorSpace.cgColorSpace
+        if dynamicRange == .gainMap, GainMapExport.supportedFormats.contains(format) {
+            try GainMapExport.write(image, format: format, quality: quality, outputColorSpace: outputColorSpace, to: url, pathForError: errorPath ?? url.path)
+            return
+        }
         if format == .heic, let hdrSpace = dynamicRange.cgColorSpace {
             try writeHDRHEIC(image, quality: quality, hdrColorSpace: hdrSpace, to: url, pathForError: errorPath ?? url.path)
             return

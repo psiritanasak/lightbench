@@ -14,6 +14,9 @@ import os
 /// (`referenceWhiteScale` is 1). An SDR photo therefore looks like its SDR export on an HDR display.
 enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
     case sdr, hdrPQ, hdrHLG
+    /// An ordinary 8-bit SDR file (the same bytes as `.sdr` for the base image) PLUS an HDR gain map (ISO 21496-1, `GainMapExport`): SDR
+    /// readers show the normal picture, HDR-aware ones (Photos, Quick Look) add the highlights above white. HEIC or JPEG, macOS 15+.
+    case gainMap
 
     var id: String { rawValue }
 
@@ -22,15 +25,17 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
         case .sdr: return "SDR"
         case .hdrPQ: return "HDR (PQ)"
         case .hdrHLG: return "HDR (HLG)"
+        case .gainMap: return "HDR gain map (SDR compatible)"
         }
     }
 
-    var isHDR: Bool { self != .sdr }
+    /// A 10-bit Rec.2100 file (PQ or HLG). The gain-map choice is NOT this: it is an 8-bit SDR file with an extra image.
+    var isHDR: Bool { self == .hdrPQ || self == .hdrHLG }
 
     /// The output colour space of an HDR file; nil for SDR (the user's `ExportColorSpace` applies).
     var cgColorSpace: CGColorSpace? {
         switch self {
-        case .sdr: return nil
+        case .sdr, .gainMap: return nil
         case .hdrPQ: return CGColorSpace(name: CGColorSpace.itur_2100_PQ)
         case .hdrHLG: return CGColorSpace(name: CGColorSpace.itur_2100_HLG)
         }
@@ -112,6 +117,15 @@ enum ExportDynamicRange: String, CaseIterable, Identifiable, Sendable, Codable {
 }
 
 extension ExportSettings {
+    /// These settings with a gain-map choice reset to SDR when this machine cannot write one for this format. `writable` is evaluated only
+    /// when the settings actually use a gain map.
+    func resolvingGainMap(writable: (ExportFormat) -> Bool) -> ExportSettings {
+        guard usesGainMap, !writable(format) else { return self }
+        var result = self
+        result.dynamicRange = .sdr
+        return result
+    }
+
     /// These settings with a HDR choice reset to SDR when this machine cannot write HDR. `writable` is evaluated only when the settings
     /// actually use HDR (a rendered HEIC), so an SDR export never runs the probe.
     func resolvingHDR(writable: @autoclosure () -> Bool) -> ExportSettings {

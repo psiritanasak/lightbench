@@ -34,18 +34,31 @@ final class ExportModel: ObservableObject {
     @Published private(set) var hdrProbeApplied = false
     private let hdrProbe: @Sendable () -> Bool
 
-    init(store: ExportSettingsStore = ExportSettingsStore(), hdrProbe: @escaping @Sendable () -> Bool = { HDRExportSupport.isWritable }) {
+    /// Whether the gain-map probe has answered (the sheet re-reads the cached answer when this flips; until then the choice is hidden).
+    @Published private(set) var gainMapProbeApplied = false
+    private let gainMapProbe: @Sendable (ExportFormat) -> Bool
+
+    init(
+        store: ExportSettingsStore = ExportSettingsStore(), hdrProbe: @escaping @Sendable () -> Bool = { HDRExportSupport.isWritable },
+        gainMapProbe: @escaping @Sendable (ExportFormat) -> Bool = { GainMapSupport.isWritable(for: $0) }
+    ) {
         self.store = store
         self.hdrProbe = hdrProbe
+        self.gainMapProbe = gainMapProbe
         // A stored HDR choice is loaded as is (the probe is a real encode and must not run here, on the main thread) and reset below once
         // the background probe has answered. Every other coercion (AVIF, WebP, HDR on a non-HEIC format) still happens in `load`.
-        self.settings = store.load(hdrWritable: true)
+        self.settings = store.load(hdrWritable: true, gainMapWritable: { _ in true })
         // The AVIF probe (a real encode, about 190 ms cold) runs in the background so the first Export sheet does not wait for it.
         Task.detached(priority: .utility) { _ = AVIFSupport.isWritable }
         // Same for the HDR probe (two small HEIF encodes); a machine that cannot write HDR drops a remembered HDR choice back to SDR.
         Task.detached(priority: .utility) { [weak self, hdrProbe] in
             let writable = hdrProbe()
             await MainActor.run { self?.applyHDRProbeResult(writable: writable) }
+        }
+        // And the gain-map probe (a small HEIC and JPEG encode); a remembered gain-map choice is dropped where it cannot be written.
+        Task.detached(priority: .utility) { [weak self, gainMapProbe] in
+            let heic = gainMapProbe(.heic), jpeg = gainMapProbe(.jpeg)
+            await MainActor.run { self?.applyGainMapProbeResult { $0 == .heic ? heic : jpeg } }
         }
     }
 
@@ -55,11 +68,19 @@ final class ExportModel: ObservableObject {
         hdrProbeApplied = true
     }
 
+    /// The background gain-map probe's answer (per format).
+    func applyGainMapProbeResult(writable: (ExportFormat) -> Bool) {
+        gainMapProbeApplied = true
+        settings = settings.resolvingGainMap(writable: writable)
+    }
+
     /// The settings a run uses: a remembered HDR choice is checked against the probe once more here, closing the short window
     /// before the background probe has answered. (An SDR run never evaluates the probe.)
     /// Runs on the main actor: if an HDR export starts before the background probe has finished, the first read of the cached probe waits on the
-    /// main thread for its two small HEIF encodes (rare and short).
-    func settingsForRun() -> ExportSettings { settings.resolvingHDR(writable: hdrProbe()) }
+    /// main thread for its two small HEIF encodes (rare and short). The same holds for the gain-map probe: a gain-map export that starts before
+    /// the warm-up has finished runs its cold full encode (HEIC or JPEG) synchronously on the main actor; `GainMapSupport.isWritable(for:)` is
+    /// not single-flight, so the warm-up and this call may both compute it (harmless: the same answer, written twice).
+    func settingsForRun() -> ExportSettings { settings.resolvingHDR(writable: hdrProbe()).resolvingGainMap(writable: gainMapProbe) }
 
     /// Opens the format/quality/resize options sheet. The destination
     /// folder is picked AFTER the user confirms those options, in

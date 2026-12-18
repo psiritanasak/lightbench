@@ -10,13 +10,18 @@ final class HDRExportSheetTests: XCTestCase {
         return s
     }
 
+    /// The 10-bit row only (gain-map probe forced off): more than the SDR entry on offer.
+    private func rowVisible(_ s: ExportSettings, hdrWritable: @autoclosure () -> Bool) -> Bool {
+        ExportSheetRules.dynamicRangeOptions(s, hdrWritable: hdrWritable(), gainMapWritable: { _ in false }).count > 1
+    }
+
     func testTheDynamicRangeRowNeedsARenderedHEICAndAWorkingProbe() {
-        XCTAssertTrue(ExportSheetRules.dynamicRangeRowVisible(settings(.heic), hdrWritable: true))
-        XCTAssertFalse(ExportSheetRules.dynamicRangeRowVisible(settings(.heic), hdrWritable: false), "probe failed")
+        XCTAssertTrue(rowVisible(settings(.heic), hdrWritable: true))
+        XCTAssertFalse(rowVisible(settings(.heic), hdrWritable: false), "probe failed")
         for format in [ExportFormat.jpeg, .png, .tiff, .avif, .webp] {
-            XCTAssertFalse(ExportSheetRules.dynamicRangeRowVisible(settings(format), hdrWritable: true), "\(format)")
+            XCTAssertFalse(rowVisible(settings(format), hdrWritable: true), "\(format)")
         }
-        XCTAssertFalse(ExportSheetRules.dynamicRangeRowVisible(settings(.heic, kind: .original), hdrWritable: true))
+        XCTAssertFalse(rowVisible(settings(.heic, kind: .original), hdrWritable: true))
     }
 
     func testHDRHidesTheColourSpacePickerAndTheSizeLimit() {
@@ -32,16 +37,16 @@ final class HDRExportSheetTests: XCTestCase {
 
     func testTheProbeIsNotEvaluatedForAnotherFormat() {
         var asked = false
-        XCTAssertFalse(ExportSheetRules.dynamicRangeRowVisible(settings(.jpeg), hdrWritable: { asked = true; return true }()))
+        XCTAssertFalse(rowVisible(settings(.jpeg), hdrWritable: { asked = true; return true }()))
         XCTAssertFalse(asked, "reading the probe is a real encode: only a HEIC sheet may trigger it")
-        XCTAssertTrue(ExportSheetRules.dynamicRangeRowVisible(settings(.heic), hdrWritable: { asked = true; return true }()))
+        XCTAssertTrue(rowVisible(settings(.heic), hdrWritable: { asked = true; return true }()))
         XCTAssertTrue(asked)
     }
 
     func testTheModelWarmsTheProbeInTheBackground() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let model = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportModel.swift"), encoding: .utf8)
-        XCTAssertTrue(model.contains("store.load(hdrWritable: true)"))
+        XCTAssertTrue(model.contains("store.load(hdrWritable: true, gainMapWritable: { _ in true })"))
         XCTAssertTrue(model.contains("Task.detached(priority: .utility) { [weak self, hdrProbe] in\n            let writable = hdrProbe()"))
         XCTAssertTrue(model.contains("let settingsSnapshot = settingsForRun()"))
     }
@@ -56,13 +61,13 @@ final class HDRExportSheetTests: XCTestCase {
     func testTheSheetUsesTheRules() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let view = try String(contentsOf: root.appendingPathComponent("Sources/UI/ExportOptionsView.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("ExportSheetRules.dynamicRangeRowVisible(exportModel.settings, hdrWritable: HDRExportSupport.isWritable)"))
-        XCTAssertTrue(view.contains("Picker(\"Dynamic range\", selection: $exportModel.settings.dynamicRange)"))
+        XCTAssertTrue(view.contains("ExportSheetRules.dynamicRangeOptions(exportModel.settings, hdrWritable: HDRExportSupport.isWritable"))
+        XCTAssertTrue(view.contains("Picker(\"Dynamic range\", selection: Binding("))
         XCTAssertTrue(view.contains(".accessibilityLabel(\"Dynamic range\")"))
-        XCTAssertTrue(view.contains(".accessibilityHint(ExportSheetRules.hdrNotice)"))
+        XCTAssertTrue(view.contains(".accessibilityHint(exportModel.settings.usesGainMap ? ExportSheetRules.gainMapNotice : exportModel.settings.usesHDR ? ExportSheetRules.hdrNotice : \"\")"))
         XCTAssertTrue(view.contains("ExportSheetRules.colorSpacePickerVisible(exportModel.settings)"))
         XCTAssertTrue(view.contains("ExportSheetRules.hdrColorSpaceNote"))
-        XCTAssertTrue(view.contains("ForEach(ExportDynamicRange.allCases)"))
+        XCTAssertTrue(view.contains("ForEach(dynamicRangeOptions)"))
         // The Sharpening picker stays enabled for HDR: measured not to clip above 1.0 (HDRExportProbeTests).
         XCTAssertTrue(view.contains("Picker(\"Sharpening\", selection: $exportModel.settings.sharpening)"))
     }

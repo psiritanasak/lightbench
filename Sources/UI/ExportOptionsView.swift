@@ -162,16 +162,25 @@ struct ExportOptionsView: View {
             }
             .disabled(!renderControlsEnabled)
 
-            if ExportSheetRules.dynamicRangeRowVisible(exportModel.settings, hdrWritable: HDRExportSupport.isWritable) {
+            let dynamicRangeOptions = ExportSheetRules.dynamicRangeOptions(exportModel.settings, hdrWritable: HDRExportSupport.isWritable, gainMapWritable: { GainMapSupport.knownAnswer(for: $0) ?? false }, gainMapProbeAnswered: exportModel.gainMapProbeApplied)
+            if dynamicRangeOptions.count > 1 {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    Picker("Dynamic range", selection: $exportModel.settings.dynamicRange) {
-                        ForEach(ExportDynamicRange.allCases) { range in
+                    Picker("Dynamic range", selection: Binding(
+                        get: { dynamicRangeOptions.contains(exportModel.settings.dynamicRange) ? exportModel.settings.dynamicRange : .sdr },
+                        set: { exportModel.settings.dynamicRange = $0 }
+                    )) {
+                        ForEach(dynamicRangeOptions) { range in
                             Text(range.label).tag(range)
                         }
                     }
                     .accessibilityLabel("Dynamic range")
-                    .accessibilityHint(ExportSheetRules.hdrNotice)
-                    if exportModel.settings.dynamicRange.isHDR {
+                    .accessibilityHint(exportModel.settings.usesGainMap ? ExportSheetRules.gainMapNotice : exportModel.settings.usesHDR ? ExportSheetRules.hdrNotice : "")
+                    if exportModel.settings.usesGainMap {
+                        Text(ExportSheetRules.gainMapNotice)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    if exportModel.settings.usesHDR {
                         Text(ExportSheetRules.hdrNotice)
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)

@@ -38,6 +38,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let smartPreviewLongEdge = "prefs.v1.smartPreviewLongEdge"
         static let smartPreviewCapMegabytes = "prefs.v1.smartPreviewCapMegabytes"
         static let pauseAutomaticWorkOnPowerPressure = "prefs.v1.pauseAutomaticWorkOnPowerPressure"
+        static let hdrPreview = "prefs.v1.hdrPreview"
         static let lastCatalogHealthCheck = "prefs.v1.lastCatalogHealthCheck"
     }
 
@@ -158,6 +159,13 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var quickRawPreviews: Bool {
         get { bool(Key.quickRawPreviews, default: true) }
         nonmutating set { defaults.set(newValue, forKey: Key.quickRawPreviews) }
+    }
+
+    /// Editor: show the photo with HDR highlights (extended dynamic range) on a screen that can display them. Off by default; the SDR view is
+    /// untouched while it is off. Exports and thumbnails never depend on it.
+    var hdrPreview: Bool {
+        get { bool(Key.hdrPreview, default: false) }
+        nonmutating set { defaults.set(newValue, forKey: Key.hdrPreview) }
     }
 
     /// People: also search each photo in tiles at higher resolution for small faces (group photos). Slower; off by default. Small faces are

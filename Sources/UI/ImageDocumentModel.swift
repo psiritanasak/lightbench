@@ -745,6 +745,7 @@ final class ImageDocumentModel: ObservableObject {
         isLoadingPhoto = true
         editState = restoredState
         isLoadingPhoto = false
+        lastKnownOnDiskState = restoredState
         // Persist the decoder-version pin backfilled above, for the one
         // case (an already-existing sidecar) where leaving it in memory
         // only isn't enough — see the pin-capture block's own comment.
@@ -795,6 +796,9 @@ final class ImageDocumentModel: ObservableObject {
     /// Spool writes run one after another, in the order the saves were requested.
     private var offlineSaveTail: Task<Void, Never>?
     private var historyIndexAtOpen = 0
+    /// The edit state this ORIGINAL session knows the file already holds (or that it opened with, when nothing user-made was lost): set at load and by
+    /// every successful write. `closePhoto` compares STATE, never the history cursor (equal indices prove nothing after undo-then-edit or at the cap).
+    private var lastKnownOnDiskState: EditState?
     /// The base fingerprint for the next spool row of this preview session: the fingerprint of the payload bytes the current state comes
     /// from (the spool row this session loaded, or the last payload it spooled). A flush writes exactly those bytes, so a file equal
     /// to it proves our own write landed. nil (a fresh open with no spool row) means unknown: a sidecar that exists then is a conflict.
@@ -1290,6 +1294,7 @@ final class ImageDocumentModel: ObservableObject {
     /// for without new pipeline surface.
     private func recomputeHistogram() {
         guard let currentImage else {
+            histogramGeneration += 1 // a compute already started for the closed photo must not publish
             histogramData = .empty
             return
         }
@@ -3355,6 +3360,100 @@ final class ImageDocumentModel: ObservableObject {
         saveSidecarNow()
     }
 
+    // MARK: - Close photo (D41)
+
+    enum ClosePhotoResult: Equatable {
+        /// No photo was open: nothing changed.
+        case nothingOpen
+        /// The photo's edits are on disk (or there were none) and the Editor now holds no photo.
+        case closed
+        /// The photo is still open and nothing was discarded; the text says why (shown to the user).
+        case refused(String)
+    }
+
+    /// D41: lets go of the open photo so a Library batch (Rename / Undo Rename) is not blocked by the Editor still holding the last-opened
+    /// one. The result is the same state a fresh launch has, so every consumer already handles it (EditorNoPhotoView, a disabled rating
+    /// bar, an empty filmstrip highlight, ...).
+    ///
+    /// SAFETY ORDER, which is the point of this function: the edit is FLUSHED FIRST (the one existing save path:
+    /// `flushPendingSidecarSave` -> `saveSidecarNow`, which also writes the persisted history), and nothing is cleared unless the
+    /// edits are safe. "Safe" = after the flush the save status is `.ok`, or the screen's edit STATE equals the state the file is known to
+    /// hold (`lastKnownOnDiskState`; never the history cursor, which proves nothing after undo-then-edit or at the cap) (a declined folder or a refused D81 write with edits in memory REFUSES the close; the photo stays open and the
+    /// failed save's own alert is shown). Also refused, never forced: a load in flight, a Smart Preview / offline-edit session,
+    /// waiting offline edits and any running analysis (their results would land on a closed photo).
+    /// Known and accepted: if the FINAL check refuses after `willSwitchPhoto` ran, an unfinished placeholder (armed empty Brush / Color Range
+    /// mask, Point Color instance) was already removed from the photo that stays open (memory and disk agree).
+    /// Reopening the photo later is an ordinary `load`, which restores its persisted history exactly as before.
+    @discardableResult
+    func closePhoto() -> ClosePhotoResult {
+        guard let openKey = currentEditKey else { return .nothingOpen }
+        if let reason = closeRefusal(openKey: openKey, checkUnsaved: false) { return .refused(reason) }
+        flushPendingSidecarSave()
+        finalizePendingCommit() // a burst with no save pending (cannot normally happen) must not be dropped by the clear below
+        // The flush can pump the run loop (a folder-access panel), so EVERYTHING is checked again afterwards.
+        if let reason = closeRefusal(openKey: openKey, checkUnsaved: true) { return .refused(reason) }
+        // Only now, with every refusal behind us: the D13 cleanup a photo switch does. It may edit the state, so flush again.
+        willSwitchPhoto?()
+        flushPendingSidecarSave()
+        finalizePendingCommit()
+        if let reason = closeRefusal(openKey: openKey, checkUnsaved: true) { return .refused(reason) }
+        clearOpenPhoto()
+        return .closed
+    }
+
+    /// Why the open photo may not be closed right now, or nil. `openKey` = the photo `closePhoto` started with: a different one open now
+    /// (a load finished inside a panel) is never closed by mistake.
+    private func closeRefusal(openKey: String, checkUnsaved: Bool) -> String? {
+        guard currentEditKey == openKey else { return "The Editor switched photos — try again." }
+        if isLoadInFlight || isLoadingImage { return "A photo is still loading — try again in a moment." }
+        guard sourceKind == .original, awaySpooledKeys.isEmpty, awaySupersedingKeys.isEmpty, queuedRowBlock == nil, !isSwitchingToOriginal,
+              offlineConflict == nil, !isResolvingQueuedEdits else {
+            return "The photo open in the Editor has edits waiting for its original — resolve them there first."
+        }
+        guard !isAutoCropping, !isAutoUprighting, !isAutoStraightening, !isSelectingSubject, !isGeneratingDepth, !isDetectingDust, !isDetectingSkin else {
+            return "The Editor is still analysing the open photo — try again in a moment."
+        }
+        // The save status alone is not enough (a declined folder is `.folderDeclined` even for a never-edited photo) and neither is the
+        // history cursor: what matters is whether the screen's STATE is what the file holds.
+        if checkUnsaved, sidecarSaveStatus != .ok, lastKnownOnDiskState.map({ $0 != editState }) ?? true {
+            return "The edits to the photo open in the Editor could not be saved, so it was left open. Fix that first (see the edit-save warning in the Editor)."
+        }
+        return nil
+    }
+
+    /// Returns every per-photo field to the fresh-launch value (after `closePhoto` proved the edits are safe).
+    private func clearOpenPhoto() {
+        originalWatchTask?.cancel()
+        originalWatchTask = nil
+        rawRedecodeWorkItem?.cancel()
+        histogramWorkItem?.cancel()
+        histogramGeneration += 1
+        isLoadingImage = false
+        lastKnownOnDiskState = nil
+        loadGeneration += 1 // a RAW re-decode still in flight must not write `currentImage` back
+        currentImage = nil
+        currentFileName = nil
+        currentURL = nil
+        currentVersionKey = nil
+        currentPhotoRow = nil
+        sidecarOwnedEditKey = nil
+        refusedEditKey = nil
+        sidecarBase = nil
+        sidecarSaveStatus = .ok
+        driveAwayAlerted = false
+        cameraInfo = nil
+        currentRawOrientationIsUp = false
+        currentRawAdjustmentSupport = .unsupported
+        depthAvailability = DepthMapGenerator.Availability(embedded: false, model: DepthModelRunner.isInstalled)
+        clearDetectedDust()
+        isLoadingPhoto = true // the identity write below is not a user edit: no save, no re-decode
+        editState = EditState()
+        isLoadingPhoto = false
+        resetHistory() // also bumps `analysisGeneration`, cancels the burst timer
+        historyIndexAtOpen = 0
+        histogramData = .empty
+    }
+
     /// Resolves (or lazily requests) folder access, then encodes and writes
     /// the current `editState` to its sidecar. Declining a folder-access
     /// prompt is silent (not an error); a resolution or write FAILURE after
@@ -3497,6 +3596,7 @@ final class ImageDocumentModel: ObservableObject {
             // Guarded like the ownership line above: a late save of the OUTGOING photo (a folder-access panel was up) must not touch the new one.
             if currentURL == url, currentVersionKey == versionKey {
                 sidecarBase = (editKey, PendingEditFingerprint.of(written))
+                lastKnownOnDiskState = snapshot
                 historyIndexAtOpen = history.currentIndex
                 supersedeAwaySpooledEdits(editKey: editKey)
             }

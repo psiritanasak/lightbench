@@ -1034,6 +1034,23 @@ struct ContentView: View {
     /// (filmstrip, Library grid, ⌘←/⌘→) or via a hook inside
     /// `ImageDocumentModel` itself — out of scope for this slice's own
     /// `ContentView`-only disarm mechanism.
+    /// D41: Rename / Undo Rename are Library actions, but the Editor still holds the last-opened photo (nothing ever closes it), and the
+    /// rename rules refuse a batch that contains the photo the Editor holds. So, ONLY while the Library is showing and ONLY when that
+    /// photo is part of the batch, close it first: `closePhoto()` flushes its edits (and history) and refuses, leaving the photo open and
+    /// the batch blocked as before, when they cannot be saved. Every rename rule still runs afterwards (the open-photo and busy gates are untouched).
+    /// Returns false when the close was REFUSED: the caller must then NOT start the rename (one message only, never an alert plus a sheet).
+    /// `canStart` uses the same stale-sheet rule `RenameModel.begin` uses (a sheet flagged up but never visible does not block).
+    private func closeEditorPhotoIfInBatch(paths: [String], canStart: Bool) -> Bool {
+        guard EditorCloseForRename.shouldClose(
+            showLibrary: showLibrary, cullActive: cull.isActive, openPath: document.currentURL?.path, batchPaths: paths,
+            canStart: canStart && !renameModel.isWorking && renameProviders.busyReason() == nil) else { return true }
+        if case .refused(let reason) = document.closePhoto() {
+            catalog.post(.error("Couldn't rename yet", reason))
+            return false
+        }
+        return true
+    }
+
     /// Photo-switch cleanup (D13): the same three discards the disarm `.onChange`s run, but for whatever is armed RIGHT NOW and while the
     /// document still holds the photo being left — `ImageDocumentModel.willSwitchPhoto` calls this before `load(from:)` flushes the sidecar.
     private func discardUnfinishedPlaceholders() {
@@ -1385,9 +1402,17 @@ struct ContentView: View {
                 guard !catalog.toolSheetIsBusy else { return }
                 switch request {
                 case .rename:
-                    renameModel.begin(photos: selectedPhotosVisibleInGrid, catalog: catalog, providers: renameProviders)
+                    let photos = selectedPhotosVisibleInGrid
+                    let sheetBlocks = renameModel.isPresentingSheet && renameModel.sheetIsVisible // begin() treats an invisible one as stale
+                    guard closeEditorPhotoIfInBatch(paths: photos.map(\.path), canStart: !photos.isEmpty && !sheetBlocks) else { return }
+                    renameModel.begin(photos: photos, catalog: catalog, providers: renameProviders)
                 case .undo:
-                    renameModel.undo(catalog: catalog, providers: renameProviders)
+                    Task {
+                        let log = await catalog.lastRenameLog()
+                        guard !catalog.toolSheetIsBusy, !renameModel.isPresentingSheet else { return } // state may have changed while the log was read (a Rename request may have opened its sheet)
+                        if let log, !closeEditorPhotoIfInBatch(paths: log.moves.flatMap { [$0.oldPath, $0.newPath] }, canStart: true) { return }
+                        renameModel.undo(catalog: catalog, providers: renameProviders)
+                    }
                 }
             }
             // "Undo Rename" is only offered when a batch is logged; the catalog opens asynchronously,

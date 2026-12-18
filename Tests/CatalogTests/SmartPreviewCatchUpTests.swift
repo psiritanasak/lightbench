@@ -530,6 +530,17 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         XCTAssertEqual(relaunch().smartPreviewWantedSet, SmartPreviewWantedSet())
     }
 
+    func testALostCatalogFailureForgetsTheStoredListsThroughTheLaunchGate() async throws {
+        let cases: [(CatalogRestoreReport?, Bool)] = [(nil, false), (.failed("x"), false),
+                                                      (.failedCatalogLost("x"), true), (.restored(photoCount: 1), true)]
+        for (report, forgets) in cases {
+            catalog.withWantedSet { $0.add([1, 2]); $0.recordFailure("1|2|3") }
+            // The same two lines CatalogModel.init runs at launch.
+            if CatalogModel.replacedCatalog(by: report) { catalog.forgetSmartPreviewWantedSet() }
+            XCTAssertEqual(AppPreferences(defaults: defaults).smartPreviewWantedSet.wanted.isEmpty, forgets, "\(String(describing: report))")
+        }
+    }
+
     func testFailureKeysByOwnerMatchesPerOwnerLookup() {
         let set = SmartPreviewWantedSet(wanted: [], failures: ["1|10|20", "2|1|1", "1|11|21", "junk"])
         let byOwner = set.failureKeysByOwner()
@@ -603,6 +614,7 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         XCTAssertFalse(CatalogModel.replacedCatalog(by: .failed("x")))
         XCTAssertFalse(CatalogModel.replacedCatalog(by: nil))
         XCTAssertTrue(CatalogModel.replacedCatalog(by: .restored(photoCount: 3)))
+        XCTAssertTrue(CatalogModel.replacedCatalog(by: .failedCatalogLost("x")), "the old catalog is gone: a fresh empty one opens")
     }
 
     // MARK: Source pins
@@ -627,7 +639,7 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         let catchUp = try XCTUnwrap(body.range(of: "await self.runSmartPreviewCatchUp()"))
         XCTAssertTrue(refresh.lowerBound < cap.lowerBound && cap.lowerBound < catchUp.lowerBound)
         let catalogModel = try source("Sources/UI/CatalogModel.swift")
-        XCTAssertTrue(catalogModel.contains("if Self.replacedCatalog(by: restoreReport) { self?.forgetSmartPreviewWantedSet() }"), "a FAILED restore keeps the old catalog")
+        XCTAssertTrue(catalogModel.contains("if Self.replacedCatalog(by: restoreReport) { self?.forgetSmartPreviewWantedSet() }"), "a restore that kept the old catalog keeps its ids; a restored or lost one forgets (replacedLiveCatalog)")
         let forget = try XCTUnwrap(catalogModel.range(of: "self?.forgetSmartPreviewWantedSet()"))
         let settled = try XCTUnwrap(catalogModel.range(of: "self?.openSettled = true"))
         XCTAssertTrue(forget.lowerBound < settled.lowerBound, "cleared before anything can add new-catalog ids")

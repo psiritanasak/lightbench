@@ -340,9 +340,33 @@ final class CatalogBackupTests: XCTestCase {
             for name in self.names(backups) { try? FileManager.default.removeItem(at: backups.appendingPathComponent(name)) }
             throw SwapFailure()
         }
-        guard case .failed(let reason)? = report else { return XCTFail("expected a failure") }
+        guard case .failedCatalogLost(let reason)? = report else { return XCTFail("expected the catalog-lost failure") }
+        XCTAssertEqual(report?.feedback.kind, .error)
+        XCTAssertTrue(report?.message.contains("The catalog restore didn't complete: ") ?? false)
         XCTAssertTrue(reason.contains("Backups folder"))
         XCTAssertFalse(reason.contains("was not changed"))
+    }
+
+    func testASwapThatLosesAReadableLiveCatalogIsReportedAsLost() async throws {
+        try await makeCatalog(at: url("catalog.sqlite"), photos: 1)
+        try await makeCatalog(at: url("good.sqlite"), photos: 2)
+        try CatalogDatabase.stageRestore(from: url("good.sqlite"), into: dir)
+        let report = CatalogDatabase.applyPendingRestore(in: dir) { _, catalog in
+            try FileManager.default.removeItem(at: catalog) // a replace that failed part-way
+            throw SwapFailure()
+        }
+        guard case .failedCatalogLost(let reason)? = report else { return XCTFail("expected the lost failure, got \(String(describing: report))") }
+        XCTAssertTrue(reason.contains("Backups folder"))
+        XCTAssertFalse(reason.contains("was not changed"))
+        XCTAssertEqual(report?.feedback.kind, .error)
+    }
+
+    func testAFailedSwapWithNoCatalogBeforeIsAPlainFailure() async throws {
+        try await makeCatalog(at: url("good.sqlite"), photos: 1)
+        try CatalogDatabase.stageRestore(from: url("good.sqlite"), into: dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url("catalog.sqlite").path), "premise: first launch")
+        let report = CatalogDatabase.applyPendingRestore(in: dir) { _, _ in throw SwapFailure() }
+        guard case .failed? = report else { return XCTFail("expected a plain failure, got \(String(describing: report))") }
     }
 
     func testAFutureDatedBackupDoesNotSuppressTheDailyBackup() async throws {

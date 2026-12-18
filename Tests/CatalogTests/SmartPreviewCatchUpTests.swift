@@ -541,6 +541,46 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         }
     }
 
+    func testPruneDropsOnlyGonePhotosAndKeepsOrder() {
+        var set = SmartPreviewWantedSet(wanted: [5, 1, 9, 2], failures: ["1|10|20", "9|1|1", "1|11|21", "junk", "70|1|1"])
+        XCTAssertTrue(set.prune(existingIDs: [1, 2, 7]))
+        XCTAssertEqual(set.wanted, [1, 2])
+        XCTAssertEqual(set.failures, ["1|10|20", "1|11|21", "junk"], "unparseable kept, 70 is not 7, order kept")
+        XCTAssertFalse(set.prune(existingIDs: [1, 2, 7]), "nothing more to drop")
+        var untouched = SmartPreviewWantedSet(wanted: [1], failures: ["1|1|1"])
+        XCTAssertFalse(untouched.prune(existingIDs: [1]))
+        XCTAssertEqual(untouched, SmartPreviewWantedSet(wanted: [1], failures: ["1|1|1"]))
+    }
+
+    func testFailureCapEvictsTheOldestFirst() {
+        var set = SmartPreviewWantedSet()
+        for owner in 1...Int64(SmartPreviewWantedSet.maxFailures + 5) { set.recordFailure(SmartPreviewWantedSet.failureKey(owner: owner, size: 1, mtime: 1)) }
+        XCTAssertEqual(set.failures.count, SmartPreviewWantedSet.maxFailures)
+        XCTAssertFalse(set.hasFailure(owner: 5), "the oldest five are gone")
+        XCTAssertTrue(set.hasFailure(owner: 6))
+        XCTAssertTrue(set.hasFailure(owner: Int64(SmartPreviewWantedSet.maxFailures + 5)))
+    }
+
+    func testLaunchCatchUpPrunesFailureKeysOfDeletedPhotosButKeepsExistingOnes() async throws {
+        try await importTwo()
+        catalog.preferences.smartPreviewsBuildOnImport = true
+        let photos = try await db.allPhotos()
+        let keep = try XCTUnwrap(photos.first?.id)
+        // Nothing is wanted any more (the failures removed their ids), only failure keys remain: the old guard returned before any pruning.
+        catalog.withWantedSet {
+            $0.recordFailure(SmartPreviewWantedSet.failureKey(owner: keep, size: 1, mtime: 1))
+            $0.recordFailure(SmartPreviewWantedSet.failureKey(owner: 9_999_999, size: 1, mtime: 1))
+        }
+        let next = relaunch()
+        let count = await next.runSmartPreviewCatchUp()
+        XCTAssertEqual(count, 0)
+        XCTAssertTrue(next.smartPreviewWantedSet.hasFailure(owner: keep), "an existing id keeps its failure")
+        XCTAssertFalse(next.smartPreviewWantedSet.hasFailure(owner: 9_999_999), "a gone photo's failure is forgotten")
+        XCTAssertEqual(next.preferences.smartPreviewWantedSet.failures.count, 1, "and the prune was written through")
+        let rows = await previews()
+        XCTAssertTrue(rows.isEmpty, "pruning builds nothing")
+    }
+
     func testFailureKeysByOwnerMatchesPerOwnerLookup() {
         let set = SmartPreviewWantedSet(wanted: [], failures: ["1|10|20", "2|1|1", "1|11|21", "junk"])
         let byOwner = set.failureKeysByOwner()

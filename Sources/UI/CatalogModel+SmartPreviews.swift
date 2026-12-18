@@ -655,9 +655,15 @@ extension CatalogModel {
         let center = smartPreviews
         guard !center.catchUpDone, preferences.smartPreviewsBuildOnImport, let database else { return 0 }
         center.catchUpDone = true
+        guard !smartPreviewWantedSet.wanted.isEmpty || !smartPreviewWantedSet.failures.isEmpty else { return 0 }
+        guard let photos = try? await database.allPhotos() else { return 0 }
+        // Forget wanted ids and failure keys of photos that are gone from the catalog (a failure key outlives its wanted id, so a deleted
+        // photo's key would otherwise stay until the 2000-key cap pushed it out). Ids that still exist are never touched.
+        let existingIDs = Set(photos.compactMap(\.id))
+        withWantedSet { $0.prune(existingIDs: existingIDs) }
         let wantedSet = smartPreviewWantedSet
         guard !wantedSet.wanted.isEmpty else { return 0 }
-        guard let photos = try? await database.allPhotos(), let records = try? await database.allSmartPreviews(),
+        guard let records = try? await database.allSmartPreviews(),
               let snapshot = await computeSmartPreviewSnapshot() else { return 0 }
         let capBytes = SmartPreviewSettings.capBytes(megabytes: preferences.smartPreviewCapMegabytes)
         let used = capBytes > 0 ? await smartPreviewBytesUsed() : 0

@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import Metal
+import MetalKit
 import QuartzCore
 import XCTest
 @testable import PhotoApp
@@ -79,6 +80,64 @@ final class HDRPreviewTests: XCTestCase {
         // The screen changes to one without headroom.
         XCTAssertTrue(HDRPreviewPolicy.refresh(userEnabled: true, potentialEDR: { 1.0 }, renderer: renderer, layer: layer))
         assertAgree(renderer, layer, edr: false)
+    }
+
+    // MARK: synchronous draw after a flip (D121 nit c)
+
+    /// `ResizingMTKView` (the real view) is private to MetalImageView.swift, so this builds a plain `MTKView` configured exactly as
+    /// `makeNSView` does and runs the same sequence `refreshHDRMode()` runs on a flip: `HDRPreviewPolicy.refresh`, then `draw()`.
+    /// LIMIT: the view's own `window != nil` guard and the watchdog call are not exercised (source-pinned elsewhere in this file), and a
+    /// headless view may or may not hand out a drawable, so the tests assert the counted attempt, the tags and no crash, not pixels.
+    private func makeView(_ renderer: ImageRenderer) -> MTKView {
+        let view = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 32), device: renderer.device)
+        view.framebufferOnly = false
+        view.colorPixelFormat = .rgba16Float
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+        view.drawableSize = CGSize(width: 64, height: 32)
+        return view
+    }
+
+    private func flipAndDraw(_ view: MTKView, _ renderer: ImageRenderer, edr: Bool) throws -> Bool {
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        let changed = HDRPreviewPolicy.refresh(userEnabled: edr, potentialEDR: { 2.0 }, renderer: renderer, layer: layer)
+        if changed { view.setNeedsDisplay(view.bounds); view.draw() }
+        return changed
+    }
+
+    func testSynchronousDrawAfterAModeFlipWithAnImageKeepsLayerAndRendererInAgreement() throws {
+        let (device, _) = try makeContext()
+        let renderer = ImageRenderer(device: device)
+        let view = makeView(renderer)
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        HDRPreviewPolicy.apply(.sdr, renderer: renderer, layer: layer)
+        renderer.image = gradientWithPatches()
+        let before = renderer.drawCount
+        XCTAssertTrue(try flipAndDraw(view, renderer, edr: true))
+        XCTAssertEqual(renderer.drawCount, before + 1, "the synchronous draw ran once")
+        assertAgree(renderer, layer, edr: true)
+        XCTAssertTrue(try flipAndDraw(view, renderer, edr: false))
+        XCTAssertEqual(renderer.drawCount, before + 2)
+        assertAgree(renderer, layer, edr: false)
+    }
+
+    func testAFlipWithNoImageLeavesTheLayerTaggedAndALaterImageDrawsInTheNewMode() throws {
+        let (device, _) = try makeContext()
+        let renderer = ImageRenderer(device: device)
+        let view = makeView(renderer)
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        HDRPreviewPolicy.apply(.sdr, renderer: renderer, layer: layer)
+        XCTAssertNil(renderer.image)
+        XCTAssertTrue(try flipAndDraw(view, renderer, edr: true))
+        XCTAssertEqual(renderer.drawCount, 1, "the attempt is counted even though draw returns early with no image")
+        assertAgree(renderer, layer, edr: true)
+        // A photo arrives later: it draws under the already-flipped mode, which still agrees with the layer.
+        renderer.image = gradientWithPatches()
+        view.draw()
+        XCTAssertEqual(renderer.drawCount, 2)
+        XCTAssertEqual(renderer.previewMode, .edr)
+        assertAgree(renderer, layer, edr: true)
     }
 
     // MARK: render

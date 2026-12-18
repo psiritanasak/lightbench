@@ -627,10 +627,9 @@ extension CatalogModel {
         if let set = smartPreviews.wantedSet, set != preferences.smartPreviewWantedSet { preferences.smartPreviewWantedSet = set }
     }
 
-    /// True only when a restore or repair really swapped the catalog in (a FAILED one leaves the old catalog, so its ids stay valid).
+    /// True when a restore really swapped the catalog in, or failed with the old catalog lost (a fresh empty one opens); a FAILED restore that put the old catalog back keeps its ids valid.
     static func replacedCatalog(by report: CatalogRestoreReport?) -> Bool {
-        if case .restored = report { return true }
-        return false
+        report?.replacedLiveCatalog ?? false
     }
 
     /// The catalog was swapped for a restored or repaired one at launch: the ids and failures describe the OLD catalog, so both stored

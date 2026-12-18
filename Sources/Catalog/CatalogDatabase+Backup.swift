@@ -24,12 +24,24 @@ enum CatalogBackupKind: String, CaseIterable, Sendable {
 /// What the launch-time restore step did; shown once after launch.
 enum CatalogRestoreReport: Equatable, Sendable {
     case restored(photoCount: Int)
+    /// The restore failed and the old catalog is still the live one (ids in it stay valid).
     case failed(String)
+    /// The restore failed AND the set-aside catalog could not be put back: the app opens a fresh empty catalog, so anything keyed by the
+    /// old catalog's ids (the Smart Previews wanted set) is stale. Same user-facing text as `.failed`.
+    case failedCatalogLost(String)
+
+    /// True when the live catalog is no longer the one that was open before the restore step.
+    var replacedLiveCatalog: Bool {
+        switch self {
+        case .restored, .failedCatalogLost: return true
+        case .failed: return false
+        }
+    }
 
     var message: String {
         switch self {
         case .restored(let count): return "Catalog restored from backup (\(count) photo\(count == 1 ? "" : "s")). Your previous catalog was kept in the Backups folder."
-        case .failed(let reason): return "The catalog restore didn't complete: \(reason)"
+        case .failed(let reason), .failedCatalogLost(let reason): return "The catalog restore didn't complete: \(reason)"
         }
     }
 }
@@ -41,7 +53,7 @@ extension CatalogRestoreReport {
     var feedback: Feedback {
         switch self {
         case .restored: return .notice(Self.feedbackTitle, message)
-        case .failed: return .error(Self.feedbackTitle, message)
+        case .failed, .failedCatalogLost: return .error(Self.feedbackTitle, message)
         }
     }
 }
@@ -339,6 +351,8 @@ extension CatalogDatabase {
         let journalURL = URL(fileURLWithPath: catalogURL.path + "-journal")
         var setAside: URL?
         var journalAside: URL?
+        // Decided from what is on disk afterwards: a catalog that existed before and is gone now is lost, however the swap failed.
+        let hadCatalog = fileManager.fileExists(atPath: catalogURL.path)
         do {
             let info = try inspectCatalogFile(at: staging)
             if fileManager.fileExists(atPath: catalogURL.path) {
@@ -390,12 +404,17 @@ extension CatalogDatabase {
                     try fileManager.moveItem(at: setAside, to: catalogURL)
                 } catch { restoredOriginal = false }
             }
-            if restoredOriginal, let journalAside, fileManager.fileExists(atPath: journalAside.path), !fileManager.fileExists(atPath: journalURL.path) {
+            // Only reachable through the seam when something already sits at catalogURL after a set-aside: defaultInstall's
+            // same-directory moveItem cannot leave a foreign file there, so that case is not treated as lost.
+            let lost = hadCatalog && !fileManager.fileExists(atPath: catalogURL.path)
+            // An old journal is never moved back beside a catalog that is gone.
+            if restoredOriginal, !lost, let journalAside, fileManager.fileExists(atPath: journalAside.path), !fileManager.fileExists(atPath: journalURL.path) {
                 // The journal belongs to the catalog that is back in place.
                 try? fileManager.moveItem(at: journalAside, to: journalURL)
             }
             let reason = (error as? CatalogDatabaseError)?.message ?? error.localizedDescription
-            return .failed((reason.hasSuffix(".") ? reason : reason + ".") + (restoredOriginal ? " Your current catalog was not changed." : " Your previous catalog is in the Backups folder."))
+            let text = (reason.hasSuffix(".") ? reason : reason + ".") + (!lost && restoredOriginal ? " Your current catalog was not changed." : " Your previous catalog is in the Backups folder.")
+            return (lost || !restoredOriginal) ? .failedCatalogLost(text) : .failed(text)
         }
     }
 }

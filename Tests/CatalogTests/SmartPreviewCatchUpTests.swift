@@ -543,12 +543,13 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         let photos = try await db.allPhotos()
         let ids = photos.compactMap(\.id)
         let stored = { AppPreferences(defaults: self.defaults).smartPreviewWantedSet.wanted }
+        catalog.smartPreviews.wantedPersistDelayNanoseconds = 50_000_000
         catalog.withWantedSet { $0.add(ids) }
         XCTAssertEqual(stored(), ids)
         catalog.withWantedSet(persist: .coalesced) { $0.remove([ids[0]]) }
         XCTAssertEqual(catalog.smartPreviewWantedSet.wanted, [ids[1]], "in memory at once")
         XCTAssertEqual(stored(), ids, "the stored set is unchanged right after the job")
-        try await Task.sleep(nanoseconds: 1_300_000_000)
+        for _ in 0..<200 where stored() != [ids[1]] { try await Task.sleep(nanoseconds: 25_000_000) }
         XCTAssertEqual(stored(), [ids[1]], "written by the timer, no run end needed")
 
         // forget cancels a pending timer: nothing is written after it.
@@ -556,8 +557,11 @@ final class SmartPreviewCatchUpTests: XCTestCase {
         catalog.withWantedSet(persist: .coalesced) { $0.remove([ids[1]]) }
         catalog.forgetSmartPreviewWantedSet()
         XCTAssertNil(catalog.smartPreviews.wantedPersistTask, "forget drops the pending timer")
-        try await Task.sleep(nanoseconds: 1_300_000_000)
-        XCTAssertEqual(stored(), [], "the stale timer did not write the old set back")
+        // A live timer would flush the in-memory set when it fires: change that set directly (no persist, no new timer) and outwait it.
+        catalog.smartPreviews.wantedSet = SmartPreviewWantedSet(wanted: [ids[0]])
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(stored(), [], "the stale timer did not write the injected set")
+        catalog.smartPreviews.wantedSet = SmartPreviewWantedSet()
         XCTAssertEqual(catalog.smartPreviewWantedSet, SmartPreviewWantedSet())
     }
 

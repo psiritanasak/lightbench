@@ -24,7 +24,7 @@ final class ImageRenderer: NSObject, MTKViewDelegate {
     /// headroom created by adjustments like exposure. Conversion to display
     /// sRGB happens only at final render, via `outputColorSpace` below (the
     /// "output transform" stage of the fixed pipeline).
-    private let workingColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+    static let workingColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
         ?? CGColorSpace(name: CGColorSpace.linearSRGB)
         ?? CGColorSpaceCreateDeviceRGB()
     /// Not `private`: `MetalImageView.makeNSView` tags the presenting
@@ -219,11 +219,17 @@ final class ImageRenderer: NSObject, MTKViewDelegate {
         }
         self.device = device
         self.commandQueue = queue
-        self.ciContext = CIContext(mtlDevice: device, options: [
+        self.ciContext = Self.makeContext(device: device)
+        super.init()
+    }
+
+    /// The ONE place the renderer's Core Image context is built (extended-linear working space, half-float working format). Shared with tests
+    /// so a render test goes through the same options as the real draw path.
+    static func makeContext(device: MTLDevice) -> CIContext {
+        CIContext(mtlDevice: device, options: [
             .workingColorSpace: workingColorSpace,
             .workingFormat: CIFormat.RGBAh
         ])
-        super.init()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}

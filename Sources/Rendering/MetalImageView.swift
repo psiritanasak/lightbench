@@ -80,13 +80,14 @@ struct MetalImageView: NSViewRepresentable {
         let renderer = context.coordinator
         // `hdrPreview` is a render-affecting input (the output colour space): it changes the mode, which redraws inside `refreshHDRMode`.
         (nsView as? ResizingMTKView)?.userWantsHDR = hdrPreview
-        (nsView as? ResizingMTKView)?.refreshHDRMode()
         guard image !== renderer.image || editState != renderer.editState || compare != renderer.compare
             || zoomScale != renderer.zoomScale || panOffset != renderer.panOffset
         else {
             (nsView as? ResizingMTKView)?.onScrollZoom = onScrollZoom
             (nsView as? ResizingMTKView)?.onMagnifyZoom = onMagnifyZoom
             (nsView as? ResizingMTKView)?.zoomEnabled = zoomEnabled
+            // Nothing else changed: a mode flip alone redraws inside the refresh.
+            (nsView as? ResizingMTKView)?.refreshHDRMode()
             return
         }
         renderer.image = image
@@ -97,7 +98,9 @@ struct MetalImageView: NSViewRepresentable {
         (nsView as? ResizingMTKView)?.onScrollZoom = onScrollZoom
         (nsView as? ResizingMTKView)?.onMagnifyZoom = onMagnifyZoom
         (nsView as? ResizingMTKView)?.zoomEnabled = zoomEnabled
-        nsView.setNeedsDisplay(nsView.bounds)
+        // After the renderer assignments above, so a mode flip draws the NEW image; a flip already queued a display itself.
+        let flipped = (nsView as? ResizingMTKView)?.refreshHDRMode() ?? false
+        if !flipped { nsView.setNeedsDisplay(nsView.bounds) }
         (nsView as? ResizingMTKView)?.watchdog.requested()
     }
 
@@ -137,14 +140,19 @@ private final class ResizingMTKView: MTKView {
 
     /// Recomputes the preview mode from the user's switch and THIS window's screen, and when it changed applies the layer config and the
     /// renderer's mode together and redraws. Called from `updateNSView` and from the screen-change notifications.
-    func refreshHDRMode() {
-        guard let renderer, let metalLayer = layer as? CAMetalLayer else { return }
+    /// Returns true when the mode changed (a display has then been requested, so the caller needs no second request of its own).
+    @discardableResult
+    func refreshHDRMode() -> Bool {
+        guard let renderer, let metalLayer = layer as? CAMetalLayer else { return false }
         let changed = HDRPreviewPolicy.refresh(userEnabled: userWantsHDR, potentialEDR: potentialEDR, renderer: renderer, layer: metalLayer)
-        guard changed else { return }
-        setNeedsDisplay(bounds)
-        // Present the new frame with the new tag now, so no frame is shown with a mismatched pair (only when there is something to draw into).
-        if window != nil, bounds.width > 0, bounds.height > 0 { draw() }
+        guard changed else { return false }
         watchdog.requested()
+        // DELIBERATELY twice on a flip (rare): the synchronous draw presents the new frame with the new tag at once, and the queued display
+        // is the safety net. `draw(in:)` counts a draw before its drawable guard, so a draw that gets no drawable (timeout, layer not laid
+        // out yet) would otherwise leave the old frame under the NEW tag with the watchdog satisfied.
+        setNeedsDisplay(bounds)
+        if window != nil, bounds.width > 0, bounds.height > 0 { draw() }
+        return true
     }
 
     /// The screen headroom source: THIS window's screen (else the main one). A property so the logic around it is testable.

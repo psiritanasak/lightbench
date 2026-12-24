@@ -211,6 +211,33 @@ enum ExportSheetRules {
         return String(current ?? 500)
     }
 
+    /// The resize the sheet's Resize toggle and long-edge field stand for. `startExport` writes exactly this into the settings, and the
+    /// preset pop-up compares and saves with it, because the toggle and the field are sheet-local until then.
+    static func resize(useCustom: Bool, longEdgeText: String) -> ExportResize {
+        // An invalid or empty field falls back to 2048 rather than a silent no-op-sized export.
+        // Whole pixels: the field is re-shown rounded (`localControls`), so a fraction would not survive a preset round trip.
+        let parsed: CGFloat = Double(longEdgeText).flatMap { $0.isFinite ? CGFloat($0).rounded() : nil } ?? 2048
+        return useCustom ? ExportResize.maxLongEdge(parsed).sanitized : .original
+    }
+
+    /// What the sheet-local controls (Resize toggle, long-edge text, size-limit text) must show for these settings. A nil text means "keep
+    /// whatever is typed" (nothing to show: no limit / no custom resize). Used when the sheet appears AND after a preset is applied, so the
+    /// two can never disagree.
+    struct LocalControls: Equatable {
+        var useCustomResize: Bool
+        var longEdgeText: String?
+        var sizeLimitText: String?
+    }
+
+    static func localControls(for settings: ExportSettings) -> LocalControls {
+        var controls = LocalControls(useCustomResize: false, longEdgeText: nil, sizeLimitText: settings.maxFileSizeKB.map(String.init))
+        if case .maxLongEdge(let edge) = settings.resize.sanitized {
+            controls.useCustomResize = true
+            controls.longEdgeText = String(Int(edge.rounded()))
+        }
+        return controls
+    }
+
     static func title(count: Int, kind: ExportKind) -> String {
         switch kind {
         case .rendered: return "Export \(count) Photo\(count == 1 ? "" : "s")"

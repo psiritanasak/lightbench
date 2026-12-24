@@ -29,6 +29,14 @@ struct ExportOptionsView: View {
     /// The typed maximum size in KB (seeded from the stored limit; the setting is only written for a valid number).
     @State private var sizeLimitText = "500"
     @FocusState private var sizeLimitFocused: Bool
+    /// The inline preset-name row (not a nested sheet or alert): nil when closed.
+    private enum PresetNaming: Equatable { case saving, renaming(UUID) }
+    @State private var presetNaming: PresetNaming?
+    @State private var presetNameText = ""
+    @State private var presetMessage: String?
+    /// The existing preset a refused duplicate name points at, offered for replacing.
+    @State private var presetReplaceID: UUID?
+    @FocusState private var presetNameFocused: Bool
 
     /// What the keyword toggle does and does NOT control. The toggle only adds the keywords typed in the Library; keywords
     /// the original file already carries (e.g. written by another app) follow the Metadata setting, not this toggle.
@@ -142,6 +150,7 @@ struct ExportOptionsView: View {
     private var options: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             sectionHeader("File")
+            presetRow
             Picker("Output", selection: $exportModel.settings.kind) {
                 ForEach(ExportKind.allCases) { kind in
                     Text(kind.label).tag(kind)
@@ -391,6 +400,124 @@ struct ExportOptionsView: View {
         }
     }
 
+    // MARK: - Presets
+
+    /// The Preset pop-up and, while a name is being typed, its inline row. Disabled in Original mode (a preset is a rendering recipe).
+    private var presetRow: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack {
+                Text("Preset")
+                Menu {
+                    ForEach(exportModel.presets) { preset in
+                        Button {
+                            applyPreset(preset)
+                        } label: {
+                            if shownPreset?.id == preset.id { Label(preset.name, systemImage: "checkmark") } else { Text(preset.name) }
+                        }
+                    }
+                    if !exportModel.presets.isEmpty { Divider() }
+                    Button("Save Current Settings as Preset…") { beginPresetNaming(.saving) }
+                    if let matched = shownPreset {
+                        Button("Rename “\(matched.name)”…") { beginPresetNaming(.renaming(matched.id), text: matched.name) }
+                        Button("Delete “\(matched.name)”", role: .destructive) { exportModel.deletePreset(id: matched.id) }
+                    }
+                } label: {
+                    Text(shownPreset?.name ?? "Custom")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("Export preset")
+            }
+            if presetNaming != nil {
+                HStack {
+                    TextField("Preset name", text: $presetNameText)
+                        .focused($presetNameFocused)
+                        .onSubmit { commitPresetName() }
+                        .onExitCommand { endPresetNaming() }
+                        .onChange(of: presetNameText) { _, _ in
+                            // A refusal (and the replace offer it carried) belongs to the name that was refused, not to what is typed now.
+                            presetMessage = nil
+                            presetReplaceID = nil
+                        }
+                        .accessibilityLabel("Preset name")
+                    Button("Save") { commitPresetName() }.buttonStyle(.flat)
+                    Button("Cancel") { endPresetNaming() }.buttonStyle(.flat)
+                }
+                if let message = presetMessage {
+                    Text(message).font(.caption).foregroundStyle(Theme.error)
+                }
+                if let id = presetReplaceID {
+                    Button("Replace it with the current settings") {
+                        commitShownSettings()
+                        exportModel.overwritePreset(id: id)
+                        endPresetNaming()
+                    }
+                    .buttonStyle(.flat)
+                }
+            }
+        }
+        .disabled(!renderControlsEnabled)
+    }
+
+    private func beginPresetNaming(_ mode: PresetNaming, text: String = "") {
+        presetNaming = mode
+        presetNameText = text
+        presetMessage = nil
+        presetReplaceID = nil
+        presetNameFocused = true
+    }
+
+    private func endPresetNaming() {
+        presetNaming = nil
+        presetNameText = ""
+        presetMessage = nil
+        presetReplaceID = nil
+    }
+
+    private func applyPreset(_ preset: ExportPreset) {
+        endPresetNaming()
+        exportModel.applyPreset(preset)
+        seedLocalControls()
+    }
+
+    private func commitPresetName() {
+        guard let mode = presetNaming else { return }
+        let verdict: ExportPresetNaming.Verdict
+        switch mode {
+        case .saving:
+            commitShownSettings() // a saved preset holds what is on screen, including the sheet-local resize
+            verdict = exportModel.savePreset(named: presetNameText)
+        case .renaming(let id):
+            verdict = exportModel.renamePreset(id: id, to: presetNameText)
+        }
+        if case .ok = verdict { endPresetNaming(); return }
+        presetMessage = ExportPresetNaming.message(for: verdict)
+        presetReplaceID = (verdict == .duplicate && mode == .saving) ? exportModel.preset(named: presetNameText)?.id : nil
+    }
+
+    /// Seeds the sheet-local controls (Resize toggle, long-edge text, size-limit text) from the settings — otherwise the Export button would
+    /// overwrite a stored long edge with "original" from this sheet's own unseeded defaults. The ONLY place that does it: it runs when the
+    /// sheet appears and after a preset is applied (a source pin keeps it that way).
+    private func seedLocalControls() {
+        let controls = ExportSheetRules.localControls(for: exportModel.settings)
+        useCustomResize = controls.useCustomResize
+        if let text = controls.longEdgeText { maxLongEdgeText = text }
+        if let text = controls.sizeLimitText { sizeLimitText = text }
+    }
+
+    /// The settings as the sheet currently shows them: the model's, with the sheet-local resize applied (the toggle and the field only reach
+    /// the model on Export). Presets are compared with and saved from this.
+    private var shownSettings: ExportSettings {
+        var shown = exportModel.settings
+        shown.resize = ExportSheetRules.resize(useCustom: useCustomResize, longEdgeText: maxLongEdgeText)
+        return shown
+    }
+
+    private var shownPreset: ExportPreset? { exportModel.matchingPreset(for: shownSettings) }
+
+    /// Writes the sheet-local resize into the model, so a preset saved now holds what is on screen.
+    private func commitShownSettings() { exportModel.settings = shownSettings }
+
     /// Writes the dialog's choices into the settings and hands over to the export. Runs from the sheet's Export button.
     private func startExport() {
         sizeLimitText = ExportSheetRules.effectiveSizeLimitText(typed: sizeLimitText, current: exportModel.settings.maxFileSizeKB)
@@ -399,8 +526,7 @@ struct ExportOptionsView: View {
         }
         // `resized(_:option:)` also guards against a non-positive value, but clamping here too means an invalid/empty field falls back to a
         // sane default rather than a silent no-op-sized export.
-        let parsedLongEdge: CGFloat = Double(maxLongEdgeText).flatMap { $0.isFinite ? CGFloat($0) : nil } ?? 2048
-        exportModel.settings.resize = useCustomResize ? ExportResize.maxLongEdge(parsedLongEdge).sanitized : .original
+        exportModel.settings.resize = ExportSheetRules.resize(useCustom: useCustomResize, longEdgeText: maxLongEdgeText)
         dismiss()
         // Deferred to the next run loop turn, AFTER the sheet has actually finished dismissing — live-tested and confirmed: calling
         // `onExport()` (which opens an `NSOpenPanel.runModal()`) synchronously right after `dismiss()` races the sheet's own
@@ -417,7 +543,8 @@ struct ExportOptionsView: View {
     var body: some View {
         SheetScaffold(
             title: ExportSheetRules.title(count: photoCount, kind: exportModel.settings.kind), size: .medium,
-            actions: .commit(verb: "Export", enabled: !(photoCount == 0 || (preview?.blocksExport ?? false))),
+            // While the preset-name row is open Return belongs to its field (it saves the preset); Export gets it back when the row closes.
+            actions: .commit(verb: "Export", enabled: !(photoCount == 0 || (preview?.blocksExport ?? false)), primaryIsDefault: presetNaming == nil),
             onDismiss: { dismiss() }, onPrimary: startExport
         ) {
             ViewThatFits(in: .vertical) {
@@ -430,13 +557,7 @@ struct ExportOptionsView: View {
         .onChange(of: exportModel.settings.watermark.text) { _, _ in refreshLogoState() }
         .onAppear {
             refreshLogoState()
-            // Seed the resize controls from the remembered setting — otherwise the Export button would overwrite a
-            // stored long edge with "original" from this sheet's own unseeded defaults.
-            if let kb = exportModel.settings.maxFileSizeKB { sizeLimitText = String(kb) }
-            if case .maxLongEdge(let edge) = exportModel.settings.resize.sanitized {
-                useCustomResize = true
-                maxLongEdgeText = String(Int(edge.rounded()))
-            }
+            seedLocalControls()
         }
         .task {
             guard let photo = previewPhoto else { return }

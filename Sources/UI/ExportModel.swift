@@ -30,6 +30,12 @@ final class ExportModel: ObservableObject {
     private let store: ExportSettingsStore
     nonisolated static let feedbackTitle = "Export"
 
+    /// The saved Export presets, in saved order (see `ExportPreset`). Every change is written straight through to the store.
+    @Published private(set) var presets: [ExportPreset]
+    private let presetStore: ExportPresetStore
+    private let avifProbe: @Sendable () -> Bool
+    private let webpProbe: @Sendable () -> Bool
+
     /// Whether the HDR probe has answered and been applied (tests wait on it).
     @Published private(set) var hdrProbeApplied = false
     private let hdrProbe: @Sendable () -> Bool
@@ -40,9 +46,16 @@ final class ExportModel: ObservableObject {
 
     init(
         store: ExportSettingsStore = ExportSettingsStore(), hdrProbe: @escaping @Sendable () -> Bool = { HDRExportSupport.isWritable },
-        gainMapProbe: @escaping @Sendable (ExportFormat) -> Bool = { GainMapSupport.isWritable(for: $0) }
+        gainMapProbe: @escaping @Sendable (ExportFormat) -> Bool = { GainMapSupport.isWritable(for: $0) },
+        presetStore: ExportPresetStore = ExportPresetStore(),
+        avifProbe: @escaping @Sendable () -> Bool = { AVIFSupport.isWritable },
+        webpProbe: @escaping @Sendable () -> Bool = { WebPSupport.isWritable }
     ) {
         self.store = store
+        self.presetStore = presetStore
+        self.presets = presetStore.load()
+        self.avifProbe = avifProbe
+        self.webpProbe = webpProbe
         self.hdrProbe = hdrProbe
         self.gainMapProbe = gainMapProbe
         // A stored HDR choice is loaded as is (the probe is a real encode and must not run here, on the main thread) and reset below once
@@ -81,6 +94,66 @@ final class ExportModel: ObservableObject {
     /// the warm-up has finished runs its cold full encode (HEIC or JPEG) synchronously on the main actor; `GainMapSupport.isWritable(for:)` is
     /// not single-flight, so the warm-up and this call may both compute it (harmless: the same answer, written twice).
     func settingsForRun() -> ExportSettings { settings.resolvingHDR(writable: hdrProbe()).resolvingGainMap(writable: gainMapProbe) }
+
+    // MARK: - Presets
+
+    /// The preset whose settings equal what the sheet SHOWS, if any (`shown` = the model's settings with the sheet-local resize applied, see
+    /// `ExportOptionsView.shownSettings`). Derived every time (no stored "selected" flag), so it can never be stale: changing any control
+    /// after choosing a preset simply stops matching.
+    func matchingPreset(for shown: ExportSettings) -> ExportPreset? { presets.first { $0.settings == shown } }
+
+    /// The preset with this name (same identity rule as the naming check), if any.
+    func preset(named typed: String) -> ExportPreset? {
+        guard let name = KeywordName.normalize(typed) else { return nil }
+        let key = KeywordName.key(for: name)
+        return presets.first { KeywordName.key(for: $0.name) == key }
+    }
+
+    /// Saves the sheet's current settings under a new name.
+    @discardableResult
+    func savePreset(named typed: String) -> ExportPresetNaming.Verdict {
+        let verdict = ExportPresetNaming.verdict(for: typed, existing: presets)
+        guard case .ok(let name) = verdict else { return verdict }
+        var snapshot = settings
+        snapshot.kind = .rendered // a preset is never an Original copy
+        presets.append(ExportPreset(id: UUID(), name: name, settings: snapshot))
+        presetStore.save(presets)
+        return verdict
+    }
+
+    /// Replaces an existing preset's settings with the sheet's current ones (its name stays).
+    func overwritePreset(id: UUID) {
+        guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
+        var snapshot = settings
+        snapshot.kind = .rendered
+        presets[index].settings = snapshot
+        presetStore.save(presets)
+    }
+
+    @discardableResult
+    func renamePreset(id: UUID, to typed: String) -> ExportPresetNaming.Verdict {
+        let verdict = ExportPresetNaming.verdict(for: typed, existing: presets, renaming: id)
+        guard case .ok(let name) = verdict, let index = presets.firstIndex(where: { $0.id == id }) else { return verdict }
+        presets[index].name = name
+        presetStore.save(presets)
+        return verdict
+    }
+
+    func deletePreset(id: UUID) {
+        presets.removeAll { $0.id == id }
+        presetStore.save(presets)
+    }
+
+    /// Makes the preset's settings the sheet's settings (and, through `settings.didSet`, the remembered last-used set). Goes through the same
+    /// coercion as a launch (`ExportSettingsStore.coerced`): a format or HDR choice this Mac cannot write resets that field only. Always
+    /// rendered: a preset never arms Original. A stored HDR or gain-map choice reads the cached probe on the main actor, the same accepted
+    /// window as `settingsForRun()`: the answer is warmed in the background at launch, so it only waits if applied before that finished.
+    func applyPreset(_ preset: ExportPreset) {
+        var next = ExportSettingsStore.coerced(
+            preset.settings, avifWritable: avifProbe(), webpWritable: webpProbe(), hdrWritable: hdrProbe(), gainMapWritable: gainMapProbe)
+        next.kind = .rendered
+        settings = next
+    }
 
     /// Opens the format/quality/resize options sheet. The destination
     /// folder is picked AFTER the user confirms those options, in

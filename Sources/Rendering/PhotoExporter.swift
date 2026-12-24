@@ -215,27 +215,39 @@ struct ExportSettingsStore {
         gainMapWritable: (ExportFormat) -> Bool = { GainMapSupport.isWritable(for: $0) }
     ) -> ExportSettings {
         if let data = defaults.data(forKey: Self.key) {
-            var stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
-            // A remembered format this machine cannot write (AVIF from another OS, or after a downgrade) resets that field only.
-            if stored.format == .avif, !avifWritable() { stored.format = ExportSettings().format }
-            if stored.format == .webp, !webpWritable() { stored.format = ExportSettings().format }
-            // A remembered HDR choice resets to SDR when the format is no longer HEIC or this machine cannot write HDR (the probe
-            // is a real encode, so it runs only when an HDR choice is stored, like the AVIF one).
-            switch stored.dynamicRange {
-            case .sdr: break
-            case .hdrPQ, .hdrHLG:
-                if stored.format != .heic || !hdrWritable() { stored.dynamicRange = ExportSettings().dynamicRange }
-            case .gainMap:
-                // Same rule for the gain map: only HEIC / JPEG, only where this OS wrote one in the real round trip.
-                if !GainMapExport.supportedFormats.contains(stored.format) || !gainMapWritable(stored.format) { stored.dynamicRange = ExportSettings().dynamicRange }
-            }
-            return stored
+            let stored = (try? JSONDecoder().decode(ExportSettings.self, from: data)) ?? ExportSettings()
+            return Self.coerced(stored, avifWritable: avifWritable(), webpWritable: webpWritable(), hdrWritable: hdrWritable(), gainMapWritable: gainMapWritable)
         }
         guard let legacy = defaults.data(forKey: Self.legacyKey),
               var migrated = try? JSONDecoder().decode(ExportSettings.self, from: legacy) else { return ExportSettings() }
         migrated.metadata = ExportSettings().metadata
         save(migrated)
         return migrated
+    }
+
+    /// Settings that came from storage (the remembered set or a saved Export preset) made safe for THIS Mac: a format it cannot write (AVIF
+    /// from another OS or after a downgrade, WebP) resets that field only; an HDR choice resets to SDR when the format is no longer HEIC or
+    /// the machine cannot write HDR; a gain-map choice resets where this OS did not write one in the real round trip. The probes are
+    /// plain values here, so callers keep deciding WHEN an expensive probe runs (`load` passes autoclosures it evaluates lazily below).
+    static func coerced(
+        _ settings: ExportSettings, avifWritable: @autoclosure () -> Bool, webpWritable: @autoclosure () -> Bool,
+        hdrWritable: @autoclosure () -> Bool, gainMapWritable: (ExportFormat) -> Bool
+    ) -> ExportSettings {
+        var stored = settings
+        // A remembered format this machine cannot write (AVIF from another OS, or after a downgrade) resets that field only.
+        if stored.format == .avif, !avifWritable() { stored.format = ExportSettings().format }
+        if stored.format == .webp, !webpWritable() { stored.format = ExportSettings().format }
+        // A remembered HDR choice resets to SDR when the format is no longer HEIC or this machine cannot write HDR (the probe
+        // is a real encode, so it runs only when an HDR choice is stored, like the AVIF one).
+        switch stored.dynamicRange {
+        case .sdr: break
+        case .hdrPQ, .hdrHLG:
+            if stored.format != .heic || !hdrWritable() { stored.dynamicRange = ExportSettings().dynamicRange }
+        case .gainMap:
+            // Same rule for the gain map: only HEIC / JPEG, only where this OS wrote one in the real round trip.
+            if !GainMapExport.supportedFormats.contains(stored.format) || !gainMapWritable(stored.format) { stored.dynamicRange = ExportSettings().dynamicRange }
+        }
+        return stored
     }
 
     func save(_ settings: ExportSettings) {

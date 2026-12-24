@@ -699,6 +699,8 @@ struct ContentView: View {
             AppPreferences.shared.libraryInfoPanelVisible = isInfoPanelVisible
         case .revertToOriginal:
             document.revertToOriginal()
+        case .closePhoto:
+            if let reason = closeEditorPhotoNow() { catalog.post(.error("Couldn't close the photo", reason)) }
         case .export:
             exportModel.beginExport()
         }
@@ -1044,11 +1046,26 @@ struct ContentView: View {
         guard EditorCloseForRename.shouldClose(
             showLibrary: showLibrary, cullActive: cull.isActive, openPath: document.currentURL?.path, batchPaths: paths,
             canStart: canStart && !renameModel.isWorking && renameProviders.busyReason() == nil) else { return true }
-        if case .refused(let reason) = document.closePhoto() {
+        if let reason = closeEditorPhotoNow() {
             catalog.post(.error("Couldn't rename yet", reason))
             return false
         }
         return true
+    }
+
+    /// THE one place the Editor's photo is closed (rename, Move to Trash, Relocate Folder and Photo > Close Photo all come here). Returns the
+    /// refusal text, or nil when the photo was closed or none was open.
+    private func closeEditorPhotoNow() -> String? {
+        if case .refused(let reason) = document.closePhoto() { return reason }
+        return nil
+    }
+
+    /// The hook `TrashModel` / `RelocateFolderModel` call AFTER their own checks passed: closes the open photo when it is in `scope`, in the
+    /// Library only. Returns the refusal text (the model then reports it and does NOT run), or nil to go on.
+    private func closeEditorPhotoForAction(_ scope: EditorCloseForAction.Scope) -> String? {
+        guard EditorCloseForAction.shouldClose(
+            showLibrary: showLibrary, cullActive: cull.isActive, openPath: document.currentURL?.path, scope: scope) else { return nil }
+        return closeEditorPhotoNow()
     }
 
     /// Photo-switch cleanup (D13): the same three discards the disarm `.onChange`s run, but for whatever is armed RIGHT NOW and while the
@@ -1367,6 +1384,9 @@ struct ContentView: View {
                 }
                 // D13: drop an armed-but-unfinished mask / Point Color from the OUTGOING photo before `load(from:)` flushes and swaps state.
                 document.willSwitchPhoto = { discardUnfinishedPlaceholders() }
+                // Move to Trash / Relocate Folder close the open photo first when it is part of the action (D41 follow-up).
+                catalog.trash.closeEditorPhoto = { closeEditorPhotoForAction($0) }
+                catalog.relocateFolder.closeEditorPhoto = { closeEditorPhotoForAction($0) }
             }
     }
 

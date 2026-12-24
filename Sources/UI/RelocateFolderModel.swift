@@ -43,6 +43,9 @@ final class RelocateFolderModel: ObservableObject {
         return panel.url
     }
 
+    /// Set by `ContentView`: closes the Editor's photo when it is under the old root (Library only) and returns the refusal text, or nil.
+    var closeEditorPhoto: @MainActor (EditorCloseForAction.Scope) -> String? = { _ in nil }
+
     nonisolated static let editorPhotoMessage =
         "The photo open in the Editor is in this folder. Close it (go back to the Library, then open another photo) and try again."
 
@@ -54,6 +57,15 @@ final class RelocateFolderModel: ObservableObject {
         guard let collection = catalog.collections.first(where: { $0.id == collectionID && $0.isFolder }),
               let oldRoot = collection.folderPath else {
             statusMessage = "This folder is no longer in the Library."
+            return
+        }
+        // The photo open in the Editor is under this folder: close it first, but ONLY when everything else would let the relocation start
+        // (checked with the open photo treated as closed). A refused close reports one error and goes no further; a photo that is NOT
+        // closed (Cull, a refused close) still hits the open-photo refusal below. Accepted: cancelling the folder panel leaves the Editor empty.
+        if let open = providers.openPhotoPath(), RelocateFolderRules.openPhotoIsUnder(open, root: oldRoot),
+           refusal(oldRoot: oldRoot, providers: providers, catalog: catalog, ignoringOpenPhoto: true) == nil,
+           let reason = closeEditorPhoto(.folder(oldRoot: oldRoot)) {
+            statusMessage = reason
             return
         }
         if let reason = refusal(oldRoot: oldRoot, providers: providers, catalog: catalog) { statusMessage = reason; return }
@@ -116,13 +128,13 @@ final class RelocateFolderModel: ObservableObject {
     }
 
     /// Why the relocation must not run right now, or nil. The tool's OWN busy flag is not counted (it would refuse itself).
-    private func refusal(oldRoot: String, providers: RenameProviders, catalog: CatalogModel) -> String? {
+    private func refusal(oldRoot: String, providers: RenameProviders, catalog: CatalogModel, ignoringOpenPhoto: Bool = false) -> String? {
         if catalog.isRenameInProgress { return CatalogModel.renameInProgressMessage }
         if let reason = providers.busyReason() { return reason }
         if catalog.toolSheetIsBusyExceptRelocate || catalog.fileToolBusyExceptRelocate {
             return "Another task is running or a sheet is open — finish it first."
         }
-        if let open = providers.openPhotoPath(), RelocateFolderRules.openPhotoIsUnder(open, root: oldRoot) { return Self.editorPhotoMessage }
+        if !ignoringOpenPhoto, let open = providers.openPhotoPath(), RelocateFolderRules.openPhotoIsUnder(open, root: oldRoot) { return Self.editorPhotoMessage }
         return nil
     }
 }

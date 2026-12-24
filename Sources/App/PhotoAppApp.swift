@@ -300,6 +300,10 @@ struct PhotoAppApp: App {
                 Button("Revert to Original") { bridge.request = .revertToOriginal }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(!ViewCommandRules.isEnabled(.revertToOriginal, context: viewContext))
+                // Editor-only: lets go of the open photo (flushes its edits first and refuses when they cannot be saved: `closePhoto`).
+                // No shortcut on purpose: ⌘W is the window's. `ContentView` performs the request.
+                Button("Close Photo") { bridge.request = .closePhoto }
+                    .disabled(!ViewCommandRules.isEnabled(.closePhoto, context: viewContext))
                 // Virtual copies: another independent edit version of the same file (Lightroom's own ⌘'). Library: the selected visible
                 // photos, else the focused one; Editor: the open photo/version. Edits made so far in the Editor are flushed first.
                 Button(PhotoActionMenu.title(.createVirtualCopy)) { actions.perform(.run(.createVirtualCopy), clicked: nil) }

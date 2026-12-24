@@ -14,6 +14,8 @@ enum ViewCommand: Equatable {
     case toggleFilmstrip
     case toggleInfoPanel
     case revertToOriginal
+    /// Photo > Close Photo: lets go of the photo the Editor holds (`ImageDocumentModel.closePhoto`, which keeps every one of its safety refusals).
+    case closePhoto
     case export
 }
 
@@ -63,6 +65,9 @@ enum ViewCommandRules {
             return c.mode == .library && free
         case .revertToOriginal:
             return editor && c.hasOpenImage && c.canRevert && !c.loadInFlight && !c.renameWorking && free
+        case .closePhoto:
+            // Only while the Editor shows the open photo. Not during a load or a rename; `closePhoto` itself refuses the rest (analyses, unsaved edits).
+            return editor && c.hasOpenImage && !c.loadInFlight && !c.renameWorking && free
         case .export:
             return c.mode == .library && c.canExport && !c.renameWorking && !c.modalUp
         }
@@ -77,7 +82,7 @@ enum ViewCommandRules {
         case .selectTab(let tab): return c.selectedTab == tab
         case .toggleFilmstrip: return c.filmstripVisible
         case .toggleInfoPanel: return c.infoPanelVisible
-        case .showLibrary, .showEditor, .revertToOriginal, .export, .toggleCropZoom: return false
+        case .showLibrary, .showEditor, .revertToOriginal, .closePhoto, .export, .toggleCropZoom: return false
         }
     }
 

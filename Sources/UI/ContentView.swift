@@ -2077,6 +2077,10 @@ struct ContentView: View {
                             onMagnifyZoom: { fraction, magnification in handleMagnifyZoom(paneFraction: fraction, magnification: magnification) },
                             hdrPreview: hdrPreviewOn
                         )
+                        // `ImageRenderer.draw` returns early without an image and never clears the drawable, so after Close Photo / a
+                        // rename-close the closed photo's last frame would stay on screen behind the "No photo open" hint (seen live
+                        // 2026-12-24). With nothing open the canvas is hidden instead.
+                        .opacity(document.currentImage == nil ? 0 : 1)
                         // Covers the async gap while a RAW photo's one-time
                         // `RawDecoder.materialize` is in flight (see
                         // `ImageDocumentModel.isLoadingImage`'s doc comment)

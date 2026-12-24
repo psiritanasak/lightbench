@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import os
 
 /// "HDR gain map (SDR compatible)": the ordinary 8-bit SDR file plus an ISO 21496-1 gain map (an auxiliary image holding, per pixel, how
 /// much brighter the HDR rendition is). SDR readers ignore it and show the normal picture; HDR-aware ones (Photos, Quick Look) apply it up
@@ -18,9 +19,10 @@ import ImageIO
 /// the spike's SDR base was a `CIColorClamp`, not the production flatten; `testWriteThroughPhotoExporter...` repeats it with the real writer).
 /// `contentHeadroom` is not set because its setter is macOS 26+ only.
 ///
-/// The HDR rendition is `ExportDynamicRange.prepared` of the image already flattened ONCE in the output-encoded space (the same flatten as the
-/// SDR primary; `prepared`'s own flatten then has nothing to do), negatives clamped in BT.2020, hue-preserving cap at
-/// `headroomCeiling` = 4.0 times SDR white): the same ceiling the 10-bit PQ/HLG export uses. The primary is exactly what the plain SDR
+/// The HDR rendition is `hdrRendition`: `ExportDynamicRange.prepared` of the image already flattened ONCE in the output-encoded space (the same
+/// flatten as the SDR primary; `prepared`'s own flatten then has nothing to do; negatives clamped in BT.2020, hue-preserving cap at
+/// `headroomCeiling` = 4.0 times SDR white, the same ceiling the 10-bit PQ/HLG export uses), blended with the SDR picture's own output-gamut-clipped
+/// colour by `GainMapGate.cikernel` so that a colour that is merely outside the output gamut (largest BT.2020 channel below SDR white) gets gain 1. The primary is exactly what the plain SDR
 /// export would have written, so the SDR path (`ExportDynamicRange.sdr`) is untouched and a gain-map file's base looks like it.
 enum GainMapExport {
     /// The formats a gain map can be added to (both written and read back in the spike).
@@ -34,7 +36,7 @@ enum GainMapExport {
         // export). The HDR image is made from that flattened image, so a partly transparent edge has the same colour in both and the gain
         // there is 1. (`prepared` flattens in linear light, which gave 187 vs 126 for that red and a gain above 1 on every anti-aliased edge.)
         let sdr = PhotoExporter.flattenedOverBlack(image, outputColorSpace: outputColorSpace).settingProperties(image.properties)
-        let hdr = ExportDynamicRange.prepared(sdr)
+        let hdr = hdrRendition(sdr: sdr, outputColorSpace: outputColorSpace)
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
         let options: [CIImageRepresentationOption: Any] = [key: quality, .hdrImage: hdr]
         switch format {
@@ -43,6 +45,52 @@ enum GainMapExport {
         case .png, .tiff, .avif, .webp: return nil
         }
     }
+
+    /// Largest linear BT.2020 channel at which the HDR rendition starts to differ from the SDR picture, and the width of the smoothstep to the
+    /// full HDR value. BY-EYE conventions.
+    static let highlightStart: Float = 1.0
+    static let highlightRamp: Float = 0.1
+
+    /// The HDR image handed to the encoder: `ExportDynamicRange.prepared(sdr)` (hue-preserving 4.0 cap) where the pixel's largest linear
+    /// BT.2020 channel is above SDR white, and the SDR picture's own colour (clipped per channel to the OUTPUT gamut, as the 8-bit file stores
+    /// it) where it is not, blended by w = smoothstep(`highlightStart`, `highlightStart + highlightRamp`, max BT.2020 channel). Without the
+    /// gate a saturated colour outside the output gamut but far below white (Display P3 red (1, 0, 0.2) written as sRGB: linear (1.225, -0.042,
+    /// 0.2)) kept its out-of-range channel in the HDR image while the file clips it: gain 1.225 on a picture with no highlight, applied to
+    /// every channel. BT.2020 (not luminance, not the output gamut) so a saturated bright colour such as (3, 0.2, 0.2) keeps its boost.
+    /// Colours outside BT.2020 itself can still leak a gain (rare). Side effect: a bright saturated colour that stays inside BT.2020 with its
+    /// largest channel below 1, e.g. linear sRGB (1.3, 0.2, 0.2) (BT.2020 red about 0.89), gets gain 1 too: a P3 red and an over-exposed sRGB red
+    /// are the same numbers in the working space, so this is inherent. Falls back to `prepared` alone (LOUD: error log + `assertionFailure` in a
+    /// debug build, the `HDRPrepare` pattern; the export still succeeds, with the old gain on out-of-gamut colours) when the kernel or a conversion fails.
+    static func hdrRendition(sdr: CIImage, outputColorSpace: CGColorSpace) -> CIImage {
+        let hdr = ExportDynamicRange.prepared(sdr)
+        let extent = sdr.extent
+        if extent.isInfinite { return hdr }
+        guard let kernel = gateKernel, let rec2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020),
+              let in2020 = sdr.matchedFromWorkingSpace(to: rec2020), let encoded = sdr.matchedFromWorkingSpace(to: outputColorSpace) else { return gateFailed(hdr) }
+        let clipped = encoded.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+        ])
+        guard let sdrLinear = clipped.matchedToWorkingSpace(from: outputColorSpace),
+              let out = kernel.apply(extent: extent, arguments: [hdr, sdrLinear, in2020, highlightStart, highlightRamp]) else { return gateFailed(hdr) }
+        return out.cropped(to: extent).settingProperties(sdr.properties)
+    }
+
+    private static func gateFailed(_ hdr: CIImage) -> CIImage {
+        Logger(subsystem: "com.photoapp.PhotoApp", category: "HDRExport").error("GainMapGate.cikernel failed to load or apply: gain-map export falls back to the ungated HDR image")
+        if !suppressGateFailureAssertion { assertionFailure("GainMapGate.cikernel failed") }
+        return hdr
+    }
+
+    /// Test hook: whether the fallback trips `assertionFailure` (a test of the fallback sets it).
+    nonisolated(unsafe) static var suppressGateFailureAssertion = false
+
+    /// Test hook: nil simulates a missing kernel (falls back to `prepared`).
+    nonisolated(unsafe) static var gateKernel: CIColorKernel? = {
+        guard let url = Bundle.main.url(forResource: "GainMapGate", withExtension: "cikernel"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return CIColorKernel(source: source)
+    }()
 
     /// Writes the file; throws `encoderFailed` (naming the photo, not the temp file).
     static func write(_ image: CIImage, format: ExportFormat, quality: CGFloat, outputColorSpace: CGColorSpace, to url: URL, pathForError: String) throws {

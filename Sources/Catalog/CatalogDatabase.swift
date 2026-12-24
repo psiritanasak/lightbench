@@ -132,6 +132,7 @@ final class CatalogDatabase: Sendable {
         Migration020PhotoMetadataOrientation.register(in: &migrator)
         Migration021SmartPreviews.register(in: &migrator)
         Migration022PreviewSidecarSnapshot.register(in: &migrator)
+        Migration023PendingRename.register(in: &migrator)
         return migrator
     }
 
@@ -493,7 +494,7 @@ final class CatalogDatabase: Sendable {
     /// root that the plan does not know, and an existing `pending_edit` / `preview_sidecar_snapshot` row at a new key (those tables
     /// have no foreign key, so rows outlive photos). Paths are written in two passes (park on unique temporary values, then
     /// finals) so the unique index cannot trip mid-update. `smart_preview.cacheKey` is left alone (it hashes the path and
-    /// rebuilds). Rows keyed by photo id need no change. No file on disk is touched.
+    /// rebuilds). Rows keyed by photo id need no change. An unfinished rename's `pending_rename` paths under the old root are re-keyed to the new root too (D40). No file on disk is touched.
     @discardableResult
     func relocateFolder(plan: FolderRelocationPlan) async throws -> FolderRelocationResult {
         guard plan.canApply else { throw FolderRelocationWriteError.nothingToApply }
@@ -589,6 +590,8 @@ final class CatalogDatabase: Sendable {
                 }
                 result.collectionsRewritten += 1
             }
+            // D40: an unfinished rename's journal follows the folder, so the next launch reconciles it where the files really are.
+            try Self.rekeyPendingRenames(from: plan.oldRoot, to: plan.newRoot, in: db)
             return result
         }
     }
@@ -610,11 +613,16 @@ final class CatalogDatabase: Sendable {
     ///
     /// Older batches are deleted in the same transaction: only the most
     /// recent rename is undoable.
-    func renamePhotos(_ moves: [RenameMove]) async throws -> Int64 {
+    ///
+    /// `pendingToken` (D40): the batch's write-ahead `pending_rename` rows are deleted in THIS transaction, so the journal is never
+    /// "pending" once the paths are updated, and never "applied" with the paths stale.
+    @discardableResult
+    func renamePhotos(_ moves: [RenameMove], pendingToken: String? = nil) async throws -> Int64 {
         // File sizes are read BEFORE taking the writer lock — no disk I/O inside the write closure.
         let sizes = Self.fileSizes(atPaths: moves.map(\.newPath))
         return try await dbQueue.write { db in
             try Self.applyPathMoves(moves, sizes: sizes, in: db)
+            if let pendingToken { try Self.deletePendingRename(token: pendingToken, in: db) }
             _ = try RenameBatchRecord.deleteAll(db)
             var batch = RenameBatchRecord(id: nil, createdAt: Date())
             try batch.insert(db)
@@ -666,10 +674,11 @@ final class CatalogDatabase: Sendable {
     /// The catalog half of an undo: puts every row back at its `oldPath` and
     /// deletes the batch, in one transaction (the files were already moved
     /// back). Refuses, changing nothing, if any row has moved since.
-    func revertRenameBatch(_ log: LoggedRename) async throws {
+    func revertRenameBatch(_ log: LoggedRename, pendingToken: String? = nil) async throws {
         let sizes = Self.fileSizes(atPaths: log.moves.map(\.oldPath))
         try await dbQueue.write { db in
             try Self.applyPathMoves(log.moves.map(\.inverse), sizes: sizes, in: db)
+            if let pendingToken { try Self.deletePendingRename(token: pendingToken, in: db) }
             _ = try RenameBatchRecord.filter(Column("id") == log.batchID).deleteAll(db)
         }
     }

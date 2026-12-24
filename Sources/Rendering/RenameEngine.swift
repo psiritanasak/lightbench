@@ -24,13 +24,10 @@ import Foundation
 ///    rollback step itself fails, the error names the file that is stuck and
 ///    where it is.
 ///
-/// Known, accepted limitation (IMPROVEMENTS.md D40): the journal lives in memory
-/// only. A crash or force-quit BETWEEN the phases leaves the batch's photos under
-/// hidden `.photoapp-rename-<token>-<n>-<original name>` names in their folder —
-/// ALL of the batch's photos are hidden from the end of phase 1 until phase 2
-/// finishes (typically well under a second for tens of photos, but not
-/// per-file). Nothing is deleted, and the original name is kept at the end of
-/// each temp name so they can be renamed back by hand.
+/// Crash safety (IMPROVEMENTS.md D40): this engine's own journal is in memory, but `RenameApplier` writes the whole plan
+/// (`prepare` → `files`) to the catalog's `pending_rename` table BEFORE the first move, and `PendingRenameReconciler` reads the real
+/// files at the next launch and rolls them back or forward. Without that (a bare `apply`), a crash BETWEEN the phases would leave the
+/// batch's photos under hidden `.photoapp-rename-<token>-<n>-<original name>` names, the original name kept at the end of each.
 ///
 /// The photo's standard `<base>.xmp` (see `XMPSidecarStore`) moves WITH it, but only if the photo OWNS it (`XMPSidecarOwnership`:
 /// a RAW file wins over a JPG sharing the base name, judged from the folder's files BEFORE anything moves — so Undo, which has no planner,
@@ -45,7 +42,45 @@ enum RenameEngine {
 
     struct Failure: Error, LocalizedError {
         var message: String
+        /// True only when a failed batch could not be fully put back, so some files still sit under hidden temp or new names.
+        var leftFilesBehind = false
         var errorDescription: String? { message }
+    }
+
+    /// One file the batch moves, with every name it will ever have: where it is (`old`), the hidden parking name (`temp`) and where it ends
+    /// (`final`). The crash journal (`pending_rename`, `PendingRenameReconciler`) stores exactly these, written BEFORE anything moves.
+    struct PlannedFile: Equatable, Sendable {
+        /// Index into the batch's `moves`.
+        var moveIndex: Int
+        /// `"photo"`, `"xmp"`, or `"own:<tag>"` (edit file, darktable-style xmp, a copy's edit file).
+        var role: String
+        var old: String
+        var temp: String
+        var final: String
+        /// The file's inode when it was planned (a rename keeps it; measured on APFS, exFAT and FAT32 images), or nil when it could not be
+        /// read. The reconciler uses it ONLY to tell a file's old and final names apart: in a swap or a chain a file's old name is another
+        /// file's final name. The device number is deliberately not kept (it changes with a replug or a reboot).
+        var fileID: String?
+        /// Photo row only: another photo shares the destination base name, so an `.xmp` already there is legitimately shared.
+        var destinationShared = false
+    }
+
+    /// Everything decided about a batch before its first move: the token, the plan per photo and the full file list.
+    struct Prepared {
+        fileprivate struct OwnSidecar { let url: (URL) -> URL; let tag: String; let foreignMessage: String }
+        fileprivate struct Staged {
+            var move: RenameMove
+            var tempPhoto: URL
+            var tempOwn: [URL?]
+            var tempXMP: URL?
+            var destinationXMPShared: Bool
+        }
+        var moves: [RenameMove]
+        var token: String
+        /// Every file the batch will move, in phase-1 order.
+        var files: [PlannedFile]
+        fileprivate var staged: [Staged]
+        fileprivate var ownSidecarsByMove: [[OwnSidecar]]
     }
 
     /// Applies `moves` (photo id ignored — only paths matter) as one
@@ -56,22 +91,25 @@ enum RenameEngine {
         move: MoveFunction = exclusiveMove,
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) throws {
-        func somethingExists(at url: URL) -> Bool { fileExists(url.path) || RenameEngine.itemExists(url) }
-        var journal: [(from: URL, to: URL)] = []
-        func step(_ from: URL, _ to: URL) throws {
-            try move(from, to)
-            journal.append((from, to))
-        }
+        try execute(try prepare(moves, fileExists: fileExists), move: move, fileExists: fileExists)
+    }
 
-        let token = UUID().uuidString.prefix(8)
+    /// Decides every name of the batch from the pristine folder, moving NOTHING. Throws `Failure` (a refusal; nothing moved) for an XMP
+    /// ownership conflict. The caller may journal `files` before calling `execute`.
+    static func prepare(
+        _ moves: [RenameMove],
+        token: String = String(UUID().uuidString.prefix(8)),
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) throws -> Prepared {
+        func somethingExists(at url: URL) -> Bool { fileExists(url.path) || RenameEngine.itemExists(url) }
         // Decided on the pristine folder, before phase 1 moves anything (see the XMP paragraph above).
         let xmpPlans = self.xmpPlans(for: moves)
         if let conflict = xmpPlans.compactMap(\.ownershipConflict).first {
             throw Failure(message: "Renaming refused (\(conflict)). Nothing was renamed.")
         }
         // Files that belong to ONE photo and always travel with it: its edit sidecar and a darktable/digiKam-style `<file>.xmp`.
-        // (The shared Adobe `<base>.xmp` is handled separately below because it can belong to a RAW sibling instead.)
-        struct OwnSidecar { let url: (URL) -> URL; let tag: String; let foreignMessage: String }
+        // (The shared Adobe `<base>.xmp` is handled separately because it can belong to a RAW sibling instead.)
+        typealias OwnSidecar = Prepared.OwnSidecar
         let baseSidecars = [
             OwnSidecar(url: { SidecarStore.sidecarURL(for: $0) }, tag: "sidecar", foreignMessage: "an edit file already exists next to"),
             OwnSidecar(url: XMPSidecarStore.alternateSidecarURL(for:), tag: "altxmp", foreignMessage: "an XMP file already exists next to")
@@ -84,38 +122,70 @@ enum RenameEngine {
                            foreignMessage: "a version edit file already exists next to")
             }
         }
+        var staged: [Prepared.Staged] = []
+        var files: [PlannedFile] = []
+        for (index, item) in moves.enumerated() {
+            let old = URL(fileURLWithPath: item.oldPath)
+            let new = URL(fileURLWithPath: item.newPath)
+            let folder = old.deletingLastPathComponent()
+            let tempPhoto = folder.appendingPathComponent(
+                tempName(token: token, index: index, original: old.lastPathComponent, reserve: tempReserve)
+            )
+            files.append(PlannedFile(moveIndex: index, role: "photo", old: old.path, temp: tempPhoto.path, final: new.path, fileID: fileID(of: old),
+                                     destinationShared: xmpPlans[index].destinationShared))
+            var tempOwn: [URL?] = []
+            for kind in ownSidecarsByMove[index] {
+                let source = kind.url(old)
+                if somethingExists(at: source) { // lstat-aware: a dangling symlink here moves with its photo
+                    let temp = folder.appendingPathComponent(tempPhoto.lastPathComponent + "." + kind.tag)
+                    files.append(PlannedFile(moveIndex: index, role: "own:" + kind.tag, old: source.path, temp: temp.path, final: kind.url(new).path, fileID: fileID(of: source)))
+                    tempOwn.append(temp)
+                } else {
+                    tempOwn.append(nil)
+                }
+            }
+            var tempXMP: URL?
+            if xmpPlans[index].ownsXMP {
+                let temp = folder.appendingPathComponent(tempPhoto.lastPathComponent + ".xmp")
+                files.append(PlannedFile(moveIndex: index, role: "xmp", old: XMPSidecarStore.sidecarURL(for: old).path, temp: temp.path,
+                                         final: XMPSidecarStore.sidecarURL(for: new).path,
+                                         fileID: fileID(of: XMPSidecarStore.sidecarURL(for: old))))
+                tempXMP = temp
+            }
+            staged.append(Prepared.Staged(move: item, tempPhoto: tempPhoto, tempOwn: tempOwn, tempXMP: tempXMP,
+                                          destinationXMPShared: xmpPlans[index].destinationShared))
+        }
+        return Prepared(moves: moves, token: token, files: files, staged: staged, ownSidecarsByMove: ownSidecarsByMove)
+    }
+
+    /// Moves the prepared batch (two phases, all-or-nothing; see the type comment). On a failure whose rollback ALSO fails, the thrown
+    /// `Failure` has `leftFilesBehind` set: the files are in an in-between state that only the crash journal can resolve.
+    static func execute(
+        _ prepared: Prepared,
+        move: MoveFunction = exclusiveMove,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) throws {
+        func somethingExists(at url: URL) -> Bool { fileExists(url.path) || RenameEngine.itemExists(url) }
+        var journal: [(from: URL, to: URL)] = []
+        func step(_ from: URL, _ to: URL) throws {
+            try move(from, to)
+            journal.append((from, to))
+        }
         do {
             // Phase 1: park every source (and its sidecars) under a temp name.
-            var staged: [(move: RenameMove, tempPhoto: URL, tempOwn: [URL?], tempXMP: URL?, destinationXMPShared: Bool)] = []
-            for (index, item) in moves.enumerated() {
-                let old = URL(fileURLWithPath: item.oldPath)
-                let folder = old.deletingLastPathComponent()
-                let tempPhoto = folder.appendingPathComponent(
-                    tempName(token: String(token), index: index, original: old.lastPathComponent, reserve: tempReserve)
-                )
-                try step(old, tempPhoto)
-                var tempOwn: [URL?] = []
-                for kind in ownSidecarsByMove[index] {
-                    let source = kind.url(old)
-                    if somethingExists(at: source) { // lstat-aware, same as phase 2: a dangling symlink here moves with its photo
-                        let temp = folder.appendingPathComponent(tempPhoto.lastPathComponent + "." + kind.tag)
-                        try step(source, temp)
-                        tempOwn.append(temp)
-                    } else {
-                        tempOwn.append(nil)
-                    }
+            for (index, entry) in prepared.staged.enumerated() {
+                let old = URL(fileURLWithPath: entry.move.oldPath)
+                try step(old, entry.tempPhoto)
+                for (kind, temp) in zip(prepared.ownSidecarsByMove[index], entry.tempOwn) {
+                    if let temp { try step(kind.url(old), temp) }
                 }
-                var tempXMP: URL?
-                if xmpPlans[index].ownsXMP {
-                    let temp = folder.appendingPathComponent(tempPhoto.lastPathComponent + ".xmp")
-                    try step(XMPSidecarStore.sidecarURL(for: old), temp)
-                    tempXMP = temp
+                if let tempXMP = entry.tempXMP {
+                    try step(XMPSidecarStore.sidecarURL(for: old), tempXMP)
                 }
-                staged.append((item, tempPhoto, tempOwn, tempXMP, xmpPlans[index].destinationShared))
             }
             // Phase 2: temps → final names.
-            for (entryIndex, entry) in staged.enumerated() {
-                let ownSidecars = ownSidecarsByMove[entryIndex]
+            for (entryIndex, entry) in prepared.staged.enumerated() {
+                let ownSidecars = prepared.ownSidecarsByMove[entryIndex]
                 let new = URL(fileURLWithPath: entry.move.newPath)
                 // A photo with NO sidecar of its own must not land next to an existing one at
                 // its new name (every sidecar this batch frees is already parked under a temp
@@ -148,7 +218,7 @@ enum RenameEngine {
                 throw Failure(message: "Renaming failed (\(reason)). Every file was put back — nothing was renamed.")
             }
             throw Failure(message: "Renaming failed (\(reason)) and \(stuck.count) file(s) could not be put back: "
-                + stuck.joined(separator: "; ") + ". They are not lost — rename them back by hand.")
+                + stuck.joined(separator: "; ") + ". They are not lost — rename them back by hand.", leftFilesBehind: true)
         }
     }
 
@@ -243,6 +313,13 @@ enum RenameEngine {
         var kept = original
         while kept.utf8.count > available, !kept.isEmpty { kept.removeFirst() }
         return prefix + kept
+    }
+
+    /// The inode of what is at `url` (a link itself, never its target), or nil.
+    static func fileID(of url: URL) -> String? {
+        var info = stat()
+        let ok = url.withUnsafeFileSystemRepresentation { path -> Bool in path.map { lstat($0, &info) == 0 } ?? false }
+        return ok ? "\(info.st_ino)" : nil
     }
 
     /// True if ANYTHING is at `url`, including a dangling symlink (`FileManager.fileExists` follows

@@ -224,6 +224,34 @@ final class FolderRelocationTests: XCTestCase {
         XCTAssertEqual(snapshots, expected)
     }
 
+    /// D40: an unfinished rename's journal FOLLOWS the folder (re-keyed in the same transaction), so the next launch reconciles it where
+    /// the files really are; a sibling folder that merely shares the name prefix is untouched. Mutation: refuse instead -> this fails.
+    func testAPendingRenameUnderTheOldRootIsRekeyedWithTheFolder() async throws {
+        let db = try makeDatabase()
+        try await insertPhoto(db, "/old/Trip/a.jpg")
+        func journal(_ folder: String, token: String) async throws {
+            try await db.dbQueue.write { database in
+                try database.execute(sql: """
+                    INSERT INTO pending_rename (token, direction, createdAt, moveIndex, photoId, role, oldPath, tempPath, finalPath)
+                    VALUES (?, 'apply', ?, 0, 1, 'photo', ?, ?, ?)
+                    """, arguments: [token, Date(), folder + "/a.jpg", folder + "/.photoapp-rename-\(token)-0-a.jpg", folder + "/z.jpg"])
+            }
+        }
+        try await journal("/old/TripX", token: "x") // shares the prefix only
+        try await journal("/old/Trip/Sub", token: "s")
+        try await journal("/old/Trip", token: "r")
+        let relocation = try await plan(for: db, old: "/old/Trip", new: "/new/Trip", disk: ["/new/Trip/a.jpg": 10])
+        try await db.relocateFolder(plan: relocation)
+        let rows = try await db.pendingRenameRows()
+        let byToken = Dictionary(uniqueKeysWithValues: rows.map { ($0.token, $0) })
+        XCTAssertEqual(byToken["x"]?.oldPath, "/old/TripX/a.jpg")
+        XCTAssertEqual(byToken["x"]?.finalPath, "/old/TripX/z.jpg")
+        XCTAssertEqual(byToken["s"]?.oldPath, "/new/Trip/Sub/a.jpg")
+        XCTAssertEqual(byToken["s"]?.tempPath, "/new/Trip/Sub/.photoapp-rename-s-0-a.jpg")
+        XCTAssertEqual(byToken["r"]?.oldPath, "/new/Trip/a.jpg")
+        XCTAssertEqual(byToken["r"]?.finalPath, "/new/Trip/z.jpg")
+    }
+
     func testIdKeyedRowsAreUntouched() async throws {
         let db = try makeDatabase()
         let a = try await insertPhoto(db, "/old/Trip/a.jpg")

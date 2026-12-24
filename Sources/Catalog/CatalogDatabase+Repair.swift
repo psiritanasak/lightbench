@@ -73,7 +73,7 @@ struct SalvageReport: Equatable, Sendable {
         ("stacks", ["photo_stack", "photo_stack_member", "photo_stack_exclusion"]),
         ("titles and captions", ["photo_info"]),
         ("recently deleted", ["deleted_photo"]),
-        ("rename history", ["rename_batch", "rename_entry"]),
+        ("rename history", ["rename_batch", "rename_entry", "pending_rename"]),
         ("queued offline edits", ["pending_edit", "preview_sidecar_snapshot"])
     ]
 

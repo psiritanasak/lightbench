@@ -627,11 +627,16 @@ final class CatalogModel: ObservableObject {
                 // Taken BEFORE the catalog is published: a restored or repaired catalog replaced the one the Smart Preview wanted set was
                 // written for, and nothing (a Finder open, a drop, a watched folder) may add new-catalog ids that the clearing then erases.
                 let restoreReport = CatalogRestoreReportStore.shared.take()
+                // Folder access first: the interrupted-rename reconciler below must be able to list the folders it inspects.
+                if !resolved.isEmpty { await MainActor.run { self?.activateKnownFolders(resolved: resolved) } }
+                // D40: finish or undo a batch rename a crash cut short, BEFORE the catalog is published (so no tool can be busy and nothing
+                // lists, scans or thumbnails the half-renamed files). Off the main actor, never under XCTest (a test calls it explicitly).
+                let renameFeedback = CatalogDatabase.isRunningUnderXCTest ? nil : await PendingRenameReconciler.reconcile(database: database).feedback
                 await MainActor.run {
                     self?.database = database
                     if Self.replacedCatalog(by: restoreReport) { self?.forgetSmartPreviewWantedSet() }
-                    if !resolved.isEmpty { self?.activateKnownFolders(resolved: resolved) }
                     self?.openSettled = true
+                    if let renameFeedback { self?.post(renameFeedback) }
                 }
                 await self?.refresh()
                 if !CatalogDatabase.isRunningUnderXCTest { await MainActor.run { self?.startWatchedFolders() } }

@@ -349,16 +349,30 @@ enum PendingRenameReconciler {
             let anyFinal = positions().contains(.final)
             let state: CatalogState = (isRollback || !anyFinal) ? .unreadable : await catalogState()
             let finalsMayGoBack = !isRollback && state == .allOld
-            for group in groups {
-                let spots = group.items.map(position)
-                if spots.contains(where: { if case .bad = $0 { return true } else { return false } }) { continue }
-                if spots.contains(.final) && !finalsMayGoBack { continue }
-                var plan: [(URL, URL)] = []
-                for (item, spot) in zip(group.items, spots) {
-                    if spot == .temp { plan.append((item.temp, item.old)) } else if spot == .final { plan.append((item.final, item.old)) }
+            // A group blocked by another group's file (a swap cut short with the parked group first) becomes free once that group has
+            // gone back, so repeat until a pass moves nothing. A group moves at most ONCE (`moved`), and a later pass only considers a
+            // group whose files still sit where the FIRST pass saw them (`firstSpots`): a group never moved can only read differently
+            // because another group's file landed on its name, which is a misreading, not progress. So every pass that moves anything
+            // adds a group to `moved`, and `groups.count + 1` passes always suffice. A group whose own move failed (`failed`) was put
+            // back whole and is not retried.
+            var failed = Set<Int>(), moved = Set<Int>()
+            // Every baseline is taken BEFORE the first move, so a group read after an earlier group already moved cannot adopt a misreading.
+            let firstSpots: [Int: [Pos]] = Dictionary(uniqueKeysWithValues: groups.map { ($0.index, $0.items.map(position)) })
+            for _ in 0...groups.count {
+                var movedAny = false
+                for group in groups where !failed.contains(group.index) && !moved.contains(group.index) {
+                    let spots = group.items.map(position)
+                    if firstSpots[group.index] != spots { continue }
+                    if spots.contains(where: { if case .bad = $0 { return true } else { return false } }) { continue }
+                    if spots.contains(.final) && !finalsMayGoBack { continue }
+                    var plan: [(URL, URL)] = []
+                    for (item, spot) in zip(group.items, spots) {
+                        if spot == .temp { plan.append((item.temp, item.old)) } else if spot == .final { plan.append((item.final, item.old)) }
+                    }
+                    guard !plan.isEmpty, plan.allSatisfy({ !model.taken($0.1) }) else { continue }
+                    if moveGroup(plan) { movedAny = true; moved.insert(group.index) } else { failed.insert(group.index) }
                 }
-                guard !plan.isEmpty, plan.allSatisfy({ !model.taken($0.1) }) else { continue }
-                _ = moveGroup(plan)
+                if !movedAny { break }
             }
         }
 

@@ -684,6 +684,66 @@ final class PendingRenameTests: XCTestCase {
         XCTAssertTrue(pending.isEmpty)
     }
 
+    /// A swap cut short with the LATER group already at its final name and the EARLIER group still parked: the earlier group's old name is
+    /// held by the later group's final file, so one salvage pass cannot move it. It must go back once the later group has.
+    func testSalvageRepeatsUntilAGroupBlockedByALaterGroupHasGoneBack() async throws {
+        let photos = try await importBare(["a.jpg", "b.jpg", "c.jpg"])
+        let batch = try moves(photos, [("a.jpg", "b.jpg"), ("b.jpg", "a.jpg"), ("c.jpg", "c2.jpg")])
+        let prepared = try RenameEngine.prepare(batch)
+        try await db.beginPendingRename(token: prepared.token, direction: .apply, undoOfBatchID: nil, moves: batch, files: prepared.files)
+        let a = try XCTUnwrap(prepared.files.first { $0.old == path("a.jpg") })
+        let b = try XCTUnwrap(prepared.files.first { $0.old == path("b.jpg") })
+        for file in [a, b] { try RenameEngine.exclusiveMove(URL(fileURLWithPath: file.old), URL(fileURLWithPath: file.temp)) }
+        try RenameEngine.exclusiveMove(URL(fileURLWithPath: b.temp), URL(fileURLWithPath: b.final)) // b's content now sits at a.jpg; a's is parked
+        let report = await PendingRenameReconciler.reconcile(database: db)
+        guard case .unresolved = report.batches.first?.outcome else { return XCTFail("expected unresolved, got \(String(describing: report.batches.first?.outcome))") }
+        let stillHidden = try hidden()
+        XCTAssertTrue(stillHidden.isEmpty, "the parked group must not stay hidden: \(stillHidden)")
+        XCTAssertEqual(try listing(), ["a.jpg", "b.jpg", "c.jpg"])
+        XCTAssertEqual(read("a.jpg"), "A.JPG")
+        XCTAssertEqual(read("b.jpg"), "B.JPG")
+    }
+
+    /// Reviewer case: group Y (b -> a, lower index) lost its file outside the app and group X's file sits at b.jpg. After X goes back to
+    /// a.jpg, Y would read "final" from X's file: a repeat pass must not drag X's file back and forth.
+    func testSalvageNeverMovesAFileThatBelongsToAnotherGroupTwice() async throws {
+        let photos = try await importBare(["a.jpg", "b.jpg", "c.jpg"])
+        let batch = try moves(photos, [("b.jpg", "a.jpg"), ("a.jpg", "b.jpg"), ("c.jpg", "c2.jpg")])
+        let prepared = try RenameEngine.prepare(batch)
+        try await db.beginPendingRename(token: prepared.token, direction: .apply, undoOfBatchID: nil, moves: batch, files: prepared.files)
+        let y = try XCTUnwrap(prepared.files.first { $0.old == path("b.jpg") })
+        let x = try XCTUnwrap(prepared.files.first { $0.old == path("a.jpg") })
+        for file in [x, y] { try RenameEngine.exclusiveMove(URL(fileURLWithPath: file.old), URL(fileURLWithPath: file.temp)) }
+        try RenameEngine.exclusiveMove(URL(fileURLWithPath: x.temp), URL(fileURLWithPath: x.final)) // X's content now sits at b.jpg
+        try FileManager.default.removeItem(atPath: y.temp) // Y's file is gone (removed outside the app)
+        var calls = 0
+        let counting: RenameEngine.MoveFunction = { from, to in calls += 1; try RenameEngine.exclusiveMove(from, to) }
+        _ = await PendingRenameReconciler.reconcile(database: db, move: counting)
+        XCTAssertEqual(calls, 1, "X's file goes back once and is never moved again")
+        XCTAssertEqual(read("a.jpg"), "A.JPG")
+        XCTAssertNil(read("b.jpg"))
+    }
+
+    /// Mirror of the above with X (the surviving group) at the LOWER index: group Y (b -> a) lost its file outside the app and group X's file sits at b.jpg. After X goes back to
+    /// a.jpg, Y would read "final" from X's file: a repeat pass must not drag X's file back and forth.
+    func testSalvageNeverMovesAFileThatBelongsToAnotherGroupTwiceWhenItsOwnerComesFirst() async throws {
+        let photos = try await importBare(["a.jpg", "b.jpg", "c.jpg"])
+        let batch = try moves(photos, [("a.jpg", "b.jpg"), ("b.jpg", "a.jpg"), ("c.jpg", "c2.jpg")])
+        let prepared = try RenameEngine.prepare(batch)
+        try await db.beginPendingRename(token: prepared.token, direction: .apply, undoOfBatchID: nil, moves: batch, files: prepared.files)
+        let y = try XCTUnwrap(prepared.files.first { $0.old == path("b.jpg") })
+        let x = try XCTUnwrap(prepared.files.first { $0.old == path("a.jpg") })
+        for file in [x, y] { try RenameEngine.exclusiveMove(URL(fileURLWithPath: file.old), URL(fileURLWithPath: file.temp)) }
+        try RenameEngine.exclusiveMove(URL(fileURLWithPath: x.temp), URL(fileURLWithPath: x.final)) // X's content now sits at b.jpg
+        try FileManager.default.removeItem(atPath: y.temp) // Y's file is gone (removed outside the app)
+        var calls = 0
+        let counting: RenameEngine.MoveFunction = { from, to in calls += 1; try RenameEngine.exclusiveMove(from, to) }
+        _ = await PendingRenameReconciler.reconcile(database: db, move: counting)
+        XCTAssertEqual(calls, 1, "X's file goes back once and is never moved again")
+        XCTAssertEqual(read("a.jpg"), "A.JPG")
+        XCTAssertNil(read("b.jpg"))
+    }
+
     /// A group that reached its new names while the batch is unresolved goes back whole when the catalog still lists the old names.
     func testAnUnresolvedBatchPutsFinishedGroupsBackWhenTheCatalogStillListsTheOldNames() async throws {
         let photos = try await importFiles(["a.jpg", "b.jpg"])

@@ -361,6 +361,73 @@ final class RelocateFolderModelTests: XCTestCase {
         XCTAssertFalse(catalog.relocateFolderBusy)
     }
 
+    // MARK: close the open photo first (D41 follow-up)
+
+    func testThePhotoUnderTheFolderIsClosedFirstThenThePanelIsShown() async throws {
+        let oldID = try await importTrip()
+        var open: String? = base.appendingPathComponent("Trip/sub/b.jpg").path
+        let providers = RenameProviders(openPhotoPath: { open }, busyReason: { nil })
+        let newRoot = base.appendingPathComponent("Holiday").path
+        try write("Holiday/a.jpg", bytes: 10)
+        let model = catalog.relocateFolder
+        var scopes: [EditorCloseForAction.Scope] = []
+        model.closeEditorPhoto = { scope in scopes.append(scope); open = nil; return nil } // what ContentView's closePhoto does
+        var panelShown = false
+        model.chooseNewFolder = { _ in panelShown = true; return URL(fileURLWithPath: newRoot) }
+        await model.request(collectionID: oldID, providers: providers, catalog: catalog)
+        XCTAssertEqual(scopes, [.folder(oldRoot: base.appendingPathComponent("Trip").path)])
+        XCTAssertTrue(panelShown, "closed, so the open-photo refusal no longer applies")
+        XCTAssertNotNil(model.pending)
+    }
+
+    func testARefusedCloseReportsOneErrorAndNeverShowsThePanel() async throws {
+        let oldID = try await importTrip()
+        let open = base.appendingPathComponent("Trip/a.jpg").path
+        let model = catalog.relocateFolder
+        model.closeEditorPhoto = { _ in "The edits could not be saved." }
+        var panelShown = false
+        model.chooseNewFolder = { _ in panelShown = true; return nil }
+        await model.request(collectionID: oldID, providers: RenameProviders(openPhotoPath: { open }, busyReason: { nil }), catalog: catalog)
+        XCTAssertFalse(panelShown)
+        XCTAssertEqual(model.feedback, .error(RelocateFolderRules.feedbackTitle, "The edits could not be saved."))
+        XCTAssertNil(model.pending)
+        XCTAssertFalse(catalog.relocateFolderBusy)
+    }
+
+    func testNoCloseWhenAnotherReasonWouldRefuseAnyway() async throws {
+        let oldID = try await importTrip()
+        let open = base.appendingPathComponent("Trip/a.jpg").path
+        let model = catalog.relocateFolder
+        var calls = 0
+        model.closeEditorPhoto = { _ in calls += 1; return nil }
+        await model.request(
+            collectionID: oldID, providers: RenameProviders(openPhotoPath: { open }, busyReason: { "An export is running." }), catalog: catalog)
+        XCTAssertEqual(calls, 0, "never close for an action that refuses anyway")
+        XCTAssertEqual(model.feedback?.message, "An export is running.")
+    }
+
+    func testAPhotoThatIsNotClosedStillHitsTheOpenPhotoRefusal() async throws {
+        let oldID = try await importTrip()
+        let open = base.appendingPathComponent("Trip/a.jpg").path
+        let model = catalog.relocateFolder // default hook: nothing closes (Cull, or any non-Library view)
+        var panelShown = false
+        model.chooseNewFolder = { _ in panelShown = true; return nil }
+        await model.request(collectionID: oldID, providers: RenameProviders(openPhotoPath: { open }, busyReason: { nil }), catalog: catalog)
+        XCTAssertFalse(panelShown)
+        XCTAssertEqual(model.feedback?.message, RelocateFolderModel.editorPhotoMessage)
+    }
+
+    func testAPhotoOutsideTheFolderDoesNotCallTheCloseHook() async throws {
+        let oldID = try await importTrip()
+        let model = catalog.relocateFolder
+        var calls = 0
+        model.closeEditorPhoto = { _ in calls += 1; return nil }
+        model.chooseNewFolder = { _ in nil }
+        await model.request(
+            collectionID: oldID, providers: RenameProviders(openPhotoPath: { "/elsewhere/x.jpg" }, busyReason: { nil }), catalog: catalog)
+        XCTAssertEqual(calls, 0)
+    }
+
     func testRefusedWhileTheEditorHoldsAPhotoUnderTheFolder() async throws {
         let oldID = try await importTrip()
         let open = base.appendingPathComponent("Trip/sub/b.jpg").path

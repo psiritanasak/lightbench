@@ -584,6 +584,60 @@ final class TrashModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("skipped a.jpg because it is open in the Editor"))
     }
 
+    // MARK: close the open photo first (D41 follow-up)
+
+    func testTheOpenPhotoInTheBatchIsClosedAtConfirmThenMovesWithTheRest() async throws {
+        let photos = try await makePhotos(["a.jpg", "b.jpg"], rejected: ["a.jpg", "b.jpg"])
+        open = dir.appendingPathComponent("a.jpg").path
+        var scopes: [EditorCloseForAction.Scope] = []
+        model.closeEditorPhoto = { scope in scopes.append(scope); self.open = nil; return nil } // what ContentView's closePhoto does
+        await model.request(.rejected, shown: photos, scope: "All Photos", providers: providers, catalog: catalog)
+        XCTAssertTrue(try XCTUnwrap(model.pending).includesOpenPhoto)
+        XCTAssertTrue(scopes.isEmpty, "nothing is closed before the user confirms")
+        model.confirm(try XCTUnwrap(model.pending), providers: providers, catalog: catalog)
+        for _ in 0..<2000 where model.isWorking { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(scopes.count, 1)
+        XCTAssertEqual(log.names.sorted(), ["a.jpg", "b.jpg"], "closed, so it is no longer skipped")
+        let names = try await remaining()
+        XCTAssertEqual(names, [])
+    }
+
+    func testARefusedCloseReportsOneErrorAndMovesNothing() async throws {
+        let photos = try await makePhotos(["a.jpg", "b.jpg"], rejected: ["a.jpg", "b.jpg"])
+        open = dir.appendingPathComponent("a.jpg").path
+        model.closeEditorPhoto = { _ in "The edits could not be saved." }
+        await model.request(.rejected, shown: photos, scope: "All Photos", providers: providers, catalog: catalog)
+        model.confirm(try XCTUnwrap(model.pending), providers: providers, catalog: catalog)
+        XCTAssertNil(model.pending)
+        XCTAssertFalse(model.isWorking)
+        XCTAssertEqual(model.feedback, .error("Move to Trash", "The edits could not be saved."))
+        XCTAssertEqual(log.names, [])
+        let names = try await remaining()
+        XCTAssertEqual(names, ["a.jpg", "b.jpg"])
+    }
+
+    func testNoCloseWhenTheRunWouldBeRefusedAnyway() async throws {
+        let photos = try await makePhotos(["a.jpg"], rejected: ["a.jpg"])
+        open = dir.appendingPathComponent("a.jpg").path
+        var calls = 0
+        model.closeEditorPhoto = { _ in calls += 1; return nil }
+        await model.request(.rejected, shown: photos, scope: "All Photos", providers: providers, catalog: catalog)
+        busy = "An export is running or being set up — finish or cancel it first." // something started while the dialog was up
+        model.confirm(try XCTUnwrap(model.pending), providers: providers, catalog: catalog)
+        for _ in 0..<2000 where model.isWorking { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(calls, 0, "never close for an action that refuses anyway")
+        XCTAssertEqual(log.names, [])
+    }
+
+    func testTheCloseHookStillRunsForABatchWithoutTheOpenPhotoOnlyAsANoOpDecision() async throws {
+        // The model always offers the scope; ContentView's pure rule decides. A photo outside the batch is not in the scope.
+        let photos = try await makePhotos(["a.jpg", "b.jpg"], rejected: ["a.jpg"])
+        open = dir.appendingPathComponent("b.jpg").path
+        await model.request(.rejected, shown: photos, scope: "All Photos", providers: providers, catalog: catalog)
+        XCTAssertFalse(try XCTUnwrap(model.pending).includesOpenPhoto)
+        XCTAssertTrue(TrashModel.confirmationMessage(try XCTUnwrap(model.pending)).contains("The photo open in the Editor is skipped."))
+    }
+
     func testAPhotoThatBecomesTheOpenOneMidRunIsStillSkipped() async throws {
         let photos = try await makePhotos(["a.jpg", "b.jpg"], rejected: ["a.jpg", "b.jpg"])
         // Not open while planning; b.jpg becomes the open photo once a.jpg has moved (tied to the run itself, not to how often it is asked).

@@ -25,6 +25,8 @@ final class TrashModel: ObservableObject {
         let scope: String
         /// Virtual copies that go WITH a targeted master (known when the request was made): named in the confirmation.
         var copiesWithMasters = 0
+        /// The photo open in the Editor is one of the targets (known when the request was made): it is closed first, when the Library shows.
+        var includesOpenPhoto = false
         /// Targeted virtual copies: only their edits and rows go; the shared image file stays.
         var copiesOnly: Int { photos.filter(\.isVirtualCopy).count }
     }
@@ -68,6 +70,10 @@ final class TrashModel: ObservableObject {
     private weak var catalog: CatalogModel?
     private func publishBusy() { catalog?.trashBusy = isBusy }
 
+    /// Set by `ContentView`: closes the Editor's photo when it is in `scope` (Library only) and returns the refusal text, or nil to go on.
+    /// Called ONLY from `confirm`, after the confirmation and after every precondition passed.
+    var closeEditorPhoto: @MainActor (EditorCloseForAction.Scope) -> String? = { _ in nil }
+
     private let folderAccess: SidecarFolderAccessing
     private let mover: TrashEngine.Mover
 
@@ -97,7 +103,9 @@ final class TrashModel: ObservableObject {
             return
         }
         guard !isBusy else { return } // something started while the copies were read
-        pending = Request(kind: kind, photos: targets, scope: scope, copiesWithMasters: Self.copiesWithMasters(targets: targets, copiesByMaster: copies))
+        var made = Request(kind: kind, photos: targets, scope: scope, copiesWithMasters: Self.copiesWithMasters(targets: targets, copiesByMaster: copies))
+        made.includesOpenPhoto = EditorCloseForAction.isAffected(openPath: providers.openPhotoPath(), scope: .trash(paths: targets.map(\.path)))
+        pending = made
     }
 
     func cancel() { pending = nil }
@@ -108,6 +116,14 @@ final class TrashModel: ObservableObject {
     func confirm(_ request: Request, providers: RenameProviders, catalog: CatalogModel) {
         self.catalog = catalog
         guard !isWorking else { return }
+        // The photo open in the Editor is in the batch: close it first (its edits are flushed or the close is refused), so it moves with the
+        // rest. Only when the run could really start (`refusal`); a refused close reports one error and moves NOTHING.
+        if refusal(providers, catalog) == nil,
+           let reason = closeEditorPhoto(.trash(paths: request.photos.map(\.path))) {
+            pending = nil
+            statusMessage = reason
+            return
+        }
         pending = nil
         isWorking = true
         Task {
@@ -234,7 +250,10 @@ final class TrashModel: ObservableObject {
             copies += "\(c) selected virtual cop\(c == 1 ? "y is" : "ies are") removed on their own: only their edits go, the image file stays. "
         }
         return "Moves \(what) to the Trash, with each photo's edit file and XMP sidecar. " + copies
-            + "A shared .xmp (same name as a RAW or JPEG that stays) is kept. The photo open in the Editor is skipped.\n\n"
+            + "A shared .xmp (same name as a RAW or JPEG that stays) is kept. "
+            + (request.includesOpenPhoto
+                ? "The photo open in the Editor is one of them: it is closed first (its edits are saved), then moved with the rest.\n\n"
+                : "The photo open in the Editor is skipped.\n\n")
             + "Nothing is permanently deleted: in the Trash, choose Put Back to restore a file, then import its folder again. "
             + "The photos are removed from the Library, and their ratings, labels, keywords, collections and face data go with them. "
             + "Lightbench keeps a record so you can restore the photo's ratings, keywords, collections and info from Photo ▸ Recently Deleted. The file itself stays in the Finder's Trash."

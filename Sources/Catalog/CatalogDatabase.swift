@@ -46,17 +46,21 @@ final class CatalogDatabase: Sendable {
         try self.init(path: dbURL.path)
     }
 
-    /// True when this process was launched by the XCTest runner. `PhotoAppTests`
+    /// True when this process was launched by the XCTest runner (or hosts an Xcode Preview: same protection, see `testHostMarkers`). `PhotoAppTests`
     /// is hosted by the app itself, so the app's own launch-time code runs
     /// inside the test host — anything there that touches real user state
     /// (the catalog, `UserDefaults.standard` folder bookmarks) must check
     /// this. Any of the runner's environment markers counts (OR, not AND): a
     /// missing marker fails OPEN — silently back to the real catalog, which
     /// is exactly the D34 bug — so accept every one we know of.
-    static var isRunningUnderXCTest: Bool {
-        let environment = ProcessInfo.processInfo.environment
-        return ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"]
-            .contains { environment[$0] != nil }
+    static var isRunningUnderXCTest: Bool { detectsTestHost(in: ProcessInfo.processInfo.environment) }
+
+    /// The markers: the three XCTest ones, and `XCODE_RUNNING_FOR_PREVIEWS` (an Xcode Preview also hosts the app's code and used to open the
+    /// real catalog, D34's open remainder). A preview is treated like a test host: throwaway catalog, no real bookmarks touched.
+    static let testHostMarkers = ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier", "XCODE_RUNNING_FOR_PREVIEWS"]
+
+    static func detectsTestHost(in environment: [String: String]) -> Bool {
+        testHostMarkers.contains { environment[$0] != nil }
     }
 
     /// Where `init()` keeps `catalog.sqlite`, WITHOUT creating anything (D34,

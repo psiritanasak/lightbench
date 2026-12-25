@@ -100,7 +100,10 @@ final class ExportModel: ObservableObject {
     /// The preset whose settings equal what the sheet SHOWS, if any (`shown` = the model's settings with the sheet-local resize applied, see
     /// `ExportOptionsView.shownSettings`). Derived every time (no stored "selected" flag), so it can never be stale: changing any control
     /// after choosing a preset simply stops matching.
-    func matchingPreset(for shown: ExportSettings) -> ExportPreset? { presets.first { $0.settings == shown } }
+    func matchingPreset(for shown: ExportSettings) -> ExportPreset? {
+        let target = shown.forComparison
+        return presets.first { $0.settings.forComparison == target }
+    }
 
     /// The preset with this name (same identity rule as the naming check), if any.
     func preset(named typed: String) -> ExportPreset? {

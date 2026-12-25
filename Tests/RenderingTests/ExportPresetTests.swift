@@ -44,6 +44,16 @@ final class ExportPresetTests: XCTestCase {
         XCTAssertEqual(store.load(), [web, print])
     }
 
+    func testAPresetKeepsItsHDRCeilingAndAnOldOneGetsTheDefault() throws {
+        let defaults = isolatedDefaults()
+        let store = ExportPresetStore(defaults: defaults)
+        store.save([preset("Bright") { $0.format = .heic; $0.dynamicRange = .hdrPQ; $0.hdrCeilingStops = 3 }])
+        XCTAssertEqual(store.load().first?.settings.hdrCeilingStops, 3)
+        let json = "[{\"id\":\"\(UUID().uuidString)\",\"name\":\"Old\",\"settings\":{\"format\":\"heic\",\"dynamicRange\":\"hdrPQ\"}}]"
+        defaults.set(Data(json.utf8), forKey: ExportPresetStore.key)
+        XCTAssertEqual(store.load().first?.settings.hdrCeilingStops, 2, "a preset saved before the setting existed exports at today's 4x")
+    }
+
     func testNothingStoredOrGarbageIsAnEmptyList() {
         let defaults = isolatedDefaults()
         XCTAssertEqual(ExportPresetStore(defaults: defaults).load(), [])

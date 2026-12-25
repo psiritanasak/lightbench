@@ -21,7 +21,7 @@ import os
 ///
 /// The HDR rendition is `hdrRendition`: `ExportDynamicRange.prepared` of the image already flattened ONCE in the output-encoded space (the same
 /// flatten as the SDR primary; `prepared`'s own flatten then has nothing to do; negatives clamped in BT.2020, hue-preserving cap at
-/// `headroomCeiling` = 4.0 times SDR white, the same ceiling the 10-bit PQ/HLG export uses), blended with the SDR picture's own output-gamut-clipped
+/// the user's HDR ceiling, 4.0 times SDR white by default, the same ceiling the 10-bit PQ/HLG export uses), blended with the SDR picture's own output-gamut-clipped
 /// colour by `GainMapGate.cikernel` so that a colour that is merely outside the output gamut (largest BT.2020 channel below SDR white) gets gain 1. The primary is exactly what the plain SDR
 /// export would have written, so the SDR path (`ExportDynamicRange.sdr`) is untouched and a gain-map file's base looks like it.
 enum GainMapExport {
@@ -29,14 +29,15 @@ enum GainMapExport {
     static let supportedFormats: [ExportFormat] = [.heic, .jpeg]
 
     /// The encoded file, or nil when the OS cannot (macOS 14) or the encoder fails. `context` must use the extended-linear working space.
-    static func encode(_ image: CIImage, format: ExportFormat, quality: CGFloat, outputColorSpace: CGColorSpace, context: CIContext) -> Data? {
+    static func encode(_ image: CIImage, format: ExportFormat, quality: CGFloat, outputColorSpace: CGColorSpace, context: CIContext,
+                       ceiling: Float = ExportDynamicRange.headroomCeiling) -> Data? {
         guard #available(macOS 15, *), supportedFormats.contains(format) else { return nil }
         guard !image.extent.isInfinite else { return nil }
         // ONE flatten for both renditions (the SDR rule: over black on the OUTPUT-ENCODED values, so a 50% red is (126) as in the plain
         // export). The HDR image is made from that flattened image, so a partly transparent edge has the same colour in both and the gain
         // there is 1. (`prepared` flattens in linear light, which gave 187 vs 126 for that red and a gain above 1 on every anti-aliased edge.)
         let sdr = PhotoExporter.flattenedOverBlack(image, outputColorSpace: outputColorSpace).settingProperties(image.properties)
-        let hdr = hdrRendition(sdr: sdr, outputColorSpace: outputColorSpace)
+        let hdr = hdrRendition(sdr: sdr, outputColorSpace: outputColorSpace, ceiling: ceiling)
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
         let options: [CIImageRepresentationOption: Any] = [key: quality, .hdrImage: hdr]
         switch format {
@@ -51,7 +52,7 @@ enum GainMapExport {
     static let highlightStart: Float = 1.0
     static let highlightRamp: Float = 0.1
 
-    /// The HDR image handed to the encoder: `ExportDynamicRange.prepared(sdr)` (hue-preserving 4.0 cap) where the pixel's largest linear
+    /// The HDR image handed to the encoder: `ExportDynamicRange.prepared(sdr, ceiling:)` (hue-preserving cap at the chosen ceiling, 4.0 by default) where the pixel's largest linear
     /// BT.2020 channel is above SDR white, and the SDR picture's own colour (clipped per channel to the OUTPUT gamut, as the 8-bit file stores
     /// it) where it is not, blended by w = smoothstep(`highlightStart`, `highlightStart + highlightRamp`, max BT.2020 channel). Without the
     /// gate a saturated colour outside the output gamut but far below white (Display P3 red (1, 0, 0.2) written as sRGB: linear (1.225, -0.042,
@@ -61,8 +62,8 @@ enum GainMapExport {
     /// largest channel below 1, e.g. linear sRGB (1.3, 0.2, 0.2) (BT.2020 red about 0.89), gets gain 1 too: a P3 red and an over-exposed sRGB red
     /// are the same numbers in the working space, so this is inherent. Falls back to `prepared` alone (LOUD: error log + `assertionFailure` in a
     /// debug build, the `HDRPrepare` pattern; the export still succeeds, with the old gain on out-of-gamut colours) when the kernel or a conversion fails.
-    static func hdrRendition(sdr: CIImage, outputColorSpace: CGColorSpace) -> CIImage {
-        let hdr = ExportDynamicRange.prepared(sdr)
+    static func hdrRendition(sdr: CIImage, outputColorSpace: CGColorSpace, ceiling: Float = ExportDynamicRange.headroomCeiling) -> CIImage {
+        let hdr = ExportDynamicRange.prepared(sdr, ceiling: ceiling)
         let extent = sdr.extent
         if extent.isInfinite { return hdr }
         guard let kernel = gateKernel, let rec2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020),
@@ -93,8 +94,9 @@ enum GainMapExport {
     }()
 
     /// Writes the file; throws `encoderFailed` (naming the photo, not the temp file).
-    static func write(_ image: CIImage, format: ExportFormat, quality: CGFloat, outputColorSpace: CGColorSpace, to url: URL, pathForError: String) throws {
-        guard let data = encode(image, format: format, quality: quality, outputColorSpace: outputColorSpace, context: PhotoExporter.context), !data.isEmpty else {
+    static func write(_ image: CIImage, format: ExportFormat, quality: CGFloat, outputColorSpace: CGColorSpace, to url: URL, pathForError: String,
+                      ceiling: Float = ExportDynamicRange.headroomCeiling) throws {
+        guard let data = encode(image, format: format, quality: quality, outputColorSpace: outputColorSpace, context: PhotoExporter.context, ceiling: ceiling), !data.isEmpty else {
             throw PhotoExportError.encoderFailed(pathForError, format)
         }
         try data.write(to: url, options: .atomic)

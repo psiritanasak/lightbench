@@ -178,6 +178,16 @@ enum ExportSheetRules {
         return options
     }
 
+    /// The HDR ceiling choices offered for these settings: only while an HDR file or a gain map is what will be written, limited to what the
+    /// encoding can carry (HLG clips above about 4.9x, so it stops at +2 stops).
+    static func hdrCeilingOptions(_ settings: ExportSettings) -> [Double] {
+        guard settings.usesHDR || settings.usesGainMap else { return [] }
+        return ExportDynamicRange.ceilingStopOptions(for: settings.dynamicRange)
+    }
+
+    /// Shown under the HDR ceiling picker.
+    static let hdrCeilingNote = "How far above white highlights may go. Higher looks more vivid on a bright HDR display; displays with less headroom clip it sooner."
+
     /// Shown under the Dynamic range picker while the gain-map choice is active.
     static let gainMapNotice = "An ordinary SDR picture plus an HDR gain map. Apps that support HDR, such as Apple Photos, should show highlights above white on HDR displays; other apps should show the SDR picture. 8-bit; the file is larger by the gain map. A file-size limit is not available."
 

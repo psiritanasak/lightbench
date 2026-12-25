@@ -194,6 +194,22 @@ struct ExportOptionsView: View {
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)
                     }
+                    let ceilingOptions = ExportSheetRules.hdrCeilingOptions(exportModel.settings)
+                    if !ceilingOptions.isEmpty {
+                        Picker("HDR ceiling", selection: Binding(
+                            get: { ExportDynamicRange.snappedCeilingStops(exportModel.settings.hdrCeilingStops, for: exportModel.settings.dynamicRange) },
+                            set: { exportModel.settings.hdrCeilingStops = $0 }
+                        )) {
+                            ForEach(ceilingOptions, id: \.self) { stops in
+                                Text(ExportDynamicRange.ceilingLabel(stops)).tag(stops)
+                            }
+                        }
+                        .accessibilityLabel("HDR ceiling")
+                        .accessibilityHint(ExportSheetRules.hdrCeilingNote)
+                        Text(ExportSheetRules.hdrCeilingNote)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                 }
                 .disabled(!renderControlsEnabled)
             }

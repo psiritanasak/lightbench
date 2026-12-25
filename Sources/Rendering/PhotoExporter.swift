@@ -118,6 +118,24 @@ struct ExportSettings: Sendable, Equatable {
     /// SDR (default, today's 8-bit file) or an HDR 10-bit Rec.2100 file that keeps highlights above white. Only meaningful for a
     /// rendered HEIC export (`usesHDR`); every other combination ignores it. See `ExportDynamicRange`.
     var dynamicRange: ExportDynamicRange = .sdr
+    /// The HDR highlight ceiling in stops above SDR white (see `ExportDynamicRange.ceilingStopSteps`); default 2 = 4x, today's file. Only
+    /// meaningful with an HDR or gain-map `dynamicRange`; read through `effectiveHDRCeiling`.
+    var hdrCeilingStops: Double = ExportDynamicRange.defaultCeilingStops
+
+    /// These settings with every field that cannot change the written file reduced to one value, for comparing "is this the same export".
+    /// The ceiling only matters while an HDR file or a gain map is written, and then only as far as the encoding can carry (`effectiveHDRCeiling`),
+    /// so a hidden +3 left over from an earlier PQ export does not make an SDR JPEG differ from a saved SDR JPEG preset.
+    var forComparison: ExportSettings {
+        var copy = self
+        copy.hdrCeilingStops = (usesHDR || usesGainMap)
+            ? ExportDynamicRange.snappedCeilingStops(hdrCeilingStops, for: dynamicRange) : ExportDynamicRange.defaultCeilingStops
+        return copy
+    }
+
+    /// The linear cap an export of these settings uses: the stored choice limited to what this encoding can carry (HLG clips above ~4.9).
+    var effectiveHDRCeiling: Float {
+        ExportDynamicRange.ceiling(forStops: ExportDynamicRange.snappedCeilingStops(hdrCeilingStops, for: dynamicRange))
+    }
 
     static let minimumFileSizeKB = 50
     static let maximumFileSizeKB = 1_000_000
@@ -146,7 +164,7 @@ struct ExportSettings: Sendable, Equatable {
 /// adding a field in a later release never invalidates settings an older build stored. In an extension, not the
 /// struct body, so the memberwise initializer (used by tests and call sites) is kept.
 extension ExportSettings: Codable {
-    private enum CodingKeys: String, CodingKey { case format, quality, resize, namingTemplate, colorSpace, metadata, sharpening, watermark, includeKeywords, includeInfo, kind, maxFileSizeKB, dynamicRange }
+    private enum CodingKeys: String, CodingKey { case format, quality, resize, namingTemplate, colorSpace, metadata, sharpening, watermark, includeKeywords, includeInfo, kind, maxFileSizeKB, dynamicRange, hdrCeilingStops }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -169,6 +187,9 @@ extension ExportSettings: Codable {
         maxFileSizeKB = ExportSettings.sanitizedFileSizeKB((try? container.decodeIfPresent(Int.self, forKey: .maxFileSizeKB)) ?? nil)
         // A missing key (an older build's settings) or an unknown value (a newer build's) is SDR, today's file.
         dynamicRange = (try? container.decodeIfPresent(ExportDynamicRange.self, forKey: .dynamicRange)) ?? defaults.dynamicRange
+        // Missing / unreadable -> 4x; an off-grid or out-of-range number -> the nearest offered step.
+        hdrCeilingStops = ((try? container.decodeIfPresent(Double.self, forKey: .hdrCeilingStops)) ?? nil)
+            .map { ExportDynamicRange.snappedCeilingStops($0) } ?? defaults.hdrCeilingStops
     }
 
     func encode(to encoder: Encoder) throws {
@@ -187,6 +208,7 @@ extension ExportSettings: Codable {
         try container.encode(includeInfo, forKey: .includeInfo)
         try container.encodeIfPresent(Self.sanitizedFileSizeKB(maxFileSizeKB), forKey: .maxFileSizeKB)
         try container.encode(dynamicRange, forKey: .dynamicRange)
+        try container.encode(ExportDynamicRange.snappedCeilingStops(hdrCeilingStops), forKey: .hdrCeilingStops)
     }
 }
 
@@ -247,6 +269,9 @@ struct ExportSettingsStore {
             // Same rule for the gain map: only HEIC / JPEG, only where this OS wrote one in the real round trip.
             if !GainMapExport.supportedFormats.contains(stored.format) || !gainMapWritable(stored.format) { stored.dynamicRange = ExportSettings().dynamicRange }
         }
+        // Only the global grid here. The per-encoding limit (HLG stops at +2) is applied where the cap is USED (`effectiveHDRCeiling`), so a
+        // choice survives a switch PQ -> HLG -> PQ and a saved preset still matches itself after it is applied.
+        stored.hdrCeilingStops = ExportDynamicRange.snappedCeilingStops(stored.hdrCeilingStops)
         return stored
     }
 
@@ -466,7 +491,7 @@ enum PhotoExporter {
             defer { try? FileManager.default.removeItem(at: tempURL) }
             try Self.write(
                 resized, format: settings.format, quality: settings.quality, colorSpace: settings.colorSpace, to: tempURL, errorPath: photo.path,
-                dynamicRange: settings.dynamicRange
+                dynamicRange: settings.dynamicRange, hdrCeiling: settings.effectiveHDRCeiling
             )
             return Encoded(data: try Data(contentsOf: tempURL), overLimit: false)
         }
@@ -631,15 +656,15 @@ enum PhotoExporter {
     /// than duplicating the three `write*Representation` calls).
     static func write(
         _ image: CIImage, format: ExportFormat, quality: CGFloat, colorSpace: ExportColorSpace = .sRGB, to url: URL, errorPath: String? = nil,
-        dynamicRange: ExportDynamicRange = .sdr
+        dynamicRange: ExportDynamicRange = .sdr, hdrCeiling: Float = ExportDynamicRange.headroomCeiling
     ) throws {
         let outputColorSpace = colorSpace.cgColorSpace
         if dynamicRange == .gainMap, GainMapExport.supportedFormats.contains(format) {
-            try GainMapExport.write(image, format: format, quality: quality, outputColorSpace: outputColorSpace, to: url, pathForError: errorPath ?? url.path)
+            try GainMapExport.write(image, format: format, quality: quality, outputColorSpace: outputColorSpace, to: url, pathForError: errorPath ?? url.path, ceiling: hdrCeiling)
             return
         }
         if format == .heic, let hdrSpace = dynamicRange.cgColorSpace {
-            try writeHDRHEIC(image, quality: quality, hdrColorSpace: hdrSpace, to: url, pathForError: errorPath ?? url.path)
+            try writeHDRHEIC(image, quality: quality, hdrColorSpace: hdrSpace, to: url, pathForError: errorPath ?? url.path, ceiling: hdrCeiling)
             return
         }
         switch format {
@@ -689,9 +714,9 @@ enum PhotoExporter {
     /// 0.6 / 0.95 against 105 KB with no option) and EXIF / GPS / IPTC / XMP keywords ride the image's own `properties` exactly like the
     /// 8-bit HEIC (measured identical, `HDRExportProbeTests`). Throws `encoderFailed` (naming the photo, not the temp file).
     private static func writeHDRHEIC(
-        _ image: CIImage, quality: CGFloat, hdrColorSpace: CGColorSpace, to url: URL, pathForError: String
+        _ image: CIImage, quality: CGFloat, hdrColorSpace: CGColorSpace, to url: URL, pathForError: String, ceiling: Float
     ) throws {
-        let prepared = ExportDynamicRange.prepared(image)
+        let prepared = ExportDynamicRange.prepared(image, ceiling: ceiling)
         guard !prepared.extent.isInfinite,
               let data = try? context.heif10Representation(
                 of: prepared, colorSpace: hdrColorSpace,

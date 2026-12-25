@@ -392,12 +392,15 @@ final class RecentlyDeletedPureTests: XCTestCase {
         XCTAssertEqual(RecentlyDeletedStatus.pathInUse.message, "Original location is used by another catalogued photo")
     }
 
-    func testTheTrashConfirmationKeepsItsPinnedTextAndAddsTheRecordSentence() {
+    func testTheTrashConfirmationPointsAtPutBackThenRecentlyDeletedRestore() {
         let request = TrashModel.Request(kind: .selected, photos: [], scope: "All Photos")
         let text = TrashModel.confirmationMessage(request)
         XCTAssertTrue(text.contains("Nothing is permanently deleted"))
         XCTAssertTrue(text.contains("Put Back"))
-        XCTAssertTrue(text.contains("Lightbench keeps a record so you can restore the photo's ratings, keywords, collections and info from Photo ▸ Recently Deleted. The file itself stays in the Finder's Trash."))
+        // One path, the one the Recently Deleted sheet itself explains (2026-12-25: it used to also say "then import its folder again").
+        XCTAssertTrue(text.contains("select it together with its edit file and XMP sidecar and choose Put Back, then press Restore in Photo ▸ Recently Deleted to get its ratings, keywords, collections and info back."))
+        XCTAssertTrue(text.contains("Lightbench never takes a file out of the Trash itself."))
+        XCTAssertFalse(text.contains("import its folder again"))
     }
 
     func testTheRecentlyDeletedCodeContainsNoFileOperation() throws {

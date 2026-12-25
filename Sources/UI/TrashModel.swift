@@ -254,9 +254,9 @@ final class TrashModel: ObservableObject {
             + (request.includesOpenPhoto
                 ? "The photo open in the Editor is one of them: it is closed first (its edits are saved), then moved with the rest.\n\n"
                 : "The photo open in the Editor is skipped.\n\n")
-            + "Nothing is permanently deleted: in the Trash, choose Put Back to restore a file, then import its folder again. "
-            + "The photos are removed from the Library, and their ratings, labels, keywords, collections and face data go with them. "
-            + "Lightbench keeps a record so you can restore the photo's ratings, keywords, collections and info from Photo ▸ Recently Deleted. The file itself stays in the Finder's Trash."
+            + "Nothing is permanently deleted. The photos are removed from the Library, and their ratings, labels, keywords, collections and face data go with them. "
+            + "To bring one back: in the Finder's Trash, select it together with its edit file and XMP sidecar and choose Put Back, then press Restore in Photo ▸ Recently Deleted to get its ratings, keywords, collections and info back. "
+            + "Lightbench never takes a file out of the Trash itself."
     }
 
     /// A finished run. Everything the user chose that did not reach the Trash (skipped, failed, left untouched by a stop, folder without access,

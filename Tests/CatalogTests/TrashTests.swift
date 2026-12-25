@@ -807,6 +807,9 @@ final class TrashModelTests: XCTestCase {
         XCTAssertTrue(TrashModel.confirmationMessage(request).contains("“Holiday”"))
         XCTAssertTrue(TrashModel.confirmationMessage(request).contains("Nothing is permanently deleted"))
         XCTAssertTrue(TrashModel.confirmationMessage(request).contains("Put Back"))
+        // The way back is the Recently Deleted sheet's own flow (Put Back with the edit file + sidecar, then Restore), not "import the folder again".
+        XCTAssertTrue(TrashModel.confirmationMessage(request).contains("press Restore in Photo ▸ Recently Deleted"))
+        XCTAssertFalse(TrashModel.confirmationMessage(request).contains("import its folder again"))
         XCTAssertEqual(TrashModel.confirmationTitle(.init(kind: .selected, photos: [Photo](), scope: "x")), "Move 0 photos to the Trash?")
     }
 

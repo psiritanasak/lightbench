@@ -255,6 +255,40 @@ final class ExportPresetTests: XCTestCase {
         XCTAssertTrue(view.contains(".accessibilityValue(shownPreset?.name ?? \"Custom\")"))
     }
 
+    /// "Update Preset" replaces a preset's settings with what is on screen, but only after asking (no silent overwrite from one stray click).
+    func testUpdatingAPresetAsksFirstAndIsOnlyOfferedWhileCustom() throws {
+        let view = try text("Sources/UI/ExportOptionsView.swift")
+        XCTAssertTrue(view.contains("if shownPreset == nil, !exportModel.presets.isEmpty"), "offered only while the sheet is Custom and a preset exists")
+        XCTAssertTrue(view.contains("Button(preset.name) { beginPresetUpdate(preset) }"), "a menu choice only OPENS the question")
+        XCTAssertTrue(view.contains("Replace “\\(target.name)” with the current settings?"))
+        // overwritePreset has exactly two callers: the duplicate-name Replace button and this confirm's Replace button.
+        XCTAssertEqual(view.components(separatedBy: "exportModel.overwritePreset(id:").count - 1, 2)
+        XCTAssertTrue(view.contains(".accessibilityHidden(true) // the pop-up is labelled"), "the visible Preset label is not read twice")
+        // What is ON SCREEN is what gets stored: the sheet-local resize is committed first, then the preset is overwritten.
+        XCTAssertTrue(view.contains("commitShownSettings()\n                        exportModel.overwritePreset(id: target.id)\n                        presetUpdateID = nil"))
+        // Return must not start an export while either preset row is open.
+        XCTAssertTrue(view.contains("primaryIsDefault: presetNaming == nil && presetUpdateTarget == nil"))
+        XCTAssertTrue(view.contains("guard let id = presetUpdateID, shownPreset == nil else { return nil }"), "the question hides once the sheet matches a preset")
+        XCTAssertTrue(view.contains("if let target = presetUpdateTarget {"), "the row and the Return gate share ONE visibility rule")
+        XCTAssertTrue(view.contains(".onChange(of: shownPreset?.id) { _, now in if now != nil { presetUpdateID = nil } }"), "a match ends the question for good")
+    }
+
+    @MainActor
+    func testOverwritingKeepsTheNameAndIdAndNeverStoresOriginal() {
+        let m = model()
+        m.settings.format = .png
+        m.savePreset(named: "Keep")
+        let id = m.presets[0].id
+        m.settings.format = .tiff
+        m.settings.kind = .original
+        m.overwritePreset(id: id)
+        XCTAssertEqual(m.presets.count, 1)
+        XCTAssertEqual(m.presets[0].id, id)
+        XCTAssertEqual(m.presets[0].name, "Keep")
+        XCTAssertEqual(m.presets[0].settings.format, .tiff)
+        XCTAssertEqual(m.presets[0].settings.kind, .rendered)
+    }
+
     func testThePresetCodeNeverTouchesFiles() throws {
         for path in ["Sources/Rendering/ExportPreset.swift"] {
             let source = try text(path)

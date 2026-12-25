@@ -37,6 +37,8 @@ struct ExportOptionsView: View {
     /// The existing preset a refused duplicate name points at, offered for replacing.
     @State private var presetReplaceID: UUID?
     @FocusState private var presetNameFocused: Bool
+    /// The preset an "Update Preset" choice is waiting to replace with the current settings (asks first; nil when no question is open).
+    @State private var presetUpdateID: UUID?
 
     /// What the keyword toggle does and does NOT control. The toggle only adds the keywords typed in the Library; keywords
     /// the original file already carries (e.g. written by another app) follow the Metadata setting, not this toggle.
@@ -423,6 +425,7 @@ struct ExportOptionsView: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             HStack {
                 Text("Preset")
+                    .accessibilityHidden(true) // the pop-up is labelled "Export preset" itself; reading both said it twice
                 Menu {
                     ForEach(exportModel.presets) { preset in
                         Button {
@@ -433,6 +436,14 @@ struct ExportOptionsView: View {
                     }
                     if !exportModel.presets.isEmpty { Divider() }
                     Button("Save Current Settings as Preset…") { beginPresetNaming(.saving) }
+                    if shownPreset == nil, !exportModel.presets.isEmpty {
+                        // Only while the sheet is Custom (when it matches a preset there is nothing to update). It asks before replacing.
+                        Menu("Update Preset") {
+                            ForEach(exportModel.presets) { preset in
+                                Button(preset.name) { beginPresetUpdate(preset) }
+                            }
+                        }
+                    }
                     if let matched = shownPreset {
                         Button("Rename “\(matched.name)”…") { beginPresetNaming(.renaming(matched.id), text: matched.name) }
                         Button("Delete “\(matched.name)”", role: .destructive) { exportModel.deletePreset(id: matched.id) }
@@ -473,11 +484,39 @@ struct ExportOptionsView: View {
                     .buttonStyle(.flat)
                 }
             }
+            if let target = presetUpdateTarget {
+                HStack {
+                    Text("Replace “\(target.name)” with the current settings?")
+                    Button("Replace") {
+                        commitShownSettings()
+                        exportModel.overwritePreset(id: target.id)
+                        presetUpdateID = nil
+                    }
+                    .buttonStyle(.flat)
+                    Button("Cancel") { presetUpdateID = nil }.buttonStyle(.flat)
+                }
+            }
         }
         .disabled(!renderControlsEnabled)
+        // Once the sheet matches a preset the pending question is over for good (it must not pop back up when a later edit makes it Custom again).
+        .onChange(of: shownPreset?.id) { _, now in if now != nil { presetUpdateID = nil } }
+    }
+
+    /// The preset the open "Replace X?" question is about, or nil when that question is NOT showing: none open, the target was deleted, or the
+    /// sheet now matches a preset (nothing left to update; replacing could make two presets identical). The row AND the Return gate both use
+    /// this, so "Return does nothing" always means a row is visible.
+    private var presetUpdateTarget: ExportPreset? {
+        guard let id = presetUpdateID, shownPreset == nil else { return nil }
+        return exportModel.presets.first { $0.id == id }
+    }
+
+    private func beginPresetUpdate(_ preset: ExportPreset) {
+        endPresetNaming()
+        presetUpdateID = preset.id
     }
 
     private func beginPresetNaming(_ mode: PresetNaming, text: String = "") {
+        presetUpdateID = nil
         presetNaming = mode
         presetNameText = text
         presetMessage = nil
@@ -494,6 +533,7 @@ struct ExportOptionsView: View {
 
     private func applyPreset(_ preset: ExportPreset) {
         endPresetNaming()
+        presetUpdateID = nil
         exportModel.applyPreset(preset)
         seedLocalControls()
     }
@@ -561,8 +601,9 @@ struct ExportOptionsView: View {
     var body: some View {
         SheetScaffold(
             title: ExportSheetRules.title(count: photoCount, kind: exportModel.settings.kind), size: .medium,
-            // While the preset-name row is open Return belongs to its field (it saves the preset); Export gets it back when the row closes.
-            actions: .commit(verb: "Export", enabled: !(photoCount == 0 || (preview?.blocksExport ?? false)), primaryIsDefault: presetNaming == nil),
+            // While the preset-name row is open Return belongs to its field (it saves the preset); while the "Replace X?" question is open Return must not
+            // start an export behind it either. Export gets Return back when the row closes.
+            actions: .commit(verb: "Export", enabled: !(photoCount == 0 || (preview?.blocksExport ?? false)), primaryIsDefault: presetNaming == nil && presetUpdateTarget == nil),
             onDismiss: { dismiss() }, onPrimary: startExport
         ) {
             ViewThatFits(in: .vertical) {

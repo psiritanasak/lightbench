@@ -239,6 +239,12 @@ final class ExportPresetTests: XCTestCase {
         XCTAssertFalse(view.contains("var matchingPreset"), "the view uses matchingPreset(for:) with the shown settings")
     }
 
+    func testThePresetPopUpIsLabelledAsAPresetWithTheChoiceAsItsValue() throws {
+        let view = try text("Sources/UI/ExportOptionsView.swift")
+        XCTAssertTrue(view.contains(".accessibilityLabel(\"Export preset\")"))
+        XCTAssertTrue(view.contains(".accessibilityValue(shownPreset?.name ?? \"Custom\")"))
+    }
+
     func testThePresetCodeNeverTouchesFiles() throws {
         for path in ["Sources/Rendering/ExportPreset.swift"] {
             let source = try text(path)

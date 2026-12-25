@@ -427,6 +427,8 @@ struct ExportOptionsView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .accessibilityLabel("Export preset")
+                // The chosen name is the VALUE: without it VoiceOver announced only the name (the visible title leaked into the label).
+                .accessibilityValue(shownPreset?.name ?? "Custom")
             }
             if presetNaming != nil {
                 HStack {

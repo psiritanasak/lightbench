@@ -108,6 +108,8 @@ private struct FilmstripCell: View {
     let onTap: () -> Void
 
     @State private var image: CGImage?
+    /// Rating / flag / label marks, read from the photo the (observed) parent passes in, so a rating change in the Editor shows here at once.
+    private var marks: FilmstripMarks { FilmstripMarks.marks(for: photo) }
     /// D5 (IMPROVEMENTS.md): mirrors `LibraryThumbnailCell`'s own field —
     /// see its doc comment for why this is computed unconditionally, not
     /// gated on the decode failing.
@@ -151,10 +153,30 @@ private struct FilmstripCell: View {
         }
         .frame(width: cellSize, height: cellSize)
         .clipped()
+        .opacity(marks.isDimmed ? FilmstripMarks.dimmedOpacity : 1) // Rejected, as in the Library grid (the outline and marks below stay full)
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.s)
                 .stroke(Theme.selectedOutline, lineWidth: isCurrent ? 2 : 0)
         )
+        .overlay(alignment: .topLeading) {
+            if marks.showsPickFlag {
+                Image(systemName: "flag.fill")
+                    .font(Theme.Font.micro())
+                    .foregroundStyle(FlagStatus.picked.tint)
+                    .padding(Theme.Space.xs)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let label = marks.label {
+                Circle()
+                    .fill(label.color)
+                    .overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 1))
+                    .frame(width: Theme.Space.s, height: Theme.Space.s)
+                    .padding(Theme.Space.xs)
+                    .accessibilityHidden(true)
+            }
+        }
         .overlay(alignment: .topTrailing) { stackBadge }
         .overlay(alignment: .bottomLeading) {
             SmartPreviewChip(badge: availability, pending: pendingEdit, compact: true)
@@ -169,6 +191,7 @@ private struct FilmstripCell: View {
         // grid's, has no child controls of its own to preserve.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((isMissing ? "\(photo.filename), missing" : photo.filename) + (badgeLabel.isEmpty ? "" : ", \(badgeLabel)")
+            + marks.accessibilityParts.map { ", \($0)" }.joined()
             + ([availability?.title, pendingEdit?.chipTitle].compactMap { $0 }).map { ", \($0)" }.joined())
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { onTap() }

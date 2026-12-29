@@ -176,10 +176,10 @@ struct PhotoAppApp: App {
                 // Culling: a full-window Pick / Reject review of the photos the Library is showing.
                 Button("Cull Photos") {
                     guard !renameModel.isWorking else { return }
-                    cull.begin(startingAtPath: showLibrary ? catalog.focusedPhotoPath : document.currentEditKey)
+                    cull.begin(startingAtPath: showLibrary ? catalog.focusedPhotoPath : document.currentEditKey, returnsToEditor: !showLibrary)
                 }
                 .keyboardShortcut("c", modifiers: [.command, .option])
-                .help("Review photos one by one. Esc returns to the Library.")
+                .help("Review photos one by one. Esc returns to where you started.")
                 .disabled(catalog.editorPopoverOpen || cull.isActive || catalog.photos.isEmpty || renameModel.isWorking || document.isLoadInFlight)
                 Divider()
                 Button("Previous Photo") { open(neighbors.previous) }

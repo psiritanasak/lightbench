@@ -306,5 +306,45 @@ final class CullModelTests: XCTestCase {
         XCTAssertTrue(writes.isEmpty, "nothing may be written for photo 2 before it is on screen")
         model.end()
     }
-}
 
+    // MARK: Exit destination
+
+    func testExitRuleTable() {
+        XCTAssertEqual(CullExitRules.destination(returnsToEditor: false, openEditKey: "/a.jpg"), .library)
+        XCTAssertEqual(CullExitRules.destination(returnsToEditor: false, openEditKey: nil), .library)
+        XCTAssertEqual(CullExitRules.destination(returnsToEditor: true, openEditKey: "/a.jpg"), .editor)
+        XCTAssertEqual(CullExitRules.destination(returnsToEditor: true, openEditKey: nil), .library)
+    }
+
+    func testBeginRecordsReturnsToEditorAndEndClearsIt() throws {
+        try addPhotos(2)
+        let model = makeModel()
+        XCTAssertTrue(model.begin(startingAtPath: nil))
+        XCTAssertFalse(model.returnsToEditor)
+        _ = model.end()
+        XCTAssertTrue(model.begin(startingAtPath: nil, returnsToEditor: true))
+        XCTAssertTrue(model.returnsToEditor)
+        _ = model.end()
+        XCTAssertFalse(model.returnsToEditor)
+    }
+
+    func testMenuPassesReturnsToEditorFromTheEditor() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/App/PhotoAppApp.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("returnsToEditor: !showLibrary"))
+    }
+
+    /// `end()` clears the flag, so the destination must be read BEFORE it; and the exit must follow the rule rather than always showing the Library.
+    func testExitCullingReadsTheDestinationBeforeEndingThePass() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/UI/ContentView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private func exitCulling() {"))
+        let body = String(source[start.upperBound...].prefix(900))
+        let end = try XCTUnwrap(body.range(of: "\n    }\n"))
+        let function = String(body[..<end.lowerBound])
+        let read = try XCTUnwrap(function.range(of: "CullExitRules.destination(returnsToEditor: cull.returnsToEditor"))
+        let ending = try XCTUnwrap(function.range(of: "cull.end()"))
+        XCTAssertLessThan(read.lowerBound, ending.lowerBound, "the destination is read before end() clears the flag")
+        XCTAssertTrue(function.contains("showLibrary = destination == .library"))
+    }
+}

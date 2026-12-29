@@ -96,7 +96,12 @@ final class DateBucketsTests: XCTestCase {
         XCTAssertEqual(DateBucket.month(year: 2023, month: 3).searchTerm, "2023-03")
         XCTAssertNil(DateBucket.unknown.searchTerm)
         XCTAssertEqual(DateBucket.unknown.title, "No Date")
-        XCTAssertTrue(DateBucket.month(year: 2023, month: 3).title.hasSuffix("2023"))
+        XCTAssertEqual(DateBucket.month(year: 2023, month: 3).title(locale: Locale(identifier: "en_US")), "March 2023")
+        XCTAssertEqual(DateBucket.month(year: 2023, month: 8).title(locale: Locale(identifier: "en_US")), "August 2023")
+        for month in 1...12 {
+            let title = DateBucket.month(year: 2023, month: month).title
+            XCTAssertFalse(title.hasPrefix("M0") || title.hasPrefix("M1"), "a month must be named, not numbered: \(title)")
+        }
     }
 
     // MARK: The filter inside LibraryFilterSort

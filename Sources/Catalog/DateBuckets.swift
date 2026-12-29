@@ -24,12 +24,20 @@ enum DateBucket: Hashable, Sendable {
         return date >= period.start && date < period.end
     }
 
-    static let monthNames = Calendar(identifier: .gregorian).monthSymbols
+    /// The month's name in `locale`. The calendar MUST be given a locale: `Calendar(identifier:)` alone has none and answered "M08" for
+    /// August (seen live in the Date pop-up).
+    static func monthName(_ month: Int, locale: Locale = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        return calendar.monthSymbols[min(max(month, 1), 12) - 1]
+    }
 
-    var title: String {
+    var title: String { title(locale: .current) }
+
+    func title(locale: Locale) -> String {
         switch self {
         case .year(let year): return String(year)
-        case .month(let year, let month): return "\(Self.monthNames[min(max(month, 1), 12) - 1]) \(year)"
+        case .month(let year, let month): return "\(Self.monthName(month, locale: locale)) \(year)"
         case .unknown: return "No Date"
         }
     }

@@ -447,7 +447,7 @@ final class ActualPixelsGeometryTests: XCTestCase {
         XCTAssertTrue(content.contains("max(ZoomPanGeometry.maxZoom(oneToOne: oneToOneZoom), zoomScale)"), "scroll and pinch use the raised cap, never below the current zoom")
         XCTAssertTrue(content.contains("@Environment(\\.displayScale) private var displayScale"))
         XCTAssertTrue(content.contains("ViewCommandRules.resolvingZoomKey(command, selectedTab: selectedTab)"))
-        XCTAssertTrue(content.contains("ZoomPercentageHUD(zoomScale: zoomScale, oneToOne: oneToOneZoom)"))
+        XCTAssertTrue(content.contains("ZoomPercentageHUD(zoomScale: zoomScale, oneToOne: oneToOneZoom, onToggle: canZoom && !isCroppingActive ? { performViewCommand(.toggleActualPixels) } : nil)"), "clickable only while zooming is allowed and never on the Crop tab (Z does the crop zoom there); the same gate as the menu item")
         XCTAssertTrue(content.contains("ZoomPanGeometry.centredZoom(from: zoomScale, pan: panOffset, to: oneToOne)"), "about the picture's centre, not the pane's")
         let app = try source("Sources/App/PhotoAppApp.swift")
         XCTAssertTrue(app.contains("Button(\"Actual Pixels (1:1)\") { bridge.request = .toggleActualPixels }"))

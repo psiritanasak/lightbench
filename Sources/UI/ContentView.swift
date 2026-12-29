@@ -2142,7 +2142,7 @@ struct ContentView: View {
                     .onChange(of: proxy.size) { _, newSize in containerSize = newSize }
                     .overlay(alignment: .bottomTrailing) {
                         if zoomScale > 1 {
-                            ZoomPercentageHUD(zoomScale: zoomScale, oneToOne: oneToOneZoom)
+                            ZoomPercentageHUD(zoomScale: zoomScale, oneToOne: oneToOneZoom, onToggle: canZoom && !isCroppingActive ? { performViewCommand(.toggleActualPixels) } : nil)
                         }
                     }
                     .modifier(BeforeChipOverlay(compareMode: compareMode))

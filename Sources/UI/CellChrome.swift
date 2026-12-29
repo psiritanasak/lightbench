@@ -10,8 +10,10 @@ enum CellChrome {
     static let dimmedCheckOpacity = 0.4
 
     /// The resting opacities under macOS "Increase contrast" (`ContrastObserver.shared.highContrast`): by-eye conventions, NOT measured values.
-    /// Full-strength states stay 1 in both modes. The caller reads the flag each time the cell body is evaluated; whether a cell repaints
-    /// live when the setting is toggled while the app runs is NOT verified for the grid.
+    /// Full-strength states stay 1 in both modes. The caller reads the flag each time the cell body is evaluated. MEASURED live (scratch build, a real System
+    /// Settings toggle, star-row luminance 72 off / 86 just after turning on / 136 on a fresh launch with it on / 109 just after turning off / 72
+    /// after the grid was rebuilt): a running grid does NOT follow the toggle in these opacities (only the Theme greys do); they apply when the
+    /// grid is built, i.e. after returning to the Library or relaunching.
     static let highContrastRowOpacity = 0.6
     static let highContrastCheckOpacity = 0.7
 

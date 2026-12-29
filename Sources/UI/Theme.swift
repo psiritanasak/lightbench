@@ -67,7 +67,7 @@ enum Theme {
     /// pins its own dark appearance, as this app's does through `preferredColorScheme(.dark)`, may not carry the high-contrast variant, so the
     /// flag is read as well).
     static func prefersHighContrast(for appearance: NSAppearance) -> Bool {
-        if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast { return true }
+        if ContrastObserver.shared.highContrast { return true }
         return appearance.bestMatch(from: [.darkAqua, .accessibilityHighContrastDarkAqua]) == .accessibilityHighContrastDarkAqua
     }
 
@@ -85,8 +85,8 @@ enum Theme {
             highContrast ? (highContrastWhite, highContrastAlpha ?? alpha) : (white, alpha)
         }
 
-        /// A dynamic colour, resolved by AppKit each time it is drawn. NOT live-checked: whether SwiftUI redraws views holding a `Color(nsColor:)`
-    /// when the system setting flips while the app runs (if not, an observer or `\.colorSchemeContrast` at the root is the fallback).
+        /// A dynamic colour, resolved by AppKit each time it is drawn, reading the flag cached by `ContrastObserver`. Launching with the setting on
+    /// and a real toggle while the app runs are measured on the main window; the rest is listed in `ContrastObserver`.
         var nsColor: NSColor {
             NSColor(name: nil) { appearance in
                 let pick = value(highContrast: Theme.prefersHighContrast(for: appearance))

@@ -270,10 +270,22 @@ final class XMPModelTests: XCTestCase {
         r.changed = 1; r.sharedWithRaw = 2; r.noAccess = 3; r.unreadable = 1; r.failed = 1
         XCTAssertEqual(XMPModel.summary(r), "Wrote XMP for 1 photo; 2 photos skipped because a RAW file with the same name owns the .xmp; "
                        + "1 photo have an .xmp that couldn't be read (left untouched); 1 photo failed; 3 photos skipped (folder access not granted).")
-        XCTAssertEqual(XMPModel.summary(.init(kind: .read)), "The Library already matched the XMP data.")
+        XCTAssertEqual(XMPModel.summary(.init(kind: .read)), "No XMP data was read.")
         let one = XMPModel.Request(kind: .read, photos: [Photo(id: 1, path: "/a/b.jpg", filename: "b.jpg", fileSize: nil, importedAt: Date())])
         XCTAssertEqual(XMPModel.confirmationTitle(one), "Read XMP metadata for 1 photo?")
         XCTAssertTrue(XMPModel.confirmationMessage(.init(kind: .write, photos: one.photos)).contains("Pick flags and edits are not stored"))
+    }
+
+    /// "Already matched" claims a comparison happened: only when some photo's file was read and said nothing new.
+    func testReadSummaryOnlySaysAlreadyMatchedWhenSomethingWasCompared() {
+        func summary(_ edit: (inout XMPModel.Result) -> Void) -> String {
+            var r = XMPModel.Result(kind: .read); edit(&r); return XMPModel.summary(r)
+        }
+        XCTAssertEqual(summary { $0.noXMP = 3 }, "No XMP data was read; 3 photos had no XMP.")
+        XCTAssertEqual(summary { $0.unreadable = 1 }, "No XMP data was read; 1 photo have an .xmp that couldn't be read (left untouched).")
+        XCTAssertEqual(summary { $0.noAccess = 2 }, "No XMP data was read; 2 photos skipped (folder access not granted).")
+        XCTAssertEqual(summary { $0.unchanged = 2; $0.noXMP = 1 }, "The Library already matched the XMP data; 1 photo had no XMP.")
+        XCTAssertEqual(summary { $0.changed = 1; $0.unchanged = 2 }, "Updated 1 photo from XMP; 2 photos already matched.")
     }
 
     func testRenameIsBlockedWhileXMPIsBusy() {

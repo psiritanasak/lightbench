@@ -309,7 +309,10 @@ final class XMPModel: ObservableObject {
             parts.append(r.changed == 0 ? "No XMP files were written" : "Wrote XMP for \(photos(r.changed))")
             if r.sharedWithRaw > 0 { parts.append("\(photos(r.sharedWithRaw)) skipped because a RAW file with the same name owns the .xmp") }
         case .read:
-            parts.append(r.changed == 0 ? "The Library already matched the XMP data" : "Updated \(photos(r.changed)) from XMP")
+            // "Already matched" is only true when at least one photo's file was read and said nothing new; with no .xmp to read (or none readable)
+            // nothing was compared at all.
+            parts.append(r.changed > 0 ? "Updated \(photos(r.changed)) from XMP"
+                         : r.unchanged > 0 ? "The Library already matched the XMP data" : "No XMP data was read")
             if r.unchanged > 0 && r.changed > 0 { parts.append("\(photos(r.unchanged)) already matched") }
             if r.noXMP > 0 { parts.append("\(photos(r.noXMP)) had no XMP") }
         }

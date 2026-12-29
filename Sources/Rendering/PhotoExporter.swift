@@ -285,7 +285,6 @@ enum PhotoExportError: LocalizedError {
     case unreadableSource(String)
     case incompleteSource(String)
     case invalidNaming(NamingError)
-    case encodingFailed(String)
     /// The picture is larger than the format allows on one side (WebP: 16383 px). The path is the photo's.
     case tooLargeForFormat(String, ExportFormat, Int)
     /// The format's encoder (or its chunk step) failed. The path is the photo's.
@@ -297,8 +296,6 @@ enum PhotoExportError: LocalizedError {
             return "Couldn't read \"\(path)\" — the app may not currently have permission to access it."
         case .invalidNaming(let error):
             return error.errorDescription ?? "The file name template is invalid."
-        case .encodingFailed(let path):
-            return "Couldn't write \"\(path)\" within the file size limit."
         case .tooLargeForFormat(let path, let format, let limit):
             return "\"\(path)\" is too large for \(format.label), which allows at most \(limit) pixels on a side. Use \"Resize\" to make it smaller, or pick another format."
         case .encoderFailed(let path, let format):
@@ -616,7 +613,8 @@ enum PhotoExporter {
     /// output colour space — flattened over black exactly like the unlimited writer does — then only the encode repeats,
     /// in memory, at different qualities (metadata, keywords and the ICC tag ride along on the image's own properties, a
     /// fixed cost). `EditPipeline` is never re-run per step. Memory: a full-size RGBA8 CGImage is held while the encodes
-    /// run (peak not measured). Throws `encoderFailed` when the image cannot be rendered, and `encodingFailed` when no quality fits the limit.
+    /// run (peak not measured). Throws `encoderFailed` when the image cannot be rendered or an encode fails outright. A limit that cannot be
+    /// met is NOT an error: the smallest result is returned with `metLimit == false` and the batch reports it as over the limit.
     static func writeLimited(
         _ image: CIImage, format: ExportFormat, maxQuality: CGFloat, colorSpace: ExportColorSpace, limitBytes: Int, pathForError: String = ""
     ) throws -> FileSizeLimiter.Result {
@@ -637,7 +635,7 @@ enum PhotoExporter {
                 return nil // never limited (`ExportSettings.sizeLimitBytes`)
             }
         }
-        guard let result else { throw PhotoExportError.encodingFailed(pathForError) }
+        guard let result else { throw PhotoExportError.encoderFailed(pathForError, format) }
         return result
     }
 

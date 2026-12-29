@@ -440,6 +440,17 @@ final class ExportExtrasTests: XCTestCase {
         }
     }
 
+    /// The search returns nil only when an encode failed outright, so that is an encoder failure; a limit that cannot be met is not an error.
+    func testLimitedExportWhoseEncoderProducesNothingIsAnEncoderFailure() {
+        let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        XCTAssertThrowsError(try PhotoExporter.writeLimited(image, format: .png, maxQuality: 1, colorSpace: .sRGB, limitBytes: 1_000_000, pathForError: "/p/b.png")) { error in
+            guard case PhotoExportError.encoderFailed(let path, let f) = error else { return XCTFail("wrong error: \(error)") }
+            XCTAssertEqual(path, "/p/b.png")
+            XCTAssertEqual(f, .png)
+            XCTAssertFalse(error.localizedDescription.contains("size limit"))
+        }
+    }
+
     func testLimitedExportKeepsFlatteningColourSpaceAndKeywords() async throws {
         // Half-transparent red over nothing: JPEG/HEIC flatten over black; the limited path must match the writer.
         let half = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))

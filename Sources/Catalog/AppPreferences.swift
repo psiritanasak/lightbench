@@ -40,6 +40,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         static let smartPreviewCapMegabytes = "prefs.v1.smartPreviewCapMegabytes"
         static let pauseAutomaticWorkOnPowerPressure = "prefs.v1.pauseAutomaticWorkOnPowerPressure"
         static let hdrPreview = "prefs.v1.hdrPreview"
+        static let cropShade = "prefs.v1.cropShade"
         static let lastCatalogHealthCheck = "prefs.v1.lastCatalogHealthCheck"
     }
 
@@ -168,6 +169,12 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
         nonmutating set { defaults.set(newValue, forKey: Key.quickRawPreviews) }
     }
 
+    /// How dark the Crop tool paints everything outside the crop. Stored as the case name; an unknown or missing value is `.medium`.
+    var cropShade: CropShade {
+        get { (defaults.object(forKey: Key.cropShade) as? String).flatMap(CropShade.init(rawValue:)) ?? .medium }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.cropShade) }
+    }
+
     /// Editor: show the photo with HDR highlights (extended dynamic range) on a screen that can display them. Off by default; the SDR view is
     /// untouched while it is off. Exports and thumbnails never depend on it.
     var hdrPreview: Bool {
@@ -244,6 +251,27 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
             defaults.set(newValue.subfolders.rawValue, forKey: Key.tetherSubfolders)
             defaults.set(newValue.renameTemplate, forKey: Key.tetherTemplate)
             defaults.set(newValue.newest.rawValue, forKey: Key.tetherNewest)
+        }
+    }
+}
+
+/// The darkness of the Crop overlay outside the crop rectangle (Lightroom's crop-mask opacity). `.medium` is the 0.5 the overlay always used.
+enum CropShade: String, CaseIterable, Identifiable {
+    case light, medium, dark
+    var id: String { rawValue }
+    /// Black opacity over the cropped-away area.
+    var opacity: Double {
+        switch self {
+        case .light: return 0.3
+        case .medium: return 0.5
+        case .dark: return 0.75
+        }
+    }
+    var title: String {
+        switch self {
+        case .light: return "Light"
+        case .medium: return "Medium"
+        case .dark: return "Dark"
         }
     }
 }

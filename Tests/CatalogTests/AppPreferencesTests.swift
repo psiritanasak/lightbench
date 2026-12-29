@@ -106,6 +106,53 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: probe), "shared must be an isolated suite under XCTest")
     }
 
+    // MARK: crop shade
+
+    func testCropShadeDefaultsToTheOldFixedHalfAndRoundTrips() {
+        let defaults = makeDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.cropShade, .medium)
+        XCTAssertEqual(CropShade.medium.opacity, 0.5, "the overlay's long-standing value: nobody who never opens Preferences sees a change")
+        XCTAssertLessThan(CropShade.light.opacity, CropShade.medium.opacity)
+        XCTAssertLessThan(CropShade.medium.opacity, CropShade.dark.opacity)
+        prefs.cropShade = .dark
+        XCTAssertEqual(AppPreferences(defaults: defaults).cropShade, .dark)
+    }
+
+    func testACropShadeOfTheWrongTypeOrAnUnknownNameIsTheDefault() {
+        let defaults = makeDefaults()
+        defaults.set(3, forKey: AppPreferences.Key.cropShade)
+        XCTAssertEqual(AppPreferences(defaults: defaults).cropShade, .medium)
+        defaults.set("pitch-black", forKey: AppPreferences.Key.cropShade)
+        XCTAssertEqual(AppPreferences(defaults: defaults).cropShade, .medium)
+    }
+
+    func testThePreferencesModelWritesTheCropShadeThrough() {
+        let defaults = makeDefaults()
+        let store = AppPreferences(defaults: defaults)
+        store.cropShade = .light
+        let model = PreferencesModel(store: store)
+        XCTAssertEqual(model.cropShade, .light)
+        model.cropShade = .dark
+        XCTAssertEqual(store.cropShade, .dark)
+    }
+
+    func testTheStoredNameIsExactlyWhatTheOverlayDecodes() {
+        // The overlay reads the raw string through @AppStorage; every case name must round-trip and a stored number must not decode.
+        for shade in CropShade.allCases { XCTAssertEqual(CropShade(rawValue: shade.rawValue), shade) }
+        XCTAssertNil(CropShade(rawValue: "3"))
+    }
+
+    func testTheCropOverlayPaintsWithTheChosenShadeNotAFixedNumber() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let overlay = try String(contentsOf: root.appendingPathComponent("Sources/UI/CropOverlayView.swift"), encoding: .utf8)
+        XCTAssertTrue(overlay.contains("@AppStorage(AppPreferences.Key.cropShade) private var cropShadeName = CropShade.medium.rawValue"), "observed, so a change in Preferences repaints an open overlay")
+        XCTAssertTrue(overlay.contains(".fill(Color.black.opacity((CropShade(rawValue: cropShadeName) ?? .medium).opacity), style: FillStyle(eoFill: true))"))
+        XCTAssertFalse(overlay.contains("opacity(0.5), style: FillStyle"), "the old fixed shade must not come back beside the setting")
+        let view = try String(contentsOf: root.appendingPathComponent("Sources/UI/PreferencesView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("Picker(\"Shade outside the crop\", selection: $model.cropShade)"))
+    }
+
     // MARK: the window's model
 
     func testThePreferencesModelStartsFromTheStoreAndWritesEveryChangeThrough() {

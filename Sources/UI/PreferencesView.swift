@@ -13,6 +13,7 @@ final class PreferencesModel: ObservableObject {
     @Published var autoReadXMPOnImport: Bool { didSet { store.autoReadXMPOnImport = autoReadXMPOnImport } }
     @Published var quickRawPreviews: Bool { didSet { store.quickRawPreviews = quickRawPreviews } }
     @Published var hdrPreview: Bool { didSet { store.hdrPreview = hdrPreview } }
+    @Published var cropShade: CropShade { didSet { store.cropShade = cropShade } }
     @Published var smartPreviewsBuildOnImport: Bool { didSet { store.smartPreviewsBuildOnImport = smartPreviewsBuildOnImport } }
     @Published var smartPreviewLongEdge: Int { didSet { store.smartPreviewLongEdge = smartPreviewLongEdge } }
     @Published var smartPreviewCapMegabytes: Int { didSet { store.smartPreviewCapMegabytes = smartPreviewCapMegabytes } }
@@ -33,6 +34,7 @@ final class PreferencesModel: ObservableObject {
         autoReadXMPOnImport = store.autoReadXMPOnImport
         quickRawPreviews = store.quickRawPreviews
         hdrPreview = store.hdrPreview
+        cropShade = store.cropShade
         smartPreviewsBuildOnImport = store.smartPreviewsBuildOnImport
         smartPreviewLongEdge = store.smartPreviewLongEdge
         smartPreviewCapMegabytes = store.smartPreviewCapMegabytes
@@ -90,6 +92,14 @@ struct PreferencesView: View {
                 Text(hdrAvailable
                      ? "Shows highlights brighter than white on a display that supports it. Off keeps the ordinary view. Exports are set in the Export sheet."
                      : "No connected display reports room for HDR highlights, so the preview stays in the ordinary view.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            Section("Crop") {
+                Picker("Shade outside the crop", selection: $model.cropShade) {
+                    ForEach(CropShade.allCases) { Text($0.title).tag($0) }
+                }
+                Text("How dark the Crop tool paints the part of the photo that will be cut away.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textTertiary)
             }

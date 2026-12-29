@@ -26,6 +26,9 @@ import SwiftUI
 /// height = fitRect.height * (1 - top - bottom)
 /// ```
 struct CropOverlayView: View {
+    /// The Preferences choice, observed so changing it in the Preferences window repaints an overlay that is already on screen (same
+    /// mechanism as the HDR preview switch). An unknown or wrong-typed stored value reads as `.medium`.
+    @AppStorage(AppPreferences.Key.cropShade) private var cropShadeName = CropShade.medium.rawValue
     /// The rect the picture occupies on screen: the fit rect at zoom 1, `ZoomPanGeometry.displayedRect` when zoomed (the caller clips
     /// the overlay to the pane; this view lays itself out at this rect even when it extends past it).
     let fitRect: CGRect
@@ -100,7 +103,7 @@ struct CropOverlayView: View {
             path.addRect(CGRect(origin: .zero, size: fitRect.size))
             path.addRect(cropRect.offsetBy(dx: -fitRect.minX, dy: -fitRect.minY))
         }
-        .fill(Color.black.opacity(0.5), style: FillStyle(eoFill: true))
+        .fill(Color.black.opacity((CropShade(rawValue: cropShadeName) ?? .medium).opacity), style: FillStyle(eoFill: true))
         .allowsHitTesting(false)
     }
 

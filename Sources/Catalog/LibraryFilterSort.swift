@@ -120,9 +120,13 @@ enum LibraryFilterSort {
         metadataByPhotoID: [Int64: PhotoMetadata] = [:],
         infoByPhotoID: [Int64: PhotoInfo] = [:],
         availabilityFilter: LibraryAvailabilityFilter = .all,
-        availability: SmartPreviewSnapshot = SmartPreviewSnapshot()
+        availability: SmartPreviewSnapshot = SmartPreviewSnapshot(),
+        dateFilter: DateBucket? = nil
     ) -> [Photo] {
         var result = photos
+        if let dateFilter {
+            result = result.filter { photo in dateFilter.matches(captureDate: photo.id.flatMap { metadataByPhotoID[$0]?.captureDate }) }
+        }
         if availabilityFilter != .all {
             result = result.filter { availabilityFilter.matches($0, snapshot: availability) }
         }
@@ -195,6 +199,7 @@ struct LibraryFilterState: Equatable {
     var searchText = ""
     var personFilterID: Int64?
     var availabilityFilter = LibraryAvailabilityFilter.all
+    var dateFilter: DateBucket?
 
     var isRatingActive: Bool { minimumRating > 0 }
     var isFlagActive: Bool { flagFilter != .all }
@@ -203,16 +208,17 @@ struct LibraryFilterState: Equatable {
     var isSearchActive: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPersonActive: Bool { personFilterID != nil }
     var isAvailabilityActive: Bool { availabilityFilter != .all }
+    var isDateActive: Bool { dateFilter != nil }
 
     var activeCount: Int {
-        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isSearchActive, isPersonActive, isAvailabilityActive].filter { $0 }.count
+        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isSearchActive, isPersonActive, isAvailabilityActive, isDateActive].filter { $0 }.count
     }
     var isActive: Bool { activeCount > 0 }
 
-    /// The active filters that live in the narrow filter bar's "Filters" menu: rating, flag, label, keyword, person, availability. SEARCH is excluded
+    /// The active filters that live in the narrow filter bar's "Filters" menu: rating, flag, label, keyword, person, availability, date. SEARCH is excluded
     /// because the search field stays visible in every layout. Invariant: `activeCount == menuFilterCount + (isSearchActive ? 1 : 0)`.
     var menuFilterCount: Int {
-        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isPersonActive, isAvailabilityActive].filter { $0 }.count
+        [isRatingActive, isFlagActive, isLabelActive, isKeywordActive, isPersonActive, isAvailabilityActive, isDateActive].filter { $0 }.count
     }
 }
 

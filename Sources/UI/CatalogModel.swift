@@ -45,7 +45,7 @@ final class CatalogModel: ObservableObject {
     }
     /// The title of every catalog result.
     nonisolated static let feedbackTitle = "Photo Catalog"
-    @Published private(set) var photos: [Photo] = [] { didSet { scheduleSmartCollectionCounts() } }
+    @Published private(set) var photos: [Photo] = [] { didSet { scheduleSmartCollectionCounts(); scheduleDateBuckets() } }
     @Published private(set) var collections: [PhotoCollection] = []
     /// Phase 5 slice 2: named, saved edit-state "looks", applicable to any
     /// photo. Loaded in `refresh()` alongside `collections` — same shape,
@@ -62,7 +62,7 @@ final class CatalogModel: ObservableObject {
     var smartCountTask: Task<Void, Never>?
     /// True while `photos` holds every photo (set right after `refresh()` assigns it), false while it holds one collection.
     var photosAreWholeCatalog = true
-    @Published private(set) var smartCollections: [SmartCollection] = [] { didSet { scheduleSmartCollectionCounts() } }
+    @Published private(set) var smartCollections: [SmartCollection] = [] { didSet { scheduleSmartCollectionCounts(); scheduleDateBuckets() } }
     private var smartCollectionLoadError: String?
     /// Which photos `photos` reflects. Setting this re-filters `photos` —
     /// see `didSet` below and `refresh()`. Also clears `selectedPhotoIDs`
@@ -104,10 +104,10 @@ final class CatalogModel: ObservableObject {
     /// All keywords, sorted case-insensitively by name (refreshed with everything else).
     @Published private(set) var keywords: [Keyword] = [] { didSet { scheduleSmartCollectionCounts() } }
     /// photoID → the keyword ids on it; same role/discipline as `membershipsByPhotoID`.
-    @Published private(set) var keywordIDsByPhotoID: [Int64: Set<Int64>] = [:] { didSet { scheduleSmartCollectionCounts() } }
+    @Published private(set) var keywordIDsByPhotoID: [Int64: Set<Int64>] = [:] { didSet { scheduleSmartCollectionCounts(); scheduleDateBuckets() } }
     /// photoID → Library info (title, caption, creator, copyright). Keyed by the MASTER photo id only: a virtual copy has no
     /// entry of its own (read through `info(for:)` / `inheritingFromMasters`).
-    @Published private(set) var infoByPhotoID: [Int64: PhotoInfo] = [:] { didSet { scheduleSmartCollectionCounts() } }
+    @Published private(set) var infoByPhotoID: [Int64: PhotoInfo] = [:] { didSet { scheduleSmartCollectionCounts(); scheduleDateBuckets() } }
     /// Which photos are checked in the Library grid, for batch export —
     /// pure in-memory UI state (unlike every other `@Published` mutation
     /// in this class, this never touches the database, so it needs no
@@ -210,9 +210,9 @@ final class CatalogModel: ObservableObject {
     @Published private(set) var people: [PersonSummary] = []
     /// True after the last face read failed (`people` is then empty, not "everyone was removed").
     @Published private(set) var peopleLoadFailed = false
-    @Published private(set) var personIDsByPhotoID: [Int64: Set<Int64>] = [:] { didSet { scheduleSmartCollectionCounts() } }
+    @Published private(set) var personIDsByPhotoID: [Int64: Set<Int64>] = [:] { didSet { scheduleSmartCollectionCounts(); scheduleDateBuckets() } }
     /// The cached camera data (EXIF) the Library search's `iso:`/`camera:`/`date:`… fields read; see `CatalogModel+Metadata.swift`.
-    @Published private(set) var metadataByPhotoID: [Int64: PhotoMetadata] = [:] { didSet { scheduleSmartCollectionCounts() } }
+    @Published private(set) var metadataByPhotoID: [Int64: PhotoMetadata] = [:] { didSet { scheduleSmartCollectionCounts(); scheduleDateBuckets() } }
     /// Non-nil while the background metadata scan runs ("Reading camera data… 120/1097").
     @Published private(set) var metadataScanProgress: MetadataScanner.Progress?
     var metadataScanTask: Task<Void, Never>?
@@ -223,6 +223,12 @@ final class CatalogModel: ObservableObject {
     /// Identifies the current scan so a late progress update from an earlier one is dropped.
     var metadataScanGeneration = 0
     @Published var personFilterID: Int64?
+    /// The Library's date filter (a year, a month or "No Date"); nil = any date. Not saved in a smart collection.
+    @Published var dateFilter: DateBucket?
+    /// The year / month counts the date pop-up shows, over the photos the sidebar selection means (before the filter bar). Recounted off the
+    /// main thread after a short debounce (`CatalogModel+DateBuckets.swift`); empty until the first count lands.
+    @Published var dateBuckets = DateBuckets()
+    var dateBucketTask: Task<Void, Never>?
     @Published var peopleSheetRequested = false
     @Published var peopleSheetPresented = false
     let faces = FacesModel()
@@ -353,7 +359,8 @@ final class CatalogModel: ObservableObject {
             metadataByPhotoID: metadataByPhotoID,
             infoByPhotoID: infoForSearch(searchText),
             availabilityFilter: availabilityFilter,
-            availability: smartPreviewSnapshot
+            availability: smartPreviewSnapshot,
+            dateFilter: dateFilter
         )
     }
 
@@ -410,7 +417,7 @@ final class CatalogModel: ObservableObject {
     var libraryFilterState: LibraryFilterState {
         LibraryFilterState(minimumRating: minimumRating, flagFilter: flagFilter, labelFilter: labelFilter,
                            keywordFilterID: keywordFilterID, searchText: searchText, personFilterID: personFilterID,
-                           availabilityFilter: availabilityFilter)
+                           availabilityFilter: availabilityFilter, dateFilter: dateFilter)
     }
 
     /// The filter bar's Clear button: resets the five filters but KEEPS the sort order (`clearLibraryFilters` below resets it too).
@@ -422,6 +429,7 @@ final class CatalogModel: ObservableObject {
         searchText = ""
         personFilterID = nil
         availabilityFilter = .all
+        dateFilter = nil
     }
 
     /// Resets all five sort/filter/search fields to their defaults — the
@@ -436,6 +444,7 @@ final class CatalogModel: ObservableObject {
         searchText = ""
         personFilterID = nil
         availabilityFilter = .all
+        dateFilter = nil
     }
 
     /// `nil` until the background open+migrate in `init()` completes (or
@@ -1932,6 +1941,7 @@ final class CatalogModel: ObservableObject {
     /// person filter is saved as the person criterion, so it is cleared too.
     private func clearSavedFilterCriteria() {
         availabilityFilter = .all
+        dateFilter = nil // not a saved criterion, so it must not stay on top of the new collection
         personFilterID = nil
         minimumRating = 0
         flagFilter = .all

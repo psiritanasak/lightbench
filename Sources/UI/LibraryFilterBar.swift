@@ -117,6 +117,33 @@ struct LibraryFilterBar: View {
         .accessibilityLabel("Availability")
     }
 
+    /// The date pop-up: "Any Date", then each year with its months under it (newest first), then "No Date". Counts are over the sidebar
+    /// selection (`catalog.dateBuckets`). An active bucket that has no photos in this scope is still listed so the pop-up shows what is on.
+    private func datePicker(_ style: some PickerStyle) -> some View {
+        let buckets = catalog.dateBuckets
+        var entries: [(bucket: DateBucket, title: String)] = []
+        for year in buckets.years {
+            entries.append((.year(year.year), "\(year.year) (\(year.count))"))
+            for month in year.months {
+                entries.append((.month(year: year.year, month: month.month), "\u{2003}\(DateBucket.month(year: year.year, month: month.month).title) (\(month.count))"))
+            }
+        }
+        if buckets.unknownCount > 0 { entries.append((.unknown, "No Date (\(buckets.unknownCount))")) }
+        if let active = catalog.dateFilter, !entries.contains(where: { $0.bucket == active }) {
+            entries.append((active, "\(active.title) (0)"))
+        }
+        return Picker("Date", selection: $catalog.dateFilter) {
+            Text("Any Date").tag(DateBucket?.none)
+            ForEach(entries, id: \.bucket) { entry in Text(entry.title).tag(DateBucket?.some(entry.bucket)) }
+        }
+        .pickerStyle(style)
+        .labelsHidden()
+        .accessibilityLabel("Date")
+    }
+
+    /// Offered only when some photo in the scope has a capture date (the camera-data scan may still be reading them), or it is already on.
+    private var showsDate: Bool { catalog.dateBuckets.hasDates || catalog.dateFilter != nil }
+
     /// The availability filter is offered only when it can matter: a Smart Preview or an offline photo exists, or it is already on.
     private var showsAvailability: Bool { catalog.smartPreviewSnapshot.hasAnyData || catalog.availabilityFilter != .all }
 
@@ -179,6 +206,9 @@ struct LibraryFilterBar: View {
             if showsAvailability {
                 availabilityPicker(.menu).background(chip(state.isAvailabilityActive)).frame(width: L.availabilityWidth, alignment: .leading)
             }
+            if showsDate {
+                datePicker(.menu).background(chip(state.isDateActive)).frame(width: L.dateWidth, alignment: .leading)
+            }
             clearSlot(isActive: state.isActive)
         }
         .padding(.horizontal, L.horizontalPadding)
@@ -196,6 +226,7 @@ struct LibraryFilterBar: View {
                 Menu("Keyword") { keywordPicker(.inline) }
                 if !visiblePeople.isEmpty { Menu("Person") { personPicker(.inline) } }
                 if showsAvailability { Menu("Availability") { availabilityPicker(.inline) } }
+                if showsDate { Menu("Date") { datePicker(.inline) } }
             } label: {
                 Label(L.filtersTitle(count: count), systemImage: "line.3.horizontal.decrease.circle")
             }

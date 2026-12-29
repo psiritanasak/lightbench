@@ -224,7 +224,7 @@ struct SearchQuery: Equatable {
     }()
 
     /// `2023`, `2023-03` or `2023-03-14` (also with `/` or `.` separators) as the half-open UTC interval it covers.
-    private static func datePeriod(_ text: String) -> (start: Double, end: Double)? {
+    static func datePeriod(_ text: String) -> (start: Double, end: Double)? {
         let parts = text.split(omittingEmptySubsequences: false, whereSeparator: { "-/.".contains($0) }).map(String.init)
         guard (1...3).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) })
         else { return nil }

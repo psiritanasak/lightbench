@@ -34,6 +34,9 @@ enum LibraryFilterBarLayout {
     /// menu-style Picker with hidden label, all options present): 162.0 pt, rounded up to the next 10 pt. It shows only while the catalog has
     /// Smart Previews or offline photos (or the filter is on).
     static let availabilityWidth: CGFloat = 170
+    /// The date pop-up ("Any Date" / "2023 (412)" / "March 2023 (31)" / "No Date (5)"). NOT measured: a convention, like Keyword and Person
+    /// (a long month name with a count truncates). It shows only while some photo in the scope has a capture date (or the filter is on).
+    static let dateWidth: CGFloat = 140
 
     enum Mode: Equatable {
         case full
@@ -41,19 +44,20 @@ enum LibraryFilterBarLayout {
     }
 
     /// The full row's ideal width: 2 x padding + search + help slot + the pop-ups + Clear slot + one gap between each pair of children.
-    /// Children: search, help slot, a zero-width Spacer (it still takes a gap), Rating, Flag, Label, Keyword, [Person], [Availability], Clear slot.
-    static func fullRowWidth(showsPeople: Bool, showsAvailability: Bool = false) -> CGFloat {
+    /// Children: search, help slot, a zero-width Spacer (it still takes a gap), Rating, Flag, Label, Keyword, [Person], [Availability], [Date], Clear slot.
+    static func fullRowWidth(showsPeople: Bool, showsAvailability: Bool = false, showsDate: Bool = false) -> CGFloat {
         var widths: [CGFloat] = [searchIdealWidth, iconSlot, 0, ratingWidth, flagWidth, labelWidth, keywordWidth]
         if showsPeople { widths.append(personWidth) }
         if showsAvailability { widths.append(availabilityWidth) }
+        if showsDate { widths.append(dateWidth) }
         widths.append(iconSlot)
         let gaps = CGFloat(widths.count - 1) * spacing
         return 2 * horizontalPadding + widths.reduce(0, +) + gaps
     }
 
     /// `.full` exactly when the width holds the full row, else `.collapsed`. Depends on nothing but the width and whether People exist.
-    static func mode(forWidth width: CGFloat, showsPeople: Bool, showsAvailability: Bool = false) -> Mode {
-        width >= fullRowWidth(showsPeople: showsPeople, showsAvailability: showsAvailability) ? .full : .collapsed
+    static func mode(forWidth width: CGFloat, showsPeople: Bool, showsAvailability: Bool = false, showsDate: Bool = false) -> Mode {
+        width >= fullRowWidth(showsPeople: showsPeople, showsAvailability: showsAvailability, showsDate: showsDate) ? .full : .collapsed
     }
 
     /// The Filters menu's title: "Filters", or "Filters (n)" while n > 0 filters inside it are active.

@@ -764,7 +764,7 @@ struct LibraryGridView: View {
                 .foregroundStyle(Theme.textSecondary)
             Text("No photos match")
                 .font(.headline)
-            Text("Try a different search or adjust the rating/flag/label/keyword filters.")
+            Text("Try a different search or adjust the rating, flag, label, keyword or date filters.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)

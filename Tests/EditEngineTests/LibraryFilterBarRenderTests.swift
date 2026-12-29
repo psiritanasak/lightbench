@@ -83,6 +83,18 @@ final class LibraryFilterBarRenderTests: XCTestCase {
         XCTAssertEqual(fitting(.full, catalog: catalog).width, L.fullRowWidth(showsPeople: false), accuracy: 0.5, "hidden when nothing qualifies")
     }
 
+    func testTheFullRowWithTheDatePopUpMatchesTheLayoutFunction() async throws {
+        let catalog = try await makeCatalog()
+        XCTAssertEqual(fitting(.full, catalog: catalog).width, L.fullRowWidth(showsPeople: false), accuracy: 0.5, "no dates: no pop-up")
+        catalog.dateBuckets = DateBuckets(years: [.init(year: 2023, count: 2, months: [.init(month: 3, count: 2)])], unknownCount: 1)
+        let width = fitting(.full, catalog: catalog).width
+        print("FILTER BAR full+date fittingSize.width=\(width) expected=\(L.fullRowWidth(showsPeople: false, showsDate: true))")
+        XCTAssertEqual(width, L.fullRowWidth(showsPeople: false, showsDate: true), accuracy: 0.5)
+        catalog.dateBuckets = DateBuckets()
+        catalog.dateFilter = .year(2020)
+        XCTAssertEqual(fitting(.full, catalog: catalog).width, L.fullRowWidth(showsPeople: false, showsDate: true), accuracy: 0.5, "an active date filter keeps its pop-up even with no counts")
+    }
+
     func testTheCollapsedRowStillFitsWithTheAvailabilityFilterActive() async throws {
         let catalog = try await makeCatalog()
         catalog.smartPreviewSnapshot = SmartPreviewSnapshot(previewOwnerIDs: [1])

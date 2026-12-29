@@ -1,15 +1,21 @@
 import AppKit
+import Combine
 import os
 
 /// Follows macOS "Increase contrast" while the app runs. `Theme`'s contrast-aware greys are dynamic colours that read the flag when they are
 /// resolved, but a flipped setting needs two things nothing else does: the flag re-read when the system says it changed (the cached copy
-/// here, lock-protected because colours can be resolved off the main thread), and the windows told to re-resolve their colours.
+/// here, lock-protected because colours can be resolved off the main thread), and the windows told to re-resolve their colours. It is also an
+/// `ObservableObject` that announces a real change, for SwiftUI views that read the flag themselves (the Library grid cell's dimmed chrome).
 ///
 /// Measured live (scratch Release build, a REAL toggle in System Settings, no relaunch, no forced redraw): Cull hint line / caption text
 /// luminance 115 / 158 with the setting off, 187 / 204 on, back to 115 / 158 off again. Only the main window was looked at. NOT checked:
 /// sheets, the Settings and shortcuts windows, popovers and panels during a nudge, HDR, a second display. See IMPROVEMENTS.md D132.
-final class ContrastObserver: @unchecked Sendable {
+final class ContrastObserver: ObservableObject, @unchecked Sendable {
     static let shared = ContrastObserver()
+
+    /// Announced (on the main actor, just BEFORE the cached flag changes) when the flag really changes, so a SwiftUI view that observes this
+    /// object and reads `highContrast` in its body is re-evaluated. A plain read of the flag in a view body does not do that on its own.
+    let objectWillChange = ObservableObjectPublisher()
 
     private let state: OSAllocatedUnfairLock<Bool>
     private let read: @Sendable () -> Bool
@@ -70,6 +76,7 @@ final class ContrastObserver: @unchecked Sendable {
     @MainActor
     func systemSettingChanged() {
         let now = read()
+        if now != highContrast { objectWillChange.send() }
         let changed = state.withLock { old -> Bool in
             defer { old = now }
             return old != now

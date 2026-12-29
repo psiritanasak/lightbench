@@ -829,6 +829,9 @@ private struct LibraryThumbnailCell: View {
     /// `EditorFilmstripView`'s `FilmstripCell` receives `isCurrent` as a
     /// parameter instead of comparing against a published property itself.
     let isFocused: Bool
+    /// Observed so the dimmed chrome follows macOS "Increase contrast" while the app runs (`CellChrome`): this object changes only when the
+    /// system flag really flips, so observing it does not redraw cells on any other change (unlike observing `catalog`).
+    @ObservedObject private var contrast = ContrastObserver.shared
     /// Smart Preview availability and offline-edit state, read from the snapshot by the PARENT (observed) grid, for the same reason as
     /// `isFocused`: this cell's `catalog` is a plain `let`, so a snapshot read in here would never redraw the cell.
     let availability: SmartPreviewBadge?
@@ -975,7 +978,7 @@ private struct LibraryThumbnailCell: View {
                     // Dimmed (never hidden) until hover / selection: see `CellChrome`.
                     .opacity(CellChrome.checkOpacity(isHovered: isHovered, isSelected: selectionState != .none,
                                                      anySelected: !catalog.selectedPhotoIDs.isEmpty,
-                                                     highContrast: ContrastObserver.shared.highContrast))
+                                                     highContrast: contrast.highContrast))
                 }
                 .buttonStyle(.plain)
                 .padding(Theme.Space.px6)
@@ -1089,7 +1092,7 @@ private struct LibraryThumbnailCell: View {
             .opacity(CellChrome.rowOpacity(
                 isHovered: isHovered, isSelected: isCellSelected, isFocused: isFocused,
                 hasRatingFlagOrLabel: photo.rating > 0 || photo.flagStatus != .none || photo.colorLabel != .none,
-                highContrast: ContrastObserver.shared.highContrast))
+                highContrast: contrast.highContrast))
         }
         // Live-caught: only the thumbnail `ZStack` above constrained its
         // own width to `cellSize` — the outer VStack (filename + the

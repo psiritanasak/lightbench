@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import os
 import XCTest
 @testable import PhotoApp
@@ -36,6 +37,25 @@ final class ContrastObserverTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         XCTAssertFalse(observer.highContrast)
         XCTAssertEqual(refreshes.withLock { $0 }, 2)
+    }
+
+    func testObjectWillChangeFiresOnlyWhenTheFlagReallyChanges() {
+        let center = NotificationCenter()
+        let flag = OSAllocatedUnfairLock(initialState: false), refreshes = OSAllocatedUnfairLock(initialState: 0)
+        let observer = make(flag, center: center, refreshes: refreshes)
+        var announced = 0
+        var valueSeenInsideTheAnnouncement: Bool?
+        let sub = observer.objectWillChange.sink { announced += 1; valueSeenInsideTheAnnouncement = observer.highContrast }
+        defer { sub.cancel() }
+        observer.systemSettingChanged()
+        XCTAssertEqual(announced, 0, "unchanged flag: no announcement")
+        flag.withLock { $0 = true }
+        observer.systemSettingChanged()
+        XCTAssertEqual(announced, 1)
+        XCTAssertEqual(valueSeenInsideTheAnnouncement, false, "announced BEFORE the flag flips (willChange), like @Published")
+        XCTAssertTrue(observer.highContrast, "the new value is in place by the time a view re-reads it")
+        observer.systemSettingChanged()
+        XCTAssertEqual(announced, 1, "a second read of the same value announces nothing")
     }
 
     func testTwoNudgesBeforeTheRestoreStillEndOnTheRealAppearance() {

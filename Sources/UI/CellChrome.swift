@@ -9,14 +9,21 @@ enum CellChrome {
     static let dimmedRowOpacity = 0.3
     static let dimmedCheckOpacity = 0.4
 
-    static func rowOpacity(isHovered: Bool, isSelected: Bool, isFocused: Bool, hasRatingFlagOrLabel: Bool) -> Double {
-        (isHovered || isSelected || isFocused || hasRatingFlagOrLabel) ? 1 : dimmedRowOpacity
+    /// The resting opacities under macOS "Increase contrast" (`ContrastObserver.shared.highContrast`): by-eye conventions, NOT measured values.
+    /// Full-strength states stay 1 in both modes. The caller reads the flag each time the cell body is evaluated; whether a cell repaints
+    /// live when the setting is toggled while the app runs is NOT verified for the grid.
+    static let highContrastRowOpacity = 0.6
+    static let highContrastCheckOpacity = 0.7
+
+    static func rowOpacity(isHovered: Bool, isSelected: Bool, isFocused: Bool, hasRatingFlagOrLabel: Bool,
+                           highContrast: Bool = false) -> Double {
+        (isHovered || isSelected || isFocused || hasRatingFlagOrLabel) ? 1 : (highContrast ? highContrastRowOpacity : dimmedRowOpacity)
     }
 
     /// The check circle: full when hovered, when this photo is selected, or when ANY photo is selected (so building a multi-selection
     /// stays easy without hunting for faint circles).
-    static func checkOpacity(isHovered: Bool, isSelected: Bool, anySelected: Bool) -> Double {
-        (isHovered || isSelected || anySelected) ? 1 : dimmedCheckOpacity
+    static func checkOpacity(isHovered: Bool, isSelected: Bool, anySelected: Bool, highContrast: Bool = false) -> Double {
+        (isHovered || isSelected || anySelected) ? 1 : (highContrast ? highContrastCheckOpacity : dimmedCheckOpacity)
     }
 
     /// The selection card behind a selected cell: it reaches this far past the cell on every side, so it must stay under half the grid

@@ -33,6 +33,9 @@ struct RecentlyDeletedSheetView: View {
             }
         }
         .task { await model.load(catalog: catalog) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refreshOnReturn(catalog: catalog) }
+        }
         .confirmationDialog("Empty the Recently Deleted list?", isPresented: $confirmEmpty, titleVisibility: .visible) {
             Button("Empty List", role: .destructive) { Task { await model.emptyList(catalog: catalog) } }
             Button("Cancel", role: .cancel) {}

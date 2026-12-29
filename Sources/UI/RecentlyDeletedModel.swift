@@ -25,13 +25,19 @@ final class RecentlyDeletedModel: ObservableObject {
         self.fileExists = fileExists
     }
 
+    /// Bumped by every `load`; a load whose read finished after a newer one started drops its result, so a late refresh (the app became
+    /// active, the sheet's first load) can never put a row back that Forget / Empty List / Restore just removed.
+    private var loadGeneration = 0
+
     func load(catalog: CatalogModel) async {
+        loadGeneration += 1
+        let generation = loadGeneration
         guard let database = catalog.database else { rows = []; unreadable = []; return }
         let exists = fileExists
         do {
             let entries = try await database.deletedPhotoEntries()
-            unreadable = try await database.unreadableDeletedPhotos()
-            rows = await Task.detached {
+            let unreadableNow = try await database.unreadableDeletedPhotos()
+            let newRows = await Task.detached {
                 entries.map {
                     Row(entry: $0, status: RecentlyDeletedStatus.of(
                         blocker: $0.blocker, fileExists: exists($0.originalPath),
@@ -39,9 +45,20 @@ final class RecentlyDeletedModel: ObservableObject {
                     ))
                 }
             }.value
+            guard generation == loadGeneration else { return }
+            unreadable = unreadableNow
+            rows = newRows
         } catch {
             statusMessage = "Couldn't read Recently Deleted: \(error.localizedDescription)"; statusTone = .error
         }
+    }
+
+    /// Re-reads the list when the user comes back to the app (Put Back happens in the Finder, so a row's "put the file back first" status
+    /// would otherwise stay stale until the sheet was reopened, D86 item 3). Skipped while a restore is running, which reloads itself; a
+    /// restore, Forget or Empty List that starts mid-refresh wins, because `load` drops a result that a newer `load` has overtaken.
+    func refreshOnReturn(catalog: CatalogModel) async {
+        guard !isWorking else { return }
+        await load(catalog: catalog)
     }
 
     /// Restores one entry. The database re-checks the file and the path inside its own transaction.

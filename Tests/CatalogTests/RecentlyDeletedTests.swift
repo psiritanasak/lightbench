@@ -462,6 +462,46 @@ final class RecentlyDeletedModelTests: XCTestCase {
         XCTAssertTrue(model.rows.isEmpty)
     }
 
+    func testReturningToTheAppRereadsTheFilesSoPutBackShowsWithoutReopeningTheSheet() async throws {
+        try await trashOne("/p/a.jpg")
+        let exists = ExistsFlag()
+        let model = RecentlyDeletedModel(fileExists: { _ in exists.value })
+        await model.load(catalog: catalog)
+        XCTAssertEqual(model.rows.first?.status, .mayBeInTrash)
+        exists.value = true // the user did Put Back in the Finder and came back
+        await model.refreshOnReturn(catalog: catalog)
+        XCTAssertEqual(model.rows.first?.status, .ready)
+        XCTAssertEqual(catalog.photoCount, 0, "refreshing the list restores nothing")
+        // The sheet subscribes to the app becoming active, and the refresh is skipped while a restore runs.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let view = try String(contentsOf: root.appendingPathComponent("Sources/UI/RecentlyDeletedSheetView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("NSApplication.didBecomeActiveNotification"))
+        XCTAssertTrue(view.contains("model.refreshOnReturn(catalog: catalog)"))
+        let modelSource = try String(contentsOf: root.appendingPathComponent("Sources/UI/RecentlyDeletedModel.swift"), encoding: .utf8)
+        XCTAssertTrue(modelSource.contains("func refreshOnReturn"))
+        XCTAssertTrue(modelSource.contains("guard generation == loadGeneration else { return }"), "a load overtaken by a newer one must not overwrite the list")
+    }
+
+    func testALateLoadNeverBringBackARowThatWasJustForgotten() async throws {
+        try await trashOne("/p/a.jpg")
+        try await trashOne("/p/b.jpg")
+        let gate = FileCheckGate()
+        let model = RecentlyDeletedModel(fileExists: { _ in gate.check() })
+        await model.load(catalog: catalog)
+        let id = model.rows[0].entry.id
+        // Hold the NEXT load inside its file check, after it has already read both entries; forget a row meanwhile; then let it finish.
+        gate.arm()
+        let cat: CatalogModel = catalog
+        let late = Task { @MainActor in await model.refreshOnReturn(catalog: cat) }
+        await gate.waitUntilHeld()
+        await model.forget(id, catalog: cat)
+        XCTAssertEqual(model.rows.count, 1)
+        gate.release()
+        await late.value
+        XCTAssertEqual(model.rows.count, 1, "the overtaken load's older list (2 rows) must be dropped")
+        XCTAssertFalse(model.rows.contains { $0.entry.id == id })
+    }
+
     func testRemoveFromListAndEmptyListTouchOnlyTheEntries() async throws {
         try await trashOne("/p/a.jpg")
         try await trashOne("/p/b.jpg")
@@ -481,4 +521,26 @@ private final class ExistsFlag: @unchecked Sendable {
 
 private func need<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #line) throws -> T {
     try XCTUnwrap(value, file: file, line: line)
+}
+
+/// Blocks the first file check after `arm()` until `release()`, so a test can hold one `load` in the middle of its work.
+private final class FileCheckGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private let held = DispatchSemaphore(value: 0)
+    private let go = DispatchSemaphore(value: 0)
+
+    func arm() { lock.lock(); armed = true; lock.unlock() }
+    func check() -> Bool {
+        lock.lock()
+        let hold = armed
+        armed = false
+        lock.unlock()
+        if hold { held.signal(); go.wait() }
+        return true
+    }
+    func waitUntilHeld() async {
+        await withCheckedContinuation { cont in DispatchQueue.global().async { self.held.wait(); cont.resume() } }
+    }
+    func release() { go.signal() }
 }

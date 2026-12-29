@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The app's flat look, one place to retune it. Neutral greys for every surface and every selected / current mark; the one blue accent
@@ -60,28 +61,69 @@ enum Theme {
         static func hero44(_ weight: SwiftUI.Font.Weight = .regular) -> SwiftUI.Font { .system(size: 44, weight: weight) }
     }
 
+    // MARK: - Increase Contrast
+
+    /// True when the user turned on macOS "Increase contrast", by either route: the system flag, or a high-contrast appearance (a window that
+    /// pins its own dark appearance, as this app's does through `preferredColorScheme(.dark)`, may not carry the high-contrast variant, so the
+    /// flag is read as well).
+    static func prefersHighContrast(for appearance: NSAppearance) -> Bool {
+        if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast { return true }
+        return appearance.bestMatch(from: [.darkAqua, .accessibilityHighContrastDarkAqua]) == .accessibilityHighContrastDarkAqua
+    }
+
+    /// A grey that is `white`/`alpha` normally (exactly today's value) and `highContrastWhite`/`highContrastAlpha` under Increase contrast.
+    /// The high-contrast numbers are conventions picked to clear 4.5:1 for text and 3:1 for outlines against `panel` and `raised`
+    /// (asserted in `ThemeContrastTests`), not measurements of a screen.
+    struct ContrastGrey {
+        let white: CGFloat
+        var alpha: CGFloat = 1
+        let highContrastWhite: CGFloat
+        var highContrastAlpha: CGFloat?
+
+        /// The pure choice, so a test can check both outcomes without changing a system setting.
+        func value(highContrast: Bool) -> (white: CGFloat, alpha: CGFloat) {
+            highContrast ? (highContrastWhite, highContrastAlpha ?? alpha) : (white, alpha)
+        }
+
+        /// A dynamic colour, resolved by AppKit each time it is drawn. NOT live-checked: whether SwiftUI redraws views holding a `Color(nsColor:)`
+    /// when the system setting flips while the app runs (if not, an observer or `\.colorSchemeContrast` at the root is the fallback).
+        var nsColor: NSColor {
+            NSColor(name: nil) { appearance in
+                let pick = value(highContrast: Theme.prefersHighContrast(for: appearance))
+                return NSColor(white: pick.white, alpha: pick.alpha)
+            }
+        }
+    }
+
+    // The three contrast-aware tokens (the Color tokens below wrap their dynamic colours).
+    static let hairlineGrey = ContrastGrey(white: 1, alpha: 0.10, highContrastWhite: 1, highContrastAlpha: 0.38)
+    /// Brighter under Increase contrast so a selected outline stays well clear of the (also brighter) hairline of an unselected one.
+    static let selectedOutlineGrey = ContrastGrey(white: 1, alpha: 0.55, highContrastWhite: 1, highContrastAlpha: 0.90)
+    static let textSecondaryGrey = ContrastGrey(white: 0.62, highContrastWhite: 0.80)
+    static let textTertiaryGrey = ContrastGrey(white: 0.45, highContrastWhite: 0.70)
+
     /// The solid dark panel behind sidebars: the Editor's Adjust panel, the tool rail, the rating bar, the filmstrip and the Library's
     /// collection sidebar.
     static let panel = Color(white: 0.11)
     /// One step lighter than `panel`: floating HUDs and chips that sit on top of a panel or the photo.
     static let raised = Color(white: 0.17)
     /// A faint outline for `raised` surfaces.
-    static let hairline = Color(white: 1, opacity: 0.10)
+    static let hairline = Color(nsColor: hairlineGrey.nsColor)
     /// The single accent (#0165DD). Used ONLY for the primary action of a sheet or bar (`FlatButtonStyle(prominent:)`): a SELECTED or
     /// CURRENT mark is never blue — it is the soft grey chip (`selectedFill`) or a white outline (`selectedOutline`).
     static let accent = Color(red: 0.004, green: 0.396, blue: 0.867)
     /// The selected / current chip: the raised grey, one step lighter than the panel it sits on.
     static let selectedFill = raised
     /// A white outline for selected / current marks over photos or where a fill alone is too subtle (armed buttons, rings).
-    static let selectedOutline = Color(white: 1, opacity: 0.55)
+    static let selectedOutline = Color(nsColor: selectedOutlineGrey.nsColor)
     /// A fainter chip for the row under the pointer.
     static let hoverFill = Color(white: 1, opacity: 0.05)
     /// A "set" mark that carries no meaning of its own: a filled star, the duplicates BEST badge. Plain light grey, never yellow. (The Picked flag is yellow: it is a flag state, set apart from the stars.)
     static let markOn = Color(white: 0.85)
     /// Text greys (the app is dark-only): body-level, secondary captions, hints / disabled. Replace the system `.secondary` / `.tertiary`.
     static let textPrimary = Color(white: 0.90)
-    static let textSecondary = Color(white: 0.62)
-    static let textTertiary = Color(white: 0.45)
+    static let textSecondary = Color(nsColor: textSecondaryGrey.nsColor)
+    static let textTertiary = Color(nsColor: textTertiaryGrey.nsColor)
     /// Button chip fills (`FlatButtonStyle`) and the selected style / texture chip: one step per state above `raised` (0.17).
     static let pressedFill = Color(white: 0.23)
     static let armedFill = Color(white: 0.27)

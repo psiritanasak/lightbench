@@ -974,7 +974,8 @@ private struct LibraryThumbnailCell: View {
                     }
                     // Dimmed (never hidden) until hover / selection: see `CellChrome`.
                     .opacity(CellChrome.checkOpacity(isHovered: isHovered, isSelected: selectionState != .none,
-                                                     anySelected: !catalog.selectedPhotoIDs.isEmpty))
+                                                     anySelected: !catalog.selectedPhotoIDs.isEmpty,
+                                                     highContrast: ContrastObserver.shared.highContrast))
                 }
                 .buttonStyle(.plain)
                 .padding(Theme.Space.px6)
@@ -1087,7 +1088,8 @@ private struct LibraryThumbnailCell: View {
             // see `CellChrome`. Opacity keeps the measured width budget, the hit areas and VoiceOver exactly as they were.
             .opacity(CellChrome.rowOpacity(
                 isHovered: isHovered, isSelected: isCellSelected, isFocused: isFocused,
-                hasRatingFlagOrLabel: photo.rating > 0 || photo.flagStatus != .none || photo.colorLabel != .none))
+                hasRatingFlagOrLabel: photo.rating > 0 || photo.flagStatus != .none || photo.colorLabel != .none,
+                highContrast: ContrastObserver.shared.highContrast))
         }
         // Live-caught: only the thumbnail `ZStack` above constrained its
         // own width to `cellSize` — the outer VStack (filename + the

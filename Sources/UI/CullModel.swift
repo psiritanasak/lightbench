@@ -143,6 +143,7 @@ final class CullModel: ObservableObject {
         guard var fresh = CullSession(photos: photos, onlyUnflagged: unflagged, startingAt: startID, stacks: environment.stacks(),
                                       expandedStackIDs: environment.expandedStackIDs()) else { return false }
         fresh.autoAdvance = preferences.cullAutoAdvance
+        fresh.advanceAfterRating = preferences.cullAdvanceAfterRating
         session = fresh
         slots = [:]
         onlyUnflagged = unflagged
@@ -286,7 +287,11 @@ final class CullModel: ObservableObject {
         if let flag = change.flag { environment.setFlag(flag, photo) }
         if let label = change.label { environment.setLabel(label, photo) }
         let reachedEnd: Bool
-        if case .flag = command { reachedEnd = s.autoAdvance && !change.advanced && s.isAtEnd } else { reachedEnd = false }
+        switch command {
+        case .flag: reachedEnd = s.autoAdvance && !change.advanced && s.isAtEnd
+        case .rating: reachedEnd = s.advanceAfterRating && !change.advanced && s.isAtEnd
+        case .label: reachedEnd = false
+        }
         endReached = reachedEnd
         flash(reachedEnd ? endText : Self.noteText(for: command, photo: photo, change: change) + Self.othersSuffix(others))
         if change.advanced { loadCurrent() }
@@ -329,6 +334,15 @@ final class CullModel: ObservableObject {
         set {
             guard var s = session else { return }
             s.autoAdvance = newValue
+            session = s
+        }
+    }
+
+    var advanceAfterRating: Bool {
+        get { session?.advanceAfterRating ?? false }
+        set {
+            guard var s = session else { return }
+            s.advanceAfterRating = newValue
             session = s
         }
     }

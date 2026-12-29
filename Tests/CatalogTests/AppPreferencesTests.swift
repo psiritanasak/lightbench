@@ -24,6 +24,7 @@ final class AppPreferencesTests: XCTestCase {
     func testDefaultsReproduceTheBehaviourBeforeThePreferencesExisted() {
         let prefs = AppPreferences(defaults: makeDefaults())
         XCTAssertTrue(prefs.cullAutoAdvance)
+        XCTAssertFalse(prefs.cullAdvanceAfterRating)
         XCTAssertTrue(prefs.cullStartUnflaggedOnly)
         XCTAssertTrue(prefs.autoReadXMPOnImport)
         XCTAssertEqual(prefs.backupsToKeep, 5)
@@ -115,10 +116,12 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(model.cullAutoAdvance)
         XCTAssertTrue(model.autoReadXMPOnImport)
         model.cullAutoAdvance = true
+        model.cullAdvanceAfterRating = true
         model.cullStartUnflaggedOnly = false
         model.autoReadXMPOnImport = false
         model.backupsToKeep = 9
         XCTAssertTrue(store.cullAutoAdvance)
+        XCTAssertTrue(store.cullAdvanceAfterRating)
         XCTAssertFalse(store.cullStartUnflaggedOnly)
         XCTAssertFalse(store.autoReadXMPOnImport)
         XCTAssertEqual(store.backupsToKeep, 9)

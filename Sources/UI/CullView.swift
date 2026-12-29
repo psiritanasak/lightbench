@@ -76,6 +76,8 @@ struct CullView: View {
             Spacer()
             Toggle("Advance after flag", isOn: Binding(get: { model.autoAdvance }, set: { model.autoAdvance = $0 }))
                 .help("After Pick / Reject / Unflag, show the next photo")
+            Toggle("Advance after rating", isOn: Binding(get: { model.advanceAfterRating }, set: { model.advanceAfterRating = $0 }))
+                .help("After a star rating (0-5), show the next photo")
             Toggle("Unflagged only", isOn: Binding(get: { model.onlyUnflagged }, set: { model.setOnlyUnflagged($0) }))
                 .help("Cull only photos that have no flag yet")
         }

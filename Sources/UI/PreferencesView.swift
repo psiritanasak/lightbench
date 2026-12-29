@@ -8,6 +8,7 @@ final class PreferencesModel: ObservableObject {
     private let store: AppPreferences
 
     @Published var cullAutoAdvance: Bool { didSet { store.cullAutoAdvance = cullAutoAdvance } }
+    @Published var cullAdvanceAfterRating: Bool { didSet { store.cullAdvanceAfterRating = cullAdvanceAfterRating } }
     @Published var cullStartUnflaggedOnly: Bool { didSet { store.cullStartUnflaggedOnly = cullStartUnflaggedOnly } }
     @Published var autoReadXMPOnImport: Bool { didSet { store.autoReadXMPOnImport = autoReadXMPOnImport } }
     @Published var quickRawPreviews: Bool { didSet { store.quickRawPreviews = quickRawPreviews } }
@@ -27,6 +28,7 @@ final class PreferencesModel: ObservableObject {
     init(store: AppPreferences = .shared) {
         self.store = store
         cullAutoAdvance = store.cullAutoAdvance
+        cullAdvanceAfterRating = store.cullAdvanceAfterRating
         cullStartUnflaggedOnly = store.cullStartUnflaggedOnly
         autoReadXMPOnImport = store.autoReadXMPOnImport
         quickRawPreviews = store.quickRawPreviews
@@ -66,6 +68,7 @@ struct PreferencesView: View {
         Form {
             Section("Culling") {
                 Toggle("Move to the next photo after Pick, Reject or Unflag", isOn: $model.cullAutoAdvance)
+                Toggle("Also move to the next photo after a star rating (0-5)", isOn: $model.cullAdvanceAfterRating)
                 Toggle("Start a pass on unflagged photos only", isOn: $model.cullStartUnflaggedOnly)
                 Text("Applies the next time you start a culling pass.")
                     .font(.footnote)

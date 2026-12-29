@@ -30,13 +30,15 @@ enum CullViewMode: Equatable { case loupe, compare, survey }
 /// catalog calls — the caller applies each `CullChange` through the usual catalog setters.
 ///
 /// Auto-advance: after a FLAG command (Pick / Reject / Unflag / toggle) the session moves to the next photo when `autoAdvance` is on —
-/// even if the flag did not change (the user has decided this photo). Rating and label commands never advance.
+/// even if the flag did not change (the user has decided this photo). Label commands never advance; a rating command advances only
+/// when `advanceAfterRating` is on (off by default).
 struct CullSession: Equatable {
     static let undoLimit = 50
 
     private(set) var ids: [Int64]
     private(set) var index: Int
     var autoAdvance = true
+    var advanceAfterRating = false
     private(set) var undoStack: [CullAction] = []
 
     /// Compare / Survey state (`mode == .loupe` leaves every original behaviour untouched).
@@ -342,6 +344,7 @@ struct CullSession: Equatable {
             if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         }
         if case .flag = command, autoAdvance { change.advanced = next() }
+        if case .rating = command, advanceAfterRating { change.advanced = next() }
         return change
     }
 
@@ -376,6 +379,7 @@ struct CullSession: Equatable {
         guard var fresh = CullSession(photos: photos, onlyUnflagged: onlyUnflagged, startingAt: currentID, stacks: stacks,
                                       expandedStackIDs: expandedInPass) else { return false }
         fresh.autoAdvance = autoAdvance
+        fresh.advanceAfterRating = advanceAfterRating
         fresh.undoStack = undoStack
         self = fresh
         return true

@@ -85,6 +85,31 @@ final class CullSessionTests: XCTestCase {
         XCTAssertEqual(s.currentID, 1)
     }
 
+    func testRatingAdvancesOnlyWhenAdvanceAfterRatingIsOn() throws {
+        var s = try XCTUnwrap(CullSession(photos: photos(3), onlyUnflagged: false))
+        XCTAssertFalse(s.advanceAfterRating, "off by default: rating never advanced before this option")
+        s.advanceAfterRating = true
+        let c = try XCTUnwrap(s.apply(.rating(4), to: photo(1)))
+        XCTAssertEqual(c.rating, 4)
+        XCTAssertTrue(c.advanced)
+        XCTAssertEqual(s.currentID, 2)
+        // Unchanged rating still advances (the user has decided this photo), as a flag does; a label never does.
+        XCTAssertTrue(try XCTUnwrap(s.apply(.rating(0), to: photo(2))).advanced)
+        XCTAssertEqual(s.currentID, 3)
+        XCTAssertFalse(try XCTUnwrap(s.apply(.label(.red), to: photo(3))).advanced)
+        // At the end it stays put and says it did not advance.
+        let end = try XCTUnwrap(s.apply(.rating(5), to: photo(3)))
+        XCTAssertFalse(end.advanced)
+        XCTAssertEqual(s.currentID, 3)
+    }
+
+    func testAdvanceAfterRatingSurvivesARebuild() throws {
+        var s = try XCTUnwrap(CullSession(photos: photos(3), onlyUnflagged: false))
+        s.advanceAfterRating = true
+        XCTAssertTrue(s.rebuild(photos: photos(3), onlyUnflagged: false))
+        XCTAssertTrue(s.advanceAfterRating)
+    }
+
     func testAutoAdvanceOffStaysPut() throws {
         var s = try XCTUnwrap(CullSession(photos: photos(3), onlyUnflagged: false))
         s.autoAdvance = false

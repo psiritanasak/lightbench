@@ -14,6 +14,7 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
 
     enum Key {
         static let cullAutoAdvance = "prefs.v1.cullAutoAdvance"
+        static let cullAdvanceAfterRating = "prefs.v1.cullAdvanceAfterRating"
         static let cullStartUnflaggedOnly = "prefs.v1.cullStartUnflaggedOnly"
         static let autoReadXMPOnImport = "prefs.v1.autoReadXMPOnImport"
         static let backupsToKeep = "prefs.v1.backupsToKeep"
@@ -60,6 +61,12 @@ struct AppPreferences: @unchecked Sendable { // UserDefaults is thread-safe
     var cullAutoAdvance: Bool {
         get { bool(Key.cullAutoAdvance, default: true) }
         nonmutating set { defaults.set(newValue, forKey: Key.cullAutoAdvance) }
+    }
+
+    /// Culling: after a rating key (0-5) the pass also moves to the next photo. Off by default (rating never advanced before).
+    var cullAdvanceAfterRating: Bool {
+        get { bool(Key.cullAdvanceAfterRating, default: false) }
+        nonmutating set { defaults.set(newValue, forKey: Key.cullAdvanceAfterRating) }
     }
 
     /// Culling: a new pass starts on the photos with no flag yet (when there are any).

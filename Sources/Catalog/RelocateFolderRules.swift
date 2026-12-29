@@ -5,6 +5,12 @@ import Foundation
 enum RelocateFolderRules {
     static let feedbackTitle = "Relocate Folder"
 
+    /// The folder panel's one-line message: the folder's NAME only. The old full path used to be in it, and a deep path stretched the panel past
+    /// the screen edge (Choose half off-screen: the on-screen check recorded as a finding in IMPROVEMENTS.md D115); the panel already opens at the old folder's parent.
+    static func panelMessage(oldFolder: URL) -> String {
+        "Choose the new location of \u{201C}\(oldFolder.lastPathComponent)\u{201D}. Your files are not moved."
+    }
+
     // MARK: - Owner check
 
     /// The closure `FolderRelocationPlan.make` takes as `isOwnedByOtherMaster`: true when a MASTER row outside the old root already holds the

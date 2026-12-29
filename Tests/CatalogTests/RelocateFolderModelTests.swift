@@ -127,6 +127,17 @@ final class RelocateFolderWiringTests: XCTestCase {
         return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
     }
 
+    func testThePanelMessageNamesTheFolderButNeverItsPath() throws {
+        let deep = URL(fileURLWithPath: "/Volumes/Archive/Photos/2023/Trips/Iceland/Reykjavik/Day 4")
+        let message = RelocateFolderRules.panelMessage(oldFolder: deep)
+        XCTAssertEqual(message, "Choose the new location of \u{201C}Day 4\u{201D}. Your files are not moved.")
+        XCTAssertFalse(message.contains("/Volumes"))
+        XCTAssertLessThan(message.count, 80, "one short line: a long message stretched the panel past the screen edge")
+        let model = try source("Sources/UI/RelocateFolderModel.swift")
+        XCTAssertTrue(model.contains("panel.message = RelocateFolderRules.panelMessage(oldFolder: old)"))
+        XCTAssertTrue(RelocateFolderModel.editorPhotoMessage.contains("Photo > Close Photo"))
+    }
+
     func testTheMenuItemIsInTheSidebarFolderRowMenuOnly() throws {
         let sidebar = try source("Sources/UI/CollectionSidebarView.swift")
         XCTAssertTrue(sidebar.contains("Button(\"Relocate Folder…\")"))

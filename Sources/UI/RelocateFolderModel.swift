@@ -37,7 +37,7 @@ final class RelocateFolderModel: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.directoryURL = old.deletingLastPathComponent()
-        panel.message = "Choose the new location of \u{201C}\(old.lastPathComponent)\u{201D} (it was at \(old.path)). Your files are not moved."
+        panel.message = RelocateFolderRules.panelMessage(oldFolder: old)
         panel.prompt = "Choose"
         guard panel.runModal() == .OK else { return nil }
         return panel.url
@@ -47,7 +47,7 @@ final class RelocateFolderModel: ObservableObject {
     var closeEditorPhoto: @MainActor (EditorCloseForAction.Scope) -> String? = { _ in nil }
 
     nonisolated static let editorPhotoMessage =
-        "The photo open in the Editor is in this folder. Close it (go back to the Library, then open another photo) and try again."
+        "The photo open in the Editor is in this folder. Close it (Photo > Close Photo) and try again."
 
     // MARK: - Request
 

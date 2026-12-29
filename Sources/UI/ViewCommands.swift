@@ -8,6 +8,11 @@ enum ViewCommand: Equatable {
     case toggleBefore
     /// Z on the Crop tab: zoom the preview to the remembered zoom and back to fit.
     case toggleCropZoom
+    /// Z on every Editor panel but Crop, and View > Actual Pixels (1:1): from any other zoom go to one image pixel per device pixel
+    /// (about the picture's centre); from 1:1 go back to fit. When the picture is already shown at or past 1:1 at fit, it just returns to fit.
+    case toggleActualPixels
+    /// View > Zoom to Fit.
+    case zoomToFit
     case toggleSideBySide
     case setCompare(CompareViewMode)
     case selectTab(EditorTab)
@@ -38,6 +43,8 @@ struct ViewCommandContext: Equatable {
     var canRevert = false
     /// The toolbar's own Export enabling expression.
     var canExport = false
+    /// The zoom gate of the Editor (`ContentView.canZoom`: not while a point tool, the crop tool or a mask overlay owns the pane).
+    var canZoom = false
     var compareMode: CompareViewMode = .off
     var selectedTab: EditorTab = .adjust
     var filmstripVisible = false
@@ -59,6 +66,8 @@ enum ViewCommandRules {
             return editor && free && EditorTab.railTabs.contains(tab)
         case .toggleCropZoom:
             return editor && c.hasOpenImage && c.selectedTab == .crop && free
+        case .toggleActualPixels, .zoomToFit:
+            return editor && c.hasOpenImage && c.canZoom && free
         case .toggleFilmstrip:
             return editor && free
         case .toggleInfoPanel:
@@ -82,8 +91,13 @@ enum ViewCommandRules {
         case .selectTab(let tab): return c.selectedTab == tab
         case .toggleFilmstrip: return c.filmstripVisible
         case .toggleInfoPanel: return c.infoPanelVisible
-        case .showLibrary, .showEditor, .revertToOriginal, .closePhoto, .export, .toggleCropZoom: return false
+        case .showLibrary, .showEditor, .revertToOriginal, .closePhoto, .export, .toggleCropZoom, .toggleActualPixels, .zoomToFit: return false
         }
+    }
+
+    /// The `Z` key is ONE key with two meanings: on the Crop panel it is the crop zoom, on every other panel it is Actual Pixels.
+    static func resolvingZoomKey(_ command: ViewCommand, selectedTab: EditorTab) -> ViewCommand {
+        command == .toggleCropZoom && selectedTab != .crop ? .toggleActualPixels : command
     }
 
     /// The compare mode a compare command leads to from `current` (nil for any other command).

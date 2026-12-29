@@ -256,14 +256,15 @@ final class ImageRenderer: NSObject, MTKViewDelegate {
     /// the overlays' `displayedRect` derives from); every other zoom/pan
     /// call site (state storage, the gesture) stays uniformly y-DOWN and
     /// never has to reason about this.
-    private func fitted(
+    func fitted( // internal (not private) so the 1:1 snap can be tested on its output
         _ image: CIImage, into fitRect: CGRect, zoomScale: CGFloat = 1, panOffsetNorm: CGSize = .zero
     ) -> CIImage {
-        let scale = (fitRect.width / image.extent.width) * zoomScale
+        let (scale, atActualPixels) = ZoomPanGeometry.snappedScale((fitRect.width / image.extent.width) * zoomScale)
         // The y-flip of the pan lives in `ZoomPanGeometry.zoomedOriginYUp`, which the overlays' `displayedRect` shares.
         let origin = ZoomPanGeometry.zoomedOriginYUp(fitRect: fitRect, zoom: zoomScale, panNorm: panOffsetNorm)
-        let zoomedMinX = origin.x
-        let zoomedMinY = origin.y
+        // At exactly 1:1 the picture must also sit on whole device pixels, or every pixel is blended with its neighbour.
+        let zoomedMinX = atActualPixels ? origin.x.rounded() : origin.x
+        let zoomedMinY = atActualPixels ? origin.y.rounded() : origin.y
         let transform = CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: zoomedMinX, y: zoomedMinY))

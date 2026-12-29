@@ -14,6 +14,56 @@ enum ZoomPanGeometry {
     static let minZoom: CGFloat = 1
     static let maxZoom: CGFloat = 8
 
+    // MARK: - Actual pixels (1:1)
+
+    /// The zoom (relative to fit, the convention everywhere in this file) at which ONE IMAGE PIXEL covers ONE DEVICE PIXEL:
+    /// `extent.width / (fitRect.width * backingScale)`, where `extent` is the displayed (post-crop / straighten) picture in image
+    /// pixels, `fitRect` its fit rect in POINTS and `backingScale` device pixels per point. nil for any degenerate or non-finite input.
+    /// A value at or below 1 means the picture already fills the pane with MORE than one device pixel per image pixel at fit, so 1:1
+    /// is not reachable by zooming in (`minZoom` is fit).
+    static func oneToOneZoom(extent: CGSize, fitRect: CGRect, backingScale: CGFloat) -> CGFloat? {
+        guard extent.width.isFinite, fitRect.width.isFinite, backingScale.isFinite,
+              extent.width > 0, fitRect.width > 0, backingScale > 0 else { return nil }
+        return extent.width / (fitRect.width * backingScale)
+    }
+
+    /// The cap on zoom for a picture whose 1:1 zoom is `oneToOne`: the old fixed 8x, raised so 1:1 is always reachable and a little
+    /// past it can be reached (2x of 1:1, up to `hardMaxZoom`). 1:1 itself is always allowed, even above `hardMaxZoom` (a picture over
+    /// ~17k px wide in a small pane), or the next zoom-in gesture would clamp DOWN from it. nil (unknown) keeps the fixed cap.
+    static let hardMaxZoom: CGFloat = 32
+    static func maxZoom(oneToOne: CGFloat?) -> CGFloat {
+        guard let oneToOne, oneToOne.isFinite, oneToOne > 0 else { return maxZoom }
+        return max(maxZoom, oneToOne, min(oneToOne * 2, hardMaxZoom))
+    }
+
+    /// Whether `zoom` is the 1:1 zoom: within `snapTolerance`, the SAME tolerance the renderer snaps its drawn scale with. The drawn scale
+    /// is exactly `zoom / oneToOne`, so the HUD can say "1:1" only when the picture really is drawn unresampled, and Z leaves it exactly then.
+    static func isActualPixels(zoom: CGFloat, oneToOne: CGFloat?) -> Bool {
+        guard let oneToOne, oneToOne > 0, zoom.isFinite else { return false }
+        return abs(zoom / oneToOne - 1) < snapTolerance
+    }
+
+    /// Zooms to `newZoom` keeping the CENTRE of the picture's fit rect where it is (the keyboard / menu route, which has no cursor):
+    /// the pan that goes with it, clamped. Independent of any pane layout, so Side by Side behaves like the single picture.
+    static func centredZoom(from zoom: CGFloat, pan: CGSize, to newZoom: CGFloat) -> (zoom: CGFloat, pan: CGSize) {
+        let newPan = panForZoomAboutCursor(oldZoom: zoom, newZoom: newZoom, cursorFraction: CGPoint(x: 0.5, y: 0.5), oldPan: pan)
+        return (newZoom, clampedPan(newPan, zoom: newZoom))
+    }
+
+    /// Pixel magnification the HUD shows: 1.0 is one image pixel per device pixel, 0.5 is half of that. nil without a known 1:1 zoom.
+    static func pixelMagnification(zoom: CGFloat, oneToOne: CGFloat?) -> CGFloat? {
+        guard let oneToOne, oneToOne > 0, oneToOne.isFinite, zoom.isFinite else { return nil }
+        return zoom / oneToOne
+    }
+
+    /// The drawn scale and whether it was snapped. A scale within `snapTolerance` of exactly 1 (image pixel = device pixel) is made
+    /// exactly 1: any other value makes Core Image resample, which softens the 1:1 view and shimmers while panning.
+    static let snapTolerance: CGFloat = 1e-4
+    static func snappedScale(_ scale: CGFloat) -> (scale: CGFloat, snapped: Bool) {
+        guard scale.isFinite, abs(scale - 1) < snapTolerance else { return (scale, false) }
+        return (1, true)
+    }
+
     /// A multiplicative zoom step from a raw scroll delta, clamped to
     /// `[minZoom, maxZoom]`. Multiplicative (not additive) so each scroll
     /// "notch" feels like a consistent proportional zoom regardless of

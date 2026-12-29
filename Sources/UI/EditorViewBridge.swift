@@ -10,6 +10,8 @@ struct EditorViewStatus: Equatable {
     var canCompare = false
     var canRevert = false
     var canExport = false
+    /// `ContentView.canZoom`: the gate for Zoom to Fit / Actual Pixels.
+    var canZoom = false
     var hasOpenImage = false
     /// A sheet, the History popover or another modal is up in the window (what the scene cannot see itself).
     var blocked = false

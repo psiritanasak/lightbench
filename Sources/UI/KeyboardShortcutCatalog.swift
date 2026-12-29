@@ -113,6 +113,8 @@ enum KeyboardShortcutCatalog {
             ShortcutEntry(keys: "Y", action: "Side by Side compare on / off", source: .appKey("y", mode: .editor)),
             ShortcutEntry(keys: "Z", action: "Crop panel: zoom the photo in / back to fit (Space + drag pans)",
                           source: .appKey("z", mode: .editor)),
+            ShortcutEntry(keys: "Z", action: "Every other panel: zoom to actual pixels (1:1) and back to fit",
+                          source: .code(file: "Sources/UI/ViewCommands.swift", contains: "command == .toggleCropZoom && selectedTab != .crop ? .toggleActualPixels : command")),
             ShortcutEntry(keys: "G", action: "Back to the Library", source: .appKey("g", mode: .editor)),
             ShortcutEntry(keys: "E  L  Q  M  R", action: "Open the Edit / Looks / Retouch / Masks / Crop panel", source: .appKey("elqmr", mode: .editor)),
             ShortcutEntry(keys: "0", action: "Reset the zoom (when zoomed in)",

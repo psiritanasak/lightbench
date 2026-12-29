@@ -199,6 +199,10 @@ struct PhotoAppApp: App {
                     viewToggle("Split", .setCompare(.split), viewContext)
                         .disabled(!ViewCommandRules.isEnabled(.setCompare(.split), context: viewContext))
                 }
+                Button("Actual Pixels (1:1)") { bridge.request = .toggleActualPixels }
+                    .disabled(!ViewCommandRules.isEnabled(.toggleActualPixels, context: viewContext))
+                Button("Zoom to Fit") { bridge.request = .zoomToFit }
+                    .disabled(!ViewCommandRules.isEnabled(.zoomToFit, context: viewContext))
                 viewToggle("Show Filmstrip", .toggleFilmstrip, viewContext)
                     .disabled(!ViewCommandRules.isEnabled(.toggleFilmstrip, context: viewContext))
                 viewToggle("Show Info Panel", .toggleInfoPanel, viewContext)
@@ -461,6 +465,7 @@ struct PhotoAppApp: App {
         c.canCompare = status.canCompare
         c.canRevert = status.canRevert
         c.canExport = status.canExport
+        c.canZoom = status.canZoom
         c.compareMode = status.compareMode
         c.selectedTab = status.selectedTab
         c.filmstripVisible = status.filmstripVisible

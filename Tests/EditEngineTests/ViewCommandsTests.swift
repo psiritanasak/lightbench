@@ -239,7 +239,8 @@ final class ViewCommandsTests: XCTestCase {
     func testTheBridgeStatusCarriesNoZoomOrSliderState() {
         // The scene re-runs its body whenever the status changes, so it may only hold coarse fields. A new field must be added here on purpose.
         let fields = Set(Mirror(reflecting: EditorViewStatus()).children.compactMap(\.label))
-        XCTAssertEqual(fields, ["compareMode", "selectedTab", "filmstripVisible", "infoPanelVisible", "canCompare", "canRevert", "canExport", "hasOpenImage", "blocked"])
+        // `canZoom` is the Editor's zoom GATE (a tool or the crop panel owns the pane), a Boolean that changes with a tool or tab, never the zoom value.
+        XCTAssertEqual(fields, ["compareMode", "selectedTab", "filmstripVisible", "infoPanelVisible", "canCompare", "canRevert", "canExport", "canZoom", "hasOpenImage", "blocked"])
     }
 
     func testTheSceneTreatsTheWindowsOwnModalsAsBlocking() throws {

@@ -10,9 +10,19 @@ import SwiftUI
 /// `zoomScale`'s own "1 = fit" convention (shown as 100%).
 struct ZoomPercentageHUD: View {
     let zoomScale: CGFloat
+    /// The zoom at which one image pixel covers one device pixel (`ZoomPanGeometry.oneToOneZoom`); nil when not known yet.
+    var oneToOne: CGFloat?
+
+    /// "1:1" at actual pixels, otherwise the percentage of ACTUAL pixels shown (so 50% is half as many device pixels as the photo has);
+    /// the old "% of fit" only while the 1:1 zoom is unknown.
+    static func label(zoomScale: CGFloat, oneToOne: CGFloat?) -> String {
+        if ZoomPanGeometry.isActualPixels(zoom: zoomScale, oneToOne: oneToOne) { return "1:1" }
+        let magnification = ZoomPanGeometry.pixelMagnification(zoom: zoomScale, oneToOne: oneToOne) ?? zoomScale
+        return "\(Int((magnification * 100).rounded()))%"
+    }
 
     var body: some View {
-        Text("\(Int((zoomScale * 100).rounded()))%")
+        Text(Self.label(zoomScale: zoomScale, oneToOne: oneToOne))
             .font(.caption)
             .monospacedDigit()
             .padding(.horizontal, Theme.Space.s)

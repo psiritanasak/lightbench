@@ -36,7 +36,7 @@ final class EditorBeforeWiringTests: XCTestCase {
         XCTAssertTrue(function.contains("firstResponder is NSTextView"))
         XCTAssertTrue(function.contains("attachedSheet"))
         XCTAssertTrue(function.contains("catalog.editorPopoverOpen || isHistoryPresented"))
-        XCTAssertTrue(function.contains("if keyPress.phase != .repeat { performViewCommand(command) }"), "a held key is swallowed, not repeated")
+        XCTAssertTrue(function.contains("if keyPress.phase != .repeat { performViewCommand(resolved) }"), "a held key is swallowed, not repeated")
         XCTAssertTrue(function.contains("return .handled"))
         let editor = try body(of: "private var editorContent", in: content, length: 1400)
         XCTAssertTrue(editor.contains(".onKeyPress { keyPress in handleAppKey(keyPress) }"), "root handler for presses that bubble up")

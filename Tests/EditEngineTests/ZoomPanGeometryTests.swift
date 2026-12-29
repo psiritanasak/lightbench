@@ -297,9 +297,163 @@ final class ZoomPanToCenterTests: XCTestCase {
         let cv = try String(contentsOf: root.appendingPathComponent("Sources/UI/ContentView.swift"), encoding: .utf8)
         let mv = try String(contentsOf: root.appendingPathComponent("Sources/Rendering/MetalImageView.swift"), encoding: .utf8)
         XCTAssertTrue(cv.contains("private func applyZoom(paneFraction: CGPoint, newZoomFor: (CGFloat) -> CGFloat) {\n        guard canZoom else { return }"))
-        XCTAssertTrue(cv.contains("handleScrollZoom(paneFraction: CGPoint, delta: CGFloat) {\n        applyZoom"))
-        XCTAssertTrue(cv.contains("handleMagnifyZoom(paneFraction: CGPoint, magnification: CGFloat) {\n        applyZoom"))
+        // Both read the raised cap (1:1 must be reachable) and then go through `applyZoom`, which holds the `canZoom` guard.
+        XCTAssertTrue(cv.contains("handleScrollZoom(paneFraction: CGPoint, delta: CGFloat) {\n        let cap = max(ZoomPanGeometry.maxZoom(oneToOne: oneToOneZoom), zoomScale)"))
+        XCTAssertTrue(cv.contains("handleMagnifyZoom(paneFraction: CGPoint, magnification: CGFloat) {\n        let cap = max(ZoomPanGeometry.maxZoom(oneToOne: oneToOneZoom), zoomScale)"))
         let magnify = try XCTUnwrap(mv.range(of: "matching: .magnify"))
         XCTAssertTrue(mv[magnify.upperBound...].prefix(400).contains("self.zoomEnabled"))
+    }
+}
+
+// MARK: - Actual pixels (1:1)
+
+final class ActualPixelsGeometryTests: XCTestCase {
+    private let wide = CGSize(width: 6000, height: 4000)
+
+    func testOneToOneZoomForATypicalPhotoAtOneAndTwoTimes() throws {
+        // 6000 px wide shown 900 pt wide: 6.667x of fit at 1x, 3.333x at 2x (a retina pane has twice the device pixels).
+        let fit = CGRect(x: 0, y: 0, width: 900, height: 600)
+        XCTAssertEqual(try XCTUnwrap(ZoomPanGeometry.oneToOneZoom(extent: wide, fitRect: fit, backingScale: 1)), 6000.0 / 900, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(ZoomPanGeometry.oneToOneZoom(extent: wide, fitRect: fit, backingScale: 2)), 6000.0 / 1800, accuracy: 1e-9)
+    }
+
+    func testOneToOneZoomIsTheZoomAtWhichTheDrawnScaleIsExactlyOne() throws {
+        // The renderer's scale is (fitWidthInDevicePixels / extentWidth) * zoom: at the 1:1 zoom it must be 1.
+        let fit = CGRect(x: 10, y: 20, width: 733.5, height: 489)
+        let zoom = try XCTUnwrap(ZoomPanGeometry.oneToOneZoom(extent: wide, fitRect: fit, backingScale: 2))
+        XCTAssertEqual((fit.width * 2 / wide.width) * zoom, 1, accuracy: 1e-12)
+    }
+
+    func testDegenerateInputGivesNoZoom() {
+        let fit = CGRect(x: 0, y: 0, width: 900, height: 600)
+        XCTAssertNil(ZoomPanGeometry.oneToOneZoom(extent: .zero, fitRect: fit, backingScale: 2))
+        XCTAssertNil(ZoomPanGeometry.oneToOneZoom(extent: wide, fitRect: .zero, backingScale: 2))
+        XCTAssertNil(ZoomPanGeometry.oneToOneZoom(extent: wide, fitRect: fit, backingScale: 0))
+        XCTAssertNil(ZoomPanGeometry.oneToOneZoom(extent: CGSize(width: CGFloat.nan, height: 1), fitRect: fit, backingScale: 2))
+        XCTAssertNil(ZoomPanGeometry.oneToOneZoom(extent: wide, fitRect: CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 1), backingScale: 2))
+    }
+
+    func testTheCapAlwaysReachesOneToOneAndNeverExceedsTheHardMax() {
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: nil), 8)
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: 3.3), 8, "a small 1:1 keeps the old cap")
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: 6.4), 12.8, accuracy: 1e-9, "a 100 MP photo: 1:1 and a little past it")
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: 9.7), 19.4, accuracy: 1e-9)
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: 20), ZoomPanGeometry.hardMaxZoom, "2x of 1:1 is limited to the hard max")
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: 33), 33, "but 1:1 itself is always allowed, or a zoom-in would clamp down from it")
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: 100), 100)
+        for oneToOne in stride(from: 1.5, through: 16.0, by: 0.5) {
+            XCTAssertGreaterThanOrEqual(ZoomPanGeometry.maxZoom(oneToOne: oneToOne), oneToOne, "1:1 must be reachable at \(oneToOne)")
+        }
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: .nan), 8)
+        XCTAssertEqual(ZoomPanGeometry.maxZoom(oneToOne: -1), 8)
+    }
+
+    func testTheCapRaisesWhatScrollAndPinchCanReach() {
+        let cap = ZoomPanGeometry.maxZoom(oneToOne: 9.7)
+        XCTAssertEqual(ZoomPanGeometry.steppedZoom(current: 9, scrollDelta: 1000, maxZoom: cap), cap)
+        XCTAssertEqual(ZoomPanGeometry.magnifiedZoom(current: 9, magnification: 5, maxZoom: cap), cap)
+        XCTAssertEqual(ZoomPanGeometry.steppedZoom(current: 7, scrollDelta: 1000), 8, "without a cap argument it is still 8")
+    }
+
+    func testTheHUDAndTheRendererAgreeOnWhatCountsAsOneToOne() {
+        // The drawn scale is exactly zoom / oneToOne, so the two tolerances must be the same number.
+        for ratio in [0.99999, 0.99995, 1.0, 1.00005, 1.00009, 1.00011, 1.0005, 0.999] as [CGFloat] {
+            XCTAssertEqual(ZoomPanGeometry.isActualPixels(zoom: 4 * ratio, oneToOne: 4), ZoomPanGeometry.snappedScale(ratio).snapped, "\(ratio)")
+        }
+    }
+
+    func testZoomingFromTheKeyboardKeepsTheCentreOfThePictureAtTheCentre() {
+        let result = ZoomPanGeometry.centredZoom(from: 1, pan: .zero, to: 6)
+        XCTAssertEqual(result.zoom, 6)
+        XCTAssertEqual(result.pan.width, 0, accuracy: 1e-12)
+        XCTAssertEqual(result.pan.height, 0, accuracy: 1e-12)
+        // From a panned state the point at the centre stays there: pan scales with the zoom ratio (p' = r * p) and is clamped.
+        let panned = ZoomPanGeometry.centredZoom(from: 2, pan: CGSize(width: 0.2, height: -0.1), to: 4)
+        XCTAssertEqual(panned.pan.width, 0.4, accuracy: 1e-12)
+        XCTAssertEqual(panned.pan.height, -0.2, accuracy: 1e-12)
+        // And never past the picture's edge.
+        let edge = ZoomPanGeometry.centredZoom(from: 2, pan: CGSize(width: 0.5, height: 0), to: 3)
+        XCTAssertLessThanOrEqual(abs(edge.pan.width), (3 - 1) / 2)
+    }
+
+    func testIsActualPixelsHasADisplayTolerance() {
+        XCTAssertTrue(ZoomPanGeometry.isActualPixels(zoom: 3.333, oneToOne: 3.333))
+        XCTAssertTrue(ZoomPanGeometry.isActualPixels(zoom: 3.3331, oneToOne: 3.333), "3e-5 off: inside the renderer's snap")
+        XCTAssertFalse(ZoomPanGeometry.isActualPixels(zoom: 3.3345, oneToOne: 3.333), "4.5e-4 off: Core Image would resample, so it is not 1:1")
+        XCTAssertFalse(ZoomPanGeometry.isActualPixels(zoom: 3.4, oneToOne: 3.333))
+        XCTAssertFalse(ZoomPanGeometry.isActualPixels(zoom: 3.333, oneToOne: nil))
+        XCTAssertFalse(ZoomPanGeometry.isActualPixels(zoom: .nan, oneToOne: 3.333))
+    }
+
+    func testTheSnapMakesAnAlmostOneScaleExactlyOneAndLeavesOthersAlone() {
+        XCTAssertEqual(ZoomPanGeometry.snappedScale(1).scale, 1)
+        XCTAssertTrue(ZoomPanGeometry.snappedScale(1 + 5e-5).snapped)
+        XCTAssertEqual(ZoomPanGeometry.snappedScale(1 - 5e-5).scale, 1)
+        XCTAssertFalse(ZoomPanGeometry.snappedScale(1.001).snapped)
+        XCTAssertEqual(ZoomPanGeometry.snappedScale(1.001).scale, 1.001)
+        XCTAssertFalse(ZoomPanGeometry.snappedScale(0.5).snapped)
+        XCTAssertFalse(ZoomPanGeometry.snappedScale(.nan).snapped)
+    }
+
+    func testTheHUDShowsOneToOneOtherwiseThePercentageOfActualPixels() {
+        XCTAssertEqual(ZoomPercentageHUD.label(zoomScale: 3.333, oneToOne: 3.333), "1:1")
+        XCTAssertEqual(ZoomPercentageHUD.label(zoomScale: 1.6665, oneToOne: 3.333), "50%", "half of the photo's pixels per device pixel")
+        XCTAssertEqual(ZoomPercentageHUD.label(zoomScale: 6.666, oneToOne: 3.333), "200%")
+        XCTAssertEqual(ZoomPercentageHUD.label(zoomScale: 2, oneToOne: nil), "200%", "unknown 1:1: the old percent of fit")
+    }
+
+    func testTheDisplayedRectStillCoversThePaneAtZoomsPastTheOldCap() {
+        // A mask / crop overlay is positioned from `displayedRect`; at 20x about a corner it must still contain the fit rect's centre.
+        let fit = CGRect(x: 50, y: 40, width: 800, height: 600)
+        let pan = ZoomPanGeometry.clampedPan(CGSize(width: -10, height: 10), zoom: 20)
+        let rect = ZoomPanGeometry.displayedRect(fitRect: fit, zoom: 20, pan: pan)
+        XCTAssertEqual(rect.width, 16000, accuracy: 1e-6)
+        XCTAssertEqual(rect.height, 12000, accuracy: 1e-6)
+        XCTAssertTrue(rect.contains(CGPoint(x: fit.midX, y: fit.midY)), "the clamped pan keeps the picture covering the pane")
+    }
+
+    func testTheZoomKeyMeansCropZoomOnCropAndActualPixelsElsewhere() {
+        XCTAssertEqual(ViewCommandRules.resolvingZoomKey(.toggleCropZoom, selectedTab: .crop), .toggleCropZoom)
+        for tab in [EditorTab.adjust, .looks, .retouch, .masks] {
+            XCTAssertEqual(ViewCommandRules.resolvingZoomKey(.toggleCropZoom, selectedTab: tab), .toggleActualPixels, "\(tab)")
+        }
+        XCTAssertEqual(ViewCommandRules.resolvingZoomKey(.toggleSideBySide, selectedTab: .adjust), .toggleSideBySide, "other commands pass through")
+    }
+
+    func testTheActualPixelsCommandsFollowTheZoomGate() {
+        var c = ViewCommandContext()
+        c.mode = .editor
+        c.hasOpenImage = true
+        c.canZoom = true
+        for command in [ViewCommand.toggleActualPixels, .zoomToFit] {
+            XCTAssertTrue(ViewCommandRules.isEnabled(command, context: c), "\(command)")
+            var noGate = c; noGate.canZoom = false
+            XCTAssertFalse(ViewCommandRules.isEnabled(command, context: noGate), "a point tool / the crop tool owns the pane: \(command)")
+            var noImage = c; noImage.hasOpenImage = false
+            XCTAssertFalse(ViewCommandRules.isEnabled(command, context: noImage))
+            var modal = c; modal.modalUp = true
+            XCTAssertFalse(ViewCommandRules.isEnabled(command, context: modal))
+            var library = c; library.mode = .library
+            XCTAssertFalse(ViewCommandRules.isEnabled(command, context: library))
+            var cull = c; cull.mode = .cull
+            XCTAssertFalse(ViewCommandRules.isEnabled(command, context: cull))
+        }
+    }
+
+    func testTheWiringIsInPlace() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+        let content = try source("Sources/UI/ContentView.swift")
+        XCTAssertTrue(content.contains("max(ZoomPanGeometry.maxZoom(oneToOne: oneToOneZoom), zoomScale)"), "scroll and pinch use the raised cap, never below the current zoom")
+        XCTAssertTrue(content.contains("@Environment(\\.displayScale) private var displayScale"))
+        XCTAssertTrue(content.contains("ViewCommandRules.resolvingZoomKey(command, selectedTab: selectedTab)"))
+        XCTAssertTrue(content.contains("ZoomPercentageHUD(zoomScale: zoomScale, oneToOne: oneToOneZoom)"))
+        XCTAssertTrue(content.contains("ZoomPanGeometry.centredZoom(from: zoomScale, pan: panOffset, to: oneToOne)"), "about the picture's centre, not the pane's")
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        XCTAssertTrue(app.contains("Button(\"Actual Pixels (1:1)\") { bridge.request = .toggleActualPixels }"))
+        XCTAssertTrue(app.contains("Button(\"Zoom to Fit\") { bridge.request = .zoomToFit }"))
+        let renderer = try source("Sources/Rendering/ImageRenderer.swift")
+        XCTAssertTrue(renderer.contains("ZoomPanGeometry.snappedScale("))
+        XCTAssertTrue(renderer.contains("atActualPixels ? origin.x.rounded() : origin.x"))
     }
 }

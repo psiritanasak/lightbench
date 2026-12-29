@@ -547,6 +547,8 @@ struct ContentView: View {
     /// the `.onChange`/arm-action resets below, mirroring `compareMode`'s
     /// own established mutual-exclusion pattern.
     @State private var zoomScale: CGFloat = 1
+    /// Device pixels per point of the window the Editor is in (1:1 is measured in device pixels).
+    @Environment(\.displayScale) private var displayScale
     /// Fit-rect-normalized, SwiftUI y-DOWN — see `ImageRenderer.
     /// fitted(_:into:zoomScale:panOffsetNorm:)`'s own doc comment for
     /// where this gets converted to the renderer's y-UP space.
@@ -606,12 +608,36 @@ struct ContentView: View {
     /// `ZoomPanGeometry`, which only ever reasons in fit-rect-normalized
     /// terms.
     private func handleScrollZoom(paneFraction: CGPoint, delta: CGFloat) {
-        applyZoom(paneFraction: paneFraction) { ZoomPanGeometry.steppedZoom(current: $0, scrollDelta: delta) }
+        let cap = max(ZoomPanGeometry.maxZoom(oneToOne: oneToOneZoom), zoomScale) // never below the current zoom: a window or crop change must not turn a zoom-in into a zoom-out
+        applyZoom(paneFraction: paneFraction) { ZoomPanGeometry.steppedZoom(current: $0, scrollDelta: delta, maxZoom: cap) }
     }
 
     /// A trackpad pinch: same gating (`canZoom`), state and pan maths as scroll-zoom, only the zoom-factor mapping differs.
     private func handleMagnifyZoom(paneFraction: CGPoint, magnification: CGFloat) {
-        applyZoom(paneFraction: paneFraction) { ZoomPanGeometry.magnifiedZoom(current: $0, magnification: magnification) }
+        let cap = max(ZoomPanGeometry.maxZoom(oneToOne: oneToOneZoom), zoomScale)
+        applyZoom(paneFraction: paneFraction) { ZoomPanGeometry.magnifiedZoom(current: $0, magnification: magnification, maxZoom: cap) }
+    }
+
+    /// The zoom at which one image pixel covers one device pixel for the picture (or, in Side by Side, the left picture) as it is shown
+    /// now; nil until laid out. Cheap: building the pipeline graph for its `.extent` renders nothing (the same read `currentFitRect` does).
+    private var oneToOneZoom: CGFloat? {
+        guard let image = document.currentImage, let fitRect = compareMode == .sideBySide ? sideBySideFitRects?.left : currentFitRect else { return nil }
+        return ZoomPanGeometry.oneToOneZoom(
+            extent: EditPipeline.apply(displayEditState, to: image).extent.size, fitRect: fitRect, backingScale: displayScale)
+    }
+
+    /// Z / View > Actual Pixels: 1:1 about the picture's centre (not the pane's: in Side by Side the pane centre is the seam), or back to fit
+    /// when already there. A picture that is shown at 1:1 or MORE at fit
+    /// (a small image in a big pane, `oneToOne <= 1`, within the snap tolerance) cannot go further in, so the command just returns to fit.
+    private func toggleActualPixels() {
+        guard let oneToOne = oneToOneZoom, oneToOne > 1 + ZoomPanGeometry.snapTolerance, !ZoomPanGeometry.isActualPixels(zoom: zoomScale, oneToOne: oneToOne) else {
+            zoomScale = ZoomPanGeometry.minZoom
+            panOffset = .zero
+            return
+        }
+        let target = ZoomPanGeometry.centredZoom(from: zoomScale, pan: panOffset, to: oneToOne)
+        zoomScale = target.zoom
+        panOffset = target.pan
     }
 
     private func applyZoom(paneFraction: CGPoint, newZoomFor: (CGFloat) -> CGFloat) {
@@ -646,6 +672,7 @@ struct ContentView: View {
         c.modalUp = NSApp.keyWindow?.attachedSheet != nil || anySheetPresented || otherSheetIsPresented
         c.editorPopoverOpen = catalog.editorPopoverOpen || isHistoryPresented
         c.canExport = showLibrary && !exportDisabled
+        c.canZoom = canZoom
         c.canCompare = EditorRailActionRules.canCompare(hasImage: c.hasOpenImage, isCropping: isCroppingActive, armed: armedModes)
         c.canRevert = EditorRailActionRules.canRevert(
             hasImage: c.hasOpenImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: c.loadInFlight,
@@ -667,7 +694,7 @@ struct ContentView: View {
             canRevert: EditorRailActionRules.canRevert(
                 hasImage: hasImage, isEffectivelyIdentity: document.editState.isEffectivelyIdentity, loadInFlight: document.isLoadInFlight,
                 isSwitchingToOriginal: document.isSwitchingToOriginal),
-            canExport: showLibrary && !exportDisabled, hasOpenImage: hasImage,
+            canExport: showLibrary && !exportDisabled, canZoom: canZoom, hasOpenImage: hasImage,
             blocked: anySheetPresented || otherSheetIsPresented || isHistoryPresented)
     }
 
@@ -692,6 +719,11 @@ struct ContentView: View {
             zoomScale = next.zoom
             panOffset = .zero
             cropRememberedZoom = next.remembered
+        case .toggleActualPixels:
+            toggleActualPixels()
+        case .zoomToFit:
+            zoomScale = ZoomPanGeometry.minZoom
+            panOffset = .zero
         case .toggleFilmstrip:
             isFilmstripVisible.toggle()
         case .toggleInfoPanel:
@@ -719,8 +751,9 @@ struct ContentView: View {
             command: modifiers.contains(.command), control: modifiers.contains(.control),
             option: modifiers.contains(.option), shift: modifiers.contains(.shift),
             textFieldFocused: NSApp.keyWindow?.firstResponder is NSTextView, modalUp: modalUp, isRepeat: false),
-            ViewCommandRules.isEnabled(command, context: viewCommandContext()) else { return .ignored }
-        if keyPress.phase != .repeat { performViewCommand(command) }
+            case let resolved = ViewCommandRules.resolvingZoomKey(command, selectedTab: selectedTab),
+            ViewCommandRules.isEnabled(resolved, context: viewCommandContext()) else { return .ignored }
+        if keyPress.phase != .repeat { performViewCommand(resolved) }
         return .handled
     }
 
@@ -2109,7 +2142,7 @@ struct ContentView: View {
                     .onChange(of: proxy.size) { _, newSize in containerSize = newSize }
                     .overlay(alignment: .bottomTrailing) {
                         if zoomScale > 1 {
-                            ZoomPercentageHUD(zoomScale: zoomScale)
+                            ZoomPercentageHUD(zoomScale: zoomScale, oneToOne: oneToOneZoom)
                         }
                     }
                     .modifier(BeforeChipOverlay(compareMode: compareMode))

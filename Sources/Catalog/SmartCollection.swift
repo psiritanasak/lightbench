@@ -1,6 +1,27 @@
 import Foundation
 import GRDB
 
+/// Library filters that are NOT part of a smart collection, so saving one clears them along with the saved ones: the grid then shows exactly
+/// what was saved. The user is told, instead of the chip just vanishing.
+enum UnsavedFilters {
+    /// The names of the active filters a smart collection cannot keep, in a fixed order ("date", then "availability").
+    static func names(dateFilter: DateBucket?, availabilityFilter: LibraryAvailabilityFilter) -> [String] {
+        var names: [String] = []
+        if dateFilter != nil { names.append("date") }
+        if availabilityFilter != .all { names.append("availability") }
+        return names
+    }
+
+    /// The sentence for the warning; nil when nothing was dropped.
+    static func message(for names: [String]) -> String? {
+        switch names.count {
+        case 0: return nil
+        case 1: return "The \(names[0]) filter isn't part of a smart collection, so it was cleared."
+        default: return "The \(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1]) filters aren't part of a smart collection, so they were cleared."
+        }
+    }
+}
+
 /// What a Smart Collection keeps: the Library filter-bar criteria that can be saved. `.empty` restricts nothing.
 /// Scope: minimum rating, flag, colour label, ONE keyword (referenced by `Keyword.nameKey`) and a search query in the
 /// Library search box's field syntax (`iso:>1600 camera:d610`, see `SearchQuery`).

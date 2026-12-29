@@ -1951,11 +1951,23 @@ final class CatalogModel: ObservableObject {
     }
 
     /// A saved person criterion on an UNNAMED person can break when people are regrouped; the save still happens (a toast, not an alert).
-    private func postUnnamedPersonWarning(for criteria: SmartCollectionCriteria) {
-        guard criteria.personID != nil, criteria.personName == nil else { return }
-        post(Feedback(kind: .warning, title: "This person has no name",
-                      message: "Regrouping can remove them. Name them in People to keep this collection working."))
+    /// ONE note after a smart-collection save: the unnamed-person warning, the "filters were cleared" sentence, or both in a single toast
+    /// (the toast slot holds one warning at a time, so two posts would hide the more important person warning).
+    private func postSmartSaveNotes(for criteria: SmartCollectionCriteria, unsaved: [String]) {
+        let person = "Regrouping can remove them. Name them in People to keep this collection working."
+        let hasUnnamedPerson = criteria.personID != nil && criteria.personName == nil
+        let filters = UnsavedFilters.message(for: unsaved)
+        switch (hasUnnamedPerson, filters) {
+        case (false, nil): return
+        case (true, nil): post(Feedback(kind: .warning, title: "This person has no name", message: person))
+        case (false, let text?): post(Feedback(kind: .warning, title: "Filters cleared", message: text))
+        case (true, let text?): post(Feedback(kind: .warning, title: "This person has no name", message: person + " " + text))
+        }
     }
+
+    /// The filters a smart collection cannot keep that are on right now. Read in the SAME synchronous block as
+    /// `clearSavedFilterCriteria()` (never across an await), so the note always matches what that call really cleared.
+    private var unsavedFilterNames: [String] { UnsavedFilters.names(dateFilter: dateFilter, availabilityFilter: availabilityFilter) }
 
     /// Whether there is anything in the filter bar worth saving.
     var hasSaveableFilterCriteria: Bool { !currentFilterCriteria.isEmpty && saveBlockedBySearch == nil }
@@ -1973,10 +1985,11 @@ final class CatalogModel: ObservableObject {
         }
         do {
             let created = try await database.createSmartCollection(name: name, criteria: criteria)
-            postUnnamedPersonWarning(for: criteria)
             await refresh()
-            guard let id = created.id else { return true }
+            guard let id = created.id else { postSmartSaveNotes(for: criteria, unsaved: []); return true }
+            let unsaved = unsavedFilterNames
             clearSavedFilterCriteria()
+            postSmartSaveNotes(for: criteria, unsaved: unsaved)
             selectedFilter = .smartCollection(id)
             return true
         } catch {
@@ -2011,9 +2024,15 @@ final class CatalogModel: ObservableObject {
         }
         do {
             try await database.updateSmartCollectionCriteria(id: id, to: criteria)
-            postUnnamedPersonWarning(for: criteria)
             await refresh()
-            if selectedFilter == .smartCollection(id) { clearSavedFilterCriteria() }
+            // Only when the bar really is reset (the collection being viewed): elsewhere the filters stay on, and nothing was "cleared".
+            if selectedFilter == .smartCollection(id) {
+                let unsaved = unsavedFilterNames
+                clearSavedFilterCriteria()
+                postSmartSaveNotes(for: criteria, unsaved: unsaved)
+            } else {
+                postSmartSaveNotes(for: criteria, unsaved: [])
+            }
         } catch {
             importStatusMessage = error.localizedDescription
             await refresh()

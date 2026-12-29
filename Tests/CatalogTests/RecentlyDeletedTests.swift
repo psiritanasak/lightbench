@@ -544,3 +544,221 @@ private final class FileCheckGate: @unchecked Sendable {
     }
     func release() { go.signal() }
 }
+
+// MARK: - Faces survive Recently Deleted
+
+/// Trashing a photo and restoring it brings its faces back: the detections, the person each was confirmed to, the "not this person"
+/// marks and the "already scanned" record. Built on synthetic face rows (no real face is needed to prove the round trip).
+final class RecentlyDeletedFacesTests: XCTestCase {
+    private let present: @Sendable (String) -> Bool = { _ in true }
+
+    private func face(_ photoID: Int64, x: Double, print: UInt8) -> Face {
+        Face(id: nil, photoId: photoID, x: x, y: 0.2, w: 0.1, h: 0.1, quality: 0.8, detectRevision: 3, printRevision: 2,
+             featurePrint: Data(repeating: print, count: 16), crop: Data([1, 2, 3]), personId: nil, isConfirmed: false)
+    }
+
+    private struct Setup { var db: CatalogDatabase; var photoID: Int64; var alice: Person; var bob: Person }
+
+    /// One photo with two faces: the first confirmed to Alice and marked "not Bob", the second unassigned. A scan record for it.
+    private func setup() async throws -> Setup {
+        let db = try CatalogDatabase(inMemory: true)
+        _ = try await db.importPhotos(at: [URL(fileURLWithPath: "/p/a.jpg")])
+        let photoID = try need(try await db.photo(atPath: "/p/a.jpg")?.id)
+        let alice = try await db.createPerson(name: "Alice")
+        let bob = try await db.createPerson(name: "Bob")
+        let scan = FaceScanRecord(photoId: photoID, fileSize: 10, mtime: 5, detectRevision: 3, printRevision: 2, faceCount: 2, scannedAt: Date())
+        try await db.saveFaceScans([FaceScanResult(scan: scan, faces: [face(photoID, x: 0.1, print: 7), face(photoID, x: 0.6, print: 9)])])
+        let faces = try await db.faces(forPhotoID: photoID).sorted { $0.x < $1.x }
+        let firstID = try XCTUnwrap(faces[0].id)
+        try await db.assignFaces([firstID], to: try XCTUnwrap(alice.id))
+        try await db.excludeFace(firstID, fromPerson: try XCTUnwrap(bob.id))
+        return Setup(db: db, photoID: photoID, alice: alice, bob: bob)
+    }
+
+    private func trashAndRestore(_ s: Setup, between: () async throws -> Void = {}) async throws -> DeletedPhotoRestoreReport {
+        _ = try await s.db.trashPhotos(ids: [s.photoID], trashedPaths: [:])
+        let gone = try await s.db.faces(forPhotoID: s.photoID)
+        XCTAssertTrue(gone.isEmpty, "the cascade removed the faces with the photo")
+        try await between()
+        let entry = try need(try await s.db.deletedPhotoEntries().first)
+        guard case .restored(let report) = try await s.db.restoreDeletedPhoto(id: entry.id, fileExists: present) else { XCTFail("not restored"); return .init() }
+        return report
+    }
+
+    func testFacesComeBackWithTheirPeopleExclusionsAndScanRecord() async throws {
+        let s = try await setup()
+        let before = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        let report = try await trashAndRestore(s)
+        XCTAssertEqual(report.facesRestored, 2)
+        XCTAssertEqual(report.facesLeftUnassigned, 0)
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertEqual(after, before, "every field, including the print, the crop, the person and the confirmation, is back (same ids too)")
+        XCTAssertEqual(after[0].personId, s.alice.id)
+        XCTAssertTrue(after[0].isConfirmed)
+        XCTAssertNil(after[1].personId)
+        let exclusions = try await s.db.faceExclusions()
+        XCTAssertEqual(exclusions[try XCTUnwrap(after[0].id)], [try XCTUnwrap(s.bob.id)])
+        let scans = try await s.db.faceScans(forPhotoIDs: [s.photoID])
+        XCTAssertEqual(scans[s.photoID]?.faceCount, 2, "scanned already: the scanner does not redo it")
+    }
+
+    func testAPersonDeletedMeanwhileLeavesTheFaceUnassignedAndUnconfirmed() async throws {
+        let s = try await setup()
+        let report = try await trashAndRestore(s) { try await s.db.deletePerson(id: try XCTUnwrap(s.alice.id)) }
+        XCTAssertEqual(report.facesLeftUnassigned, 1)
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertNil(after[0].personId)
+        XCTAssertFalse(after[0].isConfirmed, "never an invented person, never a confirmation that points nowhere")
+        let people = try await s.db.peopleSummaries().map(\.name)
+        XCTAssertEqual(people, ["Bob"], "no person was created")
+    }
+
+    func testAPersonMergedAwayIsFoundAgainByName() async throws {
+        // Alice's row is deleted and a person with the same name key exists under a NEW id (e.g. re-created): the face follows the name.
+        let s = try await setup()
+        var newAliceID: Int64?
+        let report = try await trashAndRestore(s) {
+            try await s.db.deletePerson(id: try XCTUnwrap(s.alice.id))
+            newAliceID = try await s.db.createPerson(name: "alice").id
+        }
+        XCTAssertEqual(report.facesLeftUnassigned, 0)
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertEqual(after[0].personId, newAliceID)
+        XCTAssertNotEqual(newAliceID, s.alice.id)
+    }
+
+    func testAPersonMergedIntoAnUnnamedPersonIsFollowedThroughTheName() async throws {
+        let s = try await setup()
+        let unnamed = try await s.db.createPerson()
+        let report = try await trashAndRestore(s) { _ = try await s.db.mergePeople(source: try XCTUnwrap(s.alice.id), into: try XCTUnwrap(unnamed.id)) }
+        XCTAssertEqual(report.facesLeftUnassigned, 0)
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertEqual(after[0].personId, unnamed.id, "the target took Alice's name key, so the face follows it")
+    }
+
+    func testAPersonMergedIntoADifferentlyNamedPersonIsAKnownLimit() async throws {
+        let s = try await setup()
+        let report = try await trashAndRestore(s) { _ = try await s.db.mergePeople(source: try XCTUnwrap(s.alice.id), into: try XCTUnwrap(s.bob.id)) }
+        XCTAssertEqual(report.facesLeftUnassigned, 1, "no merge log: Alice is gone by id and by name")
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertNil(after[0].personId)
+        XCTAssertFalse(after[0].isConfirmed)
+    }
+
+    func testAFaceIsNeverAssignedToAndExcludedFromTheSamePerson() async throws {
+        // The face is assigned to an UNNAMED person U and marked "not Bob". While the photo is trashed Bob is merged into U: U takes
+        // Bob's name key, so the face's person resolves to U by id and the exclusion resolves to U by name key.
+        let s = try await setup()
+        let unnamed = try await s.db.createPerson()
+        let uID = try XCTUnwrap(unnamed.id)
+        let faceID = try need(try await s.db.faces(forPhotoID: s.photoID).min { $0.x < $1.x }?.id)
+        try await s.db.assignFaces([faceID], to: uID)
+        _ = try await trashAndRestore(s) { _ = try await s.db.mergePeople(source: try XCTUnwrap(s.bob.id), into: uID) }
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertEqual(after[0].personId, uID)
+        let exclusions = try await s.db.faceExclusions()
+        XCTAssertFalse((exclusions[try XCTUnwrap(after[0].id)] ?? []).contains(uID), "assigned to a person and excluded from them at once")
+    }
+
+    func testAnUnnamedAutomaticGroupThatWasPrunedIsNotReportedAsALostPerson() async throws {
+        let db = try CatalogDatabase(inMemory: true)
+        _ = try await db.importPhotos(at: [URL(fileURLWithPath: "/p/g.jpg")])
+        let id = try need(try await db.photo(atPath: "/p/g.jpg")?.id)
+        let group = try await db.createPerson()
+        let scan = FaceScanRecord(photoId: id, fileSize: 1, mtime: 1, detectRevision: 3, printRevision: 2, faceCount: 1, scannedAt: Date())
+        try await db.saveFaceScans([FaceScanResult(scan: scan, faces: [face(id, x: 0.3, print: 1)])])
+        let faceID = try need(try await db.faces(forPhotoID: id).first?.id)
+        try await db.applyAutomaticAssignments([FaceAssignment(faceID: faceID, personID: group.id)])
+        _ = try await db.trashPhotos(ids: [id], trashedPaths: [:])
+        try await db.deletePerson(id: try XCTUnwrap(group.id))
+        let entry = try need(try await db.deletedPhotoEntries().first)
+        guard case .restored(let report) = try await db.restoreDeletedPhoto(id: entry.id, fileExists: present) else { return XCTFail("not restored") }
+        XCTAssertEqual(report.facesRestored, 1)
+        XCTAssertEqual(report.facesLeftUnassigned, 0, "an unnamed, unconfirmed group is regrouped by the scanner anyway: no warning")
+    }
+
+    func testTheListingNeverCarriesFacesButARestoreStillGetsThem() async throws {
+        let s = try await setup()
+        _ = try await s.db.trashPhotos(ids: [s.photoID], trashedPaths: [:])
+        let listing = try await s.db.deletedPhotoListing()
+        XCTAssertEqual(listing.entries.count, 1)
+        XCTAssertTrue(listing.unreadable.isEmpty)
+        XCTAssertNil(listing.entries[0].snapshot.rows.first?.faces, "the list skips the ~10 KB per face")
+        guard case .restored(let report) = try await s.db.restoreDeletedPhoto(id: listing.entries[0].id, fileExists: present) else { return XCTFail("not restored") }
+        XCTAssertEqual(report.facesRestored, 2)
+    }
+
+    func testASmallFaceComesBackSmall() async throws {
+        let db = try CatalogDatabase(inMemory: true)
+        _ = try await db.importPhotos(at: [URL(fileURLWithPath: "/p/s.jpg")])
+        let id = try need(try await db.photo(atPath: "/p/s.jpg")?.id)
+        var small = face(id, x: 0.4, print: 3); small.isSmall = true
+        let scan = FaceScanRecord(photoId: id, fileSize: 1, mtime: 1, detectRevision: 3, printRevision: 2, faceCount: 1, scannedAt: Date())
+        try await db.saveFaceScans([FaceScanResult(scan: scan, faces: [small])])
+        _ = try await db.trashPhotos(ids: [id], trashedPaths: [:])
+        let entry = try need(try await db.deletedPhotoEntries().first)
+        _ = try await db.restoreDeletedPhoto(id: entry.id, fileExists: present)
+        let back = try await db.faces(forPhotoID: id)
+        XCTAssertEqual(back.count, 1)
+        XCTAssertTrue(back[0].isSmall)
+    }
+
+    func testAPersonRenamedMeanwhileIsStillFoundByItsId() async throws {
+        let s = try await setup()
+        _ = try await trashAndRestore(s) { _ = try await s.db.renamePerson(id: try XCTUnwrap(s.alice.id), to: "Alicia") }
+        let after = try await s.db.faces(forPhotoID: s.photoID).sorted { $0.x < $1.x }
+        guard after.count == 2 else { return XCTFail("expected the 2 faces back, found \(after.count)") }
+        XCTAssertEqual(after[0].personId, s.alice.id)
+        XCTAssertTrue(after[0].isConfirmed)
+    }
+
+    func testASnapshotWrittenBeforeFacesExistedRestoresWithoutFaces() async throws {
+        let s = try await setup()
+        _ = try await s.db.trashPhotos(ids: [s.photoID], trashedPaths: [:])
+        // Rewrite the stored JSON as an older build wrote it: no `faces` / `faceScan` keys at all.
+        try await s.db.dbQueue.write { db in
+            let json: String = try XCTUnwrap(try String.fetchOne(db, sql: "SELECT snapshot FROM deleted_photo"))
+            var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            var rows = try XCTUnwrap(object["rows"] as? [[String: Any]])
+            for index in rows.indices { rows[index].removeValue(forKey: "faces"); rows[index].removeValue(forKey: "faceScan") }
+            object["rows"] = rows
+            let old = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+            try db.execute(sql: "UPDATE deleted_photo SET snapshot = ?", arguments: [old])
+        }
+        let entry = try need(try await s.db.deletedPhotoEntries().first)
+        guard case .restored(let report) = try await s.db.restoreDeletedPhoto(id: entry.id, fileExists: present) else { return XCTFail("not restored") }
+        XCTAssertEqual(report.facesRestored, 0)
+        let faces = try await s.db.faces(forPhotoID: s.photoID)
+        XCTAssertTrue(faces.isEmpty)
+        let scans = try await s.db.faceScans(forPhotoIDs: [s.photoID])
+        XCTAssertNil(scans[s.photoID], "no scan record, so the scanner finds the faces again")
+    }
+
+    func testAPhotoWithNoFacesIsUnchanged() async throws {
+        let db = try CatalogDatabase(inMemory: true)
+        _ = try await db.importPhotos(at: [URL(fileURLWithPath: "/p/n.jpg")])
+        let id = try need(try await db.photo(atPath: "/p/n.jpg")?.id)
+        _ = try await db.trashPhotos(ids: [id], trashedPaths: [:])
+        let entry = try need(try await db.deletedPhotoEntries().first)
+        let stored: String = try await db.dbQueue.read { try String.fetchOne($0, sql: "SELECT snapshot FROM deleted_photo") ?? "" }
+        XCTAssertTrue(stored.contains("\"faces\":[]"), "a photo without faces stores an empty list")
+        XCTAssertFalse(stored.contains("faceScan"))
+        guard case .restored(let report) = try await db.restoreDeletedPhoto(id: entry.id, fileExists: present) else { return XCTFail("not restored") }
+        XCTAssertEqual(report.facesRestored, 0)
+    }
+
+    func testTheWordingNamesFacesLeftWithoutAPerson() {
+        var report = DeletedPhotoRestoreReport()
+        report.facesLeftUnassigned = 2
+        let text = RecentlyDeletedModel.message(for: .restored(report), name: "a.jpg")
+        XCTAssertTrue(text.contains("2 faces came back without a person"), text)
+        XCTAssertEqual(RecentlyDeletedModel.tone(for: .restored(report)), .caution)
+        XCTAssertEqual(RecentlyDeletedModel.tone(for: .restored(.init())), .info)
+    }
+}

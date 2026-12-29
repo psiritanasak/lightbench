@@ -13,13 +13,54 @@ struct DeletedPhotoSnapshot: Codable, Equatable, Sendable {
         var folderPath: String? = nil
     }
 
+    /// A person a face pointed to: found again by id, else by name key (a merge or a delete between trashing and restoring).
+    struct PersonRef: Codable, Equatable, Sendable {
+        var id: Int64
+        var nameKey: String?
+    }
+
+    /// One detected face with the person it was assigned to and the people it was told it is NOT.
+    struct FaceRef: Codable, Equatable, Sendable {
+        var face: Face
+        var person: PersonRef?
+        var excludedPeople: [PersonRef] = []
+    }
+
     /// One photo row (the master, or a virtual copy) with the things that hang off it by name.
     struct Row: Codable, Equatable, Sendable {
         var photo: Photo
         /// Keyword NAMES (the keyword rows are shared and are re-found or re-created by name).
         var keywords: [String]
         var collections: [CollectionRef]
+        /// Its faces and its "scanned for faces" record. nil in a snapshot written before this existed (nothing is restored then, and
+        /// the scanner simply finds the faces again).
+        var faces: [FaceRef]? = nil
+        var faceScan: FaceScanRecord? = nil
+
+        // The `Face` / `FaceScanRecord` types are decoded as they are: a NEW non-optional field on either would make every stored
+        // snapshot that has faces undecodable at RESTORE time (the whole entry, photo included). The list skips faces, so it would not notice
+        // the break: the entry would show as ready and Restore would answer "no longer in the list". Give such a field a
+        // decodeIfPresent-based path here first.
+        enum CodingKeys: String, CodingKey { case photo, keywords, collections, faces, faceScan }
+
+        init(photo: Photo, keywords: [String], collections: [CollectionRef], faces: [FaceRef]? = nil, faceScan: FaceScanRecord? = nil) {
+            self.photo = photo; self.keywords = keywords; self.collections = collections; self.faces = faces; self.faceScan = faceScan
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            photo = try c.decode(Photo.self, forKey: .photo)
+            keywords = try c.decode([String].self, forKey: .keywords)
+            collections = try c.decode([CollectionRef].self, forKey: .collections)
+            // The LIST needs no faces (a restore re-reads the entry by id), and a face is ~10 KB of print + crop: skip them there.
+            if decoder.userInfo[DeletedPhotoSnapshot.skipFacesKey] as? Bool == true { return }
+            faces = try c.decodeIfPresent([FaceRef].self, forKey: .faces)
+            faceScan = try c.decodeIfPresent(FaceScanRecord.self, forKey: .faceScan)
+        }
     }
+
+    /// Decoder `userInfo` flag: leave `Row.faces` / `faceScan` nil (the Recently Deleted list never shows them).
+    static let skipFacesKey = CodingUserInfoKey(rawValue: "deletedPhotoSnapshot.skipFaces")! // swiftlint:disable:this force_unwrapping
 
     struct StackRef: Codable, Equatable, Sendable {
         var stackId: Int64
@@ -59,8 +100,8 @@ struct DeletedPhotoSnapshot: Codable, Equatable, Sendable {
         "photo_stack_exclusion": .notRestored, // an "unstack" memory; the photo simply may be auto-stacked again
         "photo_fingerprint": .rebuiltByScanners,
         "photo_metadata": .rebuiltByScanners,
-        "face": .notRestored, // detections are rescanned; face confirmations / names for the photo are not restored in v1
-        "face_scan": .rebuiltByScanners,
+        "face": .snapshotted, // with its person (id + name key) and its exclusions; a snapshot from before this has none and is rescanned
+        "face_scan": .snapshotted, // so a restored photo is not scanned again unless its file or the revisions changed
         "smart_preview": .rebuiltByScanners // derived cache, rebuilt on demand; its file may remain until a cleanup
     ]
 
@@ -98,6 +139,9 @@ struct DeletedPhotoRestoreReport: Equatable, Sendable {
     /// Names of collections the photo was in that no longer exist (it is not put back into those).
     var missingCollections: [String] = []
     var stackRestored = false
+    var facesRestored = 0
+    /// Faces whose person no longer exists (not by id, not by name): put back unassigned and unconfirmed.
+    var facesLeftUnassigned = 0
 }
 
 /// An entry whose snapshot cannot be read (a newer layout, or damaged JSON): listed so it can be removed, never restored.

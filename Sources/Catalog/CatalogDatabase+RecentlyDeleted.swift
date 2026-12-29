@@ -46,7 +46,9 @@ extension CatalogDatabase {
                     JOIN collection ON collection.id = collection_photo.collectionId
                     WHERE collection_photo.photoId = ? ORDER BY collection.id
                     """, arguments: [photoID]).map { DeletedPhotoSnapshot.CollectionRef(id: $0["id"], name: $0["name"], folderPath: $0["folderPath"]) }
-                snapshot.rows.append(.init(photo: photo, keywords: keywords, collections: collections))
+                let faces = try Self.faceRefs(db, photoID: photoID)
+                let faceScan = try FaceScanRecord.fetchOne(db, key: photoID)
+                snapshot.rows.append(.init(photo: photo, keywords: keywords, collections: collections, faces: faces, faceScan: faceScan))
             }
             if root.masterId == nil {
                 if let row = try Row.fetchOne(db, sql: "SELECT title, caption, creator, copyright FROM photo_info WHERE photoId = ?", arguments: [rootID]) {
@@ -71,40 +73,100 @@ extension CatalogDatabase {
         }
     }
 
-    // MARK: Reading
+    /// The photo's faces with each one's person (id + name key) and exclusions, for the snapshot.
+    private static func faceRefs(_ db: Database, photoID: Int64) throws -> [DeletedPhotoSnapshot.FaceRef] {
+        func ref(_ personID: Int64) throws -> DeletedPhotoSnapshot.PersonRef {
+            .init(id: personID, nameKey: try String?.fetchOne(db, sql: "SELECT nameKey FROM person WHERE id = ?", arguments: [personID]) ?? nil)
+        }
+        var refs: [DeletedPhotoSnapshot.FaceRef] = []
+        for face in try Face.filter(Column("photoId") == photoID).order(Column("id")).fetchAll(db) {
+            let excluded = try face.id.map { faceID in
+                try Int64.fetchAll(db, sql: "SELECT personId FROM face_exclusion WHERE faceId = ? ORDER BY personId", arguments: [faceID]).map(ref)
+            } ?? []
+            refs.append(.init(face: face, person: try face.personId.map(ref), excludedPeople: excluded))
+        }
+        return refs
+    }
 
-    /// Newest first. An entry whose snapshot cannot be read (a newer layout) is skipped, never guessed at.
-    func deletedPhotoEntries() async throws -> [DeletedPhotoEntry] {
-        try await dbQueue.read { db in
-            let decoder = JSONDecoder()
-            return try Row.fetchAll(db, sql: "SELECT id, originalPath, trashedPath, deletedAt, schemaVersion, snapshot FROM deleted_photo ORDER BY deletedAt DESC, id DESC")
-                .compactMap { row -> DeletedPhotoEntry? in
-                    let version: Int = row["schemaVersion"]
-                    let json: String = row["snapshot"]
-                    guard version <= DeletedPhotoSnapshot.currentSchemaVersion,
-                          let snapshot = try? decoder.decode(DeletedPhotoSnapshot.self, from: Data(json.utf8)),
-                          let first = snapshot.rows.first else { return nil }
-                    let path: String = row["originalPath"]
-                    return DeletedPhotoEntry(
-                        id: row["id"], originalPath: path, trashedPath: row["trashedPath"], deletedAt: row["deletedAt"], snapshot: snapshot,
-                        blocker: try Self.blocker(db, root: first.photo, path: path)
-                    )
+    /// The person a snapshot reference means now: the same id while it exists, else the person with the same name key, else nil.
+    private static func currentPersonID(_ db: Database, _ ref: DeletedPhotoSnapshot.PersonRef) throws -> Int64? {
+        if let id = try Int64.fetchOne(db, sql: "SELECT id FROM person WHERE id = ?", arguments: [ref.id]) { return id }
+        guard let key = ref.nameKey else { return nil }
+        return try Int64.fetchOne(db, sql: "SELECT id FROM person WHERE nameKey = ?", arguments: [key])
+    }
+
+    /// Puts a photo's faces and scan record back. A face whose person is gone comes back unassigned AND unconfirmed (never an invented person).
+    /// Known limit: there is no merge log, so a person merged into one with a DIFFERENT name between trashing and restoring is not
+    /// found again (its faces come back unassigned); a merge into an unnamed person is found, because the target takes the name key.
+    private static func restoreFaces(_ db: Database, entry: DeletedPhotoSnapshot.Row, photoID: Int64, report: inout DeletedPhotoRestoreReport) throws {
+        for ref in entry.faces ?? [] {
+            var face = ref.face
+            face.photoId = photoID
+            if let id = face.id, try Face.fetchOne(db, key: id) != nil { face.id = nil } // never overwrite a row that owns the id
+            if let person = ref.person {
+                if let target = try currentPersonID(db, person) { face.personId = target } else {
+                    face.personId = nil
+                    face.isConfirmed = false
+                    // Only a person the USER cared about is worth a warning: an unnamed automatic group that was pruned is regrouped anyway.
+                    if ref.face.isConfirmed || person.nameKey != nil { report.facesLeftUnassigned += 1 }
                 }
+            } else {
+                face.personId = nil
+            }
+            try face.insert(db)
+            report.facesRestored += 1
+            guard let faceID = face.id else { continue }
+            for excluded in ref.excludedPeople {
+                // Never "assigned to X" and "not X" at once (a merge in between can make two references resolve to the same person).
+                if let target = try currentPersonID(db, excluded), target != face.personId {
+                    try db.execute(sql: "INSERT OR IGNORE INTO face_exclusion (faceId, personId) VALUES (?, ?)", arguments: [faceID, target])
+                }
+            }
+        }
+        if var scan = entry.faceScan {
+            scan.photoId = photoID
+            try scan.save(db)
         }
     }
 
+    // MARK: Reading
+
+    /// Newest first. An entry whose snapshot cannot be read (a newer layout) is skipped, never guessed at.
+    func deletedPhotoEntries() async throws -> [DeletedPhotoEntry] { try await deletedPhotoListing().entries }
+
     /// Entries that cannot be read (a layout from a newer build, or damaged JSON): shown so they can be removed.
-    func unreadableDeletedPhotos() async throws -> [UnreadableDeletedPhoto] {
-        try await dbQueue.read { db in
-            let decoder = JSONDecoder()
-            return try Row.fetchAll(db, sql: "SELECT id, originalPath, deletedAt, schemaVersion, snapshot FROM deleted_photo ORDER BY deletedAt DESC, id DESC").compactMap { row in
-                let version: Int = row["schemaVersion"]
-                let json: String = row["snapshot"]
-                let readable = version <= DeletedPhotoSnapshot.currentSchemaVersion
-                    && ((try? decoder.decode(DeletedPhotoSnapshot.self, from: Data(json.utf8)))?.rows.first != nil)
-                return readable ? nil : UnreadableDeletedPhoto(id: row["id"], originalPath: row["originalPath"], deletedAt: row["deletedAt"])
+    func unreadableDeletedPhotos() async throws -> [UnreadableDeletedPhoto] { try await deletedPhotoListing().unreadable }
+
+    /// BOTH lists in one pass. The read holds the catalog's only connection, so it only copies the raw rows out; the JSON is decoded
+    /// afterwards (without faces: ~10 KB each) and the cheap "is the path taken" check is a second short read.
+    func deletedPhotoListing() async throws -> (entries: [DeletedPhotoEntry], unreadable: [UnreadableDeletedPhoto]) {
+        struct Raw { var id: Int64; var path: String; var trashed: String?; var at: Date; var version: Int; var json: String }
+        let raws: [Raw] = try await dbQueue.read { db in
+            try Row.fetchAll(db, sql: "SELECT id, originalPath, trashedPath, deletedAt, schemaVersion, snapshot FROM deleted_photo ORDER BY deletedAt DESC, id DESC").map {
+                Raw(id: $0["id"], path: $0["originalPath"], trashed: $0["trashedPath"], at: $0["deletedAt"], version: $0["schemaVersion"], json: $0["snapshot"])
             }
         }
+        let decoder = JSONDecoder()
+        decoder.userInfo[DeletedPhotoSnapshot.skipFacesKey] = true
+        var readable: [(Raw, DeletedPhotoSnapshot)] = []
+        var unreadable: [UnreadableDeletedPhoto] = []
+        for raw in raws {
+            if raw.version <= DeletedPhotoSnapshot.currentSchemaVersion,
+               let snapshot = try? decoder.decode(DeletedPhotoSnapshot.self, from: Data(raw.json.utf8)), snapshot.rows.first != nil {
+                readable.append((raw, snapshot))
+            } else {
+                unreadable.append(UnreadableDeletedPhoto(id: raw.id, originalPath: raw.path, deletedAt: raw.at))
+            }
+        }
+        let decoded = readable
+        let entries: [DeletedPhotoEntry] = try await dbQueue.read { db in
+            try decoded.compactMap { raw, snapshot in
+                guard let first = snapshot.rows.first else { return nil }
+                return DeletedPhotoEntry(id: raw.id, originalPath: raw.path, trashedPath: raw.trashed, deletedAt: raw.at, snapshot: snapshot,
+                                         blocker: try Self.blocker(db, root: first.photo, path: raw.path))
+            }
+        }
+        return (entries, unreadable)
     }
 
     private static func blocker(_ db: Database, root: Photo, path: String) throws -> DeletedPhotoBlocker? {
@@ -153,6 +215,7 @@ extension CatalogDatabase {
                     }
                     if let keywordID { try PhotoKeyword(keywordId: keywordID, photoId: photoID).insert(db, onConflict: .ignore) }
                 }
+                try Self.restoreFaces(db, entry: entry, photoID: photoID, report: &report)
                 for collection in entry.collections {
                     if let target = try Self.currentCollectionID(db, collection) {
                         try CollectionPhoto(collectionId: target, photoId: photoID).insert(db, onConflict: .ignore)

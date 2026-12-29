@@ -35,8 +35,7 @@ final class RecentlyDeletedModel: ObservableObject {
         guard let database = catalog.database else { rows = []; unreadable = []; return }
         let exists = fileExists
         do {
-            let entries = try await database.deletedPhotoEntries()
-            let unreadableNow = try await database.unreadableDeletedPhotos()
+            let (entries, unreadableNow) = try await database.deletedPhotoListing()
             let newRows = await Task.detached {
                 entries.map {
                     Row(entry: $0, status: RecentlyDeletedStatus.of(
@@ -95,7 +94,7 @@ final class RecentlyDeletedModel: ObservableObject {
     /// asks the user to do something first (put the file back) is `.caution`; a restore that cannot happen at all is `.error`.
     nonisolated static func tone(for outcome: DeletedPhotoRestoreOutcome) -> SheetStatus.Tone {
         switch outcome {
-        case .restored(let report): return report.missingCollections.isEmpty ? .info : .caution
+        case .restored(let report): return report.missingCollections.isEmpty && report.facesLeftUnassigned == 0 ? .info : .caution
         case .notFound, .fileMissing, .editFileMissing: return .caution
         case .pathInUse, .masterMissing, .idInUse: return .error
         }
@@ -107,6 +106,9 @@ final class RecentlyDeletedModel: ObservableObject {
             var text = "Restored \(name)"
             if report.restoredCopies > 0 { text += " with \(report.restoredCopies) virtual cop\(report.restoredCopies == 1 ? "y" : "ies")" }
             text += "."
+            if report.facesLeftUnassigned > 0 {
+                text += " \(report.facesLeftUnassigned) face\(report.facesLeftUnassigned == 1 ? "" : "s") came back without a person (that person is no longer in the Library)."
+            }
             if !report.missingCollections.isEmpty {
                 text += " Not put back into collections that no longer exist: \(report.missingCollections.joined(separator: ", "))."
             }

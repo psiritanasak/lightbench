@@ -890,11 +890,12 @@ struct ContentView: View {
             expandedStackIDs: { catalog.expandedStackIDs }))
     }
 
-    /// Leaves culling for the Library, focused on the photo the pass ended on.
+    /// Leaves culling for where it started (the Library, or the Editor when it began there), the grid focused on the photo the pass ended on.
     private func exitCulling() {
+        let destination = CullExitRules.destination(returnsToEditor: cull.returnsToEditor, openEditKey: document.currentEditKey)
         if let last = cull.end() { catalog.focusedPhotoPath = last.editKey }
         catalog.normalizeFocus() // the pass may have expanded a stack the grid shows collapsed, so the last culled photo can be hidden in it
-        showLibrary = true
+        showLibrary = destination == .library
     }
 
     /// Leaves culling and opens the current photo in the Editor (the same path as a grid double-click).

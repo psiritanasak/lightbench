@@ -385,3 +385,13 @@ struct CullSession: Equatable {
         return true
     }
 }
+
+/// Where leaving a culling pass lands. A pass started from the Editor returns there, but only while the Editor still holds a photo
+/// (Culling never loads one, so it is the photo the pass started from); otherwise the Library.
+enum CullExitRules {
+    enum Destination: Equatable { case library, editor }
+
+    static func destination(returnsToEditor: Bool, openEditKey: String?) -> Destination {
+        returnsToEditor && openEditKey != nil ? .editor : .library
+    }
+}

@@ -127,10 +127,13 @@ final class CullModel: ObservableObject {
 
     // MARK: Start / stop
 
+    /// True when this pass was started from the Editor, so Esc goes back there (`CullExitRules`). Cleared by `end()`.
+    private(set) var returnsToEditor = false
+
     /// Starts a pass over the photos as the Library shows them. "Unflagged only" starts ON when anything is unflagged. `false` when
     /// there is nothing to cull.
     @discardableResult
-    func begin(startingAtPath path: String?) -> Bool {
+    func begin(startingAtPath path: String?, returnsToEditor: Bool = false) -> Bool {
         let photos = environment.photos()
         guard !photos.isEmpty else { return false }
         // "Unflagged only" starts on when there is anything unflagged AND the preference allows it.
@@ -145,6 +148,7 @@ final class CullModel: ObservableObject {
         fresh.autoAdvance = preferences.cullAutoAdvance
         fresh.advanceAfterRating = preferences.cullAdvanceAfterRating
         session = fresh
+        self.returnsToEditor = returnsToEditor
         slots = [:]
         onlyUnflagged = unflagged
         endReached = false
@@ -160,6 +164,7 @@ final class CullModel: ObservableObject {
         loadTask?.cancel()
         loadToken += 1
         session = nil
+        returnsToEditor = false
         image = nil
         imagePhotoID = nil
         isPlaceholder = false

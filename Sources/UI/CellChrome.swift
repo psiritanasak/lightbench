@@ -13,7 +13,7 @@ enum CellChrome {
     /// Full-strength states stay 1 in both modes. The grid cell observes `ContrastObserver` and reads the flag through it, so a real change of the setting
     /// re-evaluates the cell. MEASURED earlier, BEFORE the cell observed the observer (scratch build, a real System Settings toggle, star-row luminance
     /// 72 off / 86 just after turning on / 136 on a fresh launch with it on / 109 just after turning off / 72 after the grid was rebuilt): the
-    /// opacities did not follow a live toggle then. Whether they do now is NOT yet re-measured.
+    /// opacities did not follow a live toggle then. AFTER the cell observed the observer, the same measurement (a real toggle, no relaunch, no redraw, main window, one cell row) read 72 off / 136 just after turning on / 72 just after turning off: it follows in both directions. Sheets and other windows have no grid cells and were not looked at.
     static let highContrastRowOpacity = 0.6
     static let highContrastCheckOpacity = 0.7
 

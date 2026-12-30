@@ -1477,6 +1477,10 @@ struct ContentView: View {
                     }
                 }
             }
+            // The menu bar cannot see `ExportModel`; mirror the one Bool it gates on (see `CatalogModel.exportActive`).
+            // `initial: true`: a window closed mid-export and reopened starts with a fresh model at false, which is no CHANGE, so without it the
+            // mirror would stay true and the menu bar would stay disabled.
+            .onChange(of: exportModel.isPresentingOptions || exportModel.isExporting, initial: true) { _, active in catalog.exportActive = active }
             // "Undo Rename" is only offered when a batch is logged; the catalog opens asynchronously,
             // so re-check as the library loads/changes.
             .task(id: catalog.photos.count) {

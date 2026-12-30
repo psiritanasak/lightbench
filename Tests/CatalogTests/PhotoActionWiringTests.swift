@@ -170,10 +170,11 @@ final class PhotoActionWiringTests: XCTestCase {
                         "\"Rename Files…\"", "\"Write Metadata to XMP…\"", "\"Read Metadata from XMP…\""] {
             XCTAssertFalse(app.contains("Button(\(literal))"), "\(literal) is a model title now")
         }
-        // The context, target and performer are bound once, outside the buttons; the scene cannot see the export or the grid's alert.
+        // The context, target and performer are bound once, outside the buttons; the scene sees the export only through `catalog.exportActive`
+        // (a mirror), and cannot see the grid's alert.
         XCTAssertEqual(app.components(separatedBy: "PhotoActionTarget.menuBar(").count - 1, 1)
         XCTAssertEqual(app.components(separatedBy: "PhotoActionContext.make(").count - 1, 1)
-        XCTAssertTrue(app.contains("cullActive: cull.isActive, showLibrary: showLibrary, exportActive: false"))
+        XCTAssertTrue(app.contains("cullActive: cull.isActive, showLibrary: showLibrary, exportActive: catalog.exportActive"))
         XCTAssertTrue(app.contains("open: nil, requestRemoval: nil, beginExport: nil"))
         XCTAssertTrue(app.contains("cullActive: cull.isActive, openEditKey: document.currentEditKey, hasOpenImage: document.currentImage != nil"))
         let performer = try source("Sources/UI/PhotoActionPerformer.swift")
@@ -225,5 +226,19 @@ final class PhotoActionWiringTests: XCTestCase {
         let tail = app[start.upperBound...]
         let end = try XCTUnwrap(tail.range(of: "Divider()"))
         XCTAssertTrue(tail[..<end.lowerBound].contains("catalog.toolSheetIsBusy"), "Undo Rename is disabled while a tool sheet is busy")
+    }
+
+    /// The menu bar's scene cannot see `ExportModel`: `ContentView` mirrors "options sheet up or exporting" into `catalog.exportActive`, and
+    /// the scene's context reads that (it used to pass a constant `false`, so the menu bar ignored an open Export sheet).
+    func testTheMenuBarContextSeesTheExportSheetThroughTheCatalogMirror() throws {
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        XCTAssertTrue(app.contains("exportActive: catalog.exportActive"), "the scene's context reads the mirrored flag")
+        XCTAssertFalse(app.contains("exportActive: false"), "no constant false in the scene")
+        let content = try source("Sources/UI/ContentView.swift")
+        XCTAssertTrue(
+            content.contains(".onChange(of: exportModel.isPresentingOptions || exportModel.isExporting, initial: true) { _, active in catalog.exportActive = active }"),
+            "ContentView mirrors the export state into the catalog")
+        let catalog = try source("Sources/UI/CatalogModel.swift")
+        XCTAssertTrue(catalog.contains("@Published var exportActive = false"), "the mirror starts false and is observed by the scene")
     }
 }

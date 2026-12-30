@@ -170,6 +170,10 @@ final class CatalogModel: ObservableObject {
     /// Recently Deleted (Photo ▸ Recently Deleted…): the menu only REQUESTS; `RecentlyDeletedSheetModifier` presents unless another sheet is up.
     @Published var recentlyDeletedRequested = false
     @Published var recentlyDeletedPresented = false
+    /// The Export options sheet is up or an export is running. `ExportModel` lives in `ContentView` (a `@StateObject` there, so its per-tick
+    /// progress does not re-run the App scene), which mirrors the one Bool here so the menu bar, whose scene cannot see `ExportModel`, can
+    /// gate on it like the cell menu and the selection bar do (`PhotoActionContext.exportActive`).
+    @Published var exportActive = false
     let recentlyDeleted = RecentlyDeletedModel()
     /// The keyword sheet's snapshot of the photo ids it edits; `nil` = sheet closed. Lives here so the Photo-menu
     /// item (Scene level) and the Library toolbar reach the same sheet.

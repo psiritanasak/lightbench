@@ -97,11 +97,11 @@ struct PhotoAppApp: App {
             // 0.37ms per apply at 1,000 photos, 3.61ms at 10,000.
             let neighbors = photoNeighbors
             // The photo actions take their title, hidden state and enabled state from `PhotoActionMenu` and run through the
-            // performer, like the grid's cell menu and the selection bar. The scene cannot see `ExportModel` (so `exportActive` is
-            // false: a request during an export is still dropped by each modifier's `blocked`) nor the grid's removal alert.
+            // performer, like the grid's cell menu and the selection bar. The scene cannot see `ExportModel`, so `ContentView`
+            // mirrors "options sheet up or exporting" into `catalog.exportActive`; it cannot see the grid's removal alert.
             let actionContext = PhotoActionContext.make(
                 catalog: catalog, document: document, pasteModel: pasteModel, renameModel: renameModel,
-                cullActive: cull.isActive, showLibrary: showLibrary, exportActive: false)
+                cullActive: cull.isActive, showLibrary: showLibrary, exportActive: catalog.exportActive)
             let actionTarget = PhotoActionTarget.menuBar(
                 catalog: catalog, showLibrary: showLibrary, cullActive: cull.isActive, openEditKey: document.currentEditKey, hasOpenImage: document.currentImage != nil)
             let actions = PhotoActionPerformer(

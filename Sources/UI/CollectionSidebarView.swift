@@ -50,6 +50,7 @@ struct CollectionSidebarView: View {
 
     var body: some View {
         let rows = rows
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.Space.px1) {
                 ForEach(rows) { row in rowView(row) }
@@ -63,8 +64,8 @@ struct CollectionSidebarView: View {
         .focusable()
         .focused($isFocused)
         .focusEffectDisabled()
-        .onKeyPress(.upArrow) { if focusedEdit != nil { return .ignored }; catalog.selectedFilter = SidebarRows.moved(from: catalog.selectedFilter, by: -1, in: rows); return .handled }
-        .onKeyPress(.downArrow) { if focusedEdit != nil { return .ignored }; catalog.selectedFilter = SidebarRows.moved(from: catalog.selectedFilter, by: 1, in: rows); return .handled }
+        .onKeyPress(.upArrow) { if focusedEdit != nil { return .ignored }; catalog.selectedFilter = SidebarRows.moved(from: catalog.selectedFilter, by: -1, in: rows); scrollSelectionIntoView(proxy, rows); return .handled }
+        .onKeyPress(.downArrow) { if focusedEdit != nil { return .ignored }; catalog.selectedFilter = SidebarRows.moved(from: catalog.selectedFilter, by: 1, in: rows); scrollSelectionIntoView(proxy, rows); return .handled }
         .onKeyPress(.rightArrow) {
             if focusedEdit != nil { return .ignored }
             expandedFolders = SidebarRows.expanding(catalog.selectedFilter, expanded: expandedFolders, in: rows)
@@ -115,6 +116,13 @@ struct CollectionSidebarView: View {
         } message: { collection in
             Text("\"\(collection.name)\" will be deleted. The photos in it, and their files on disk, are not affected.")
         }
+        }
+    }
+
+    /// Keyboard moves only: bring the newly selected row into view with minimal movement (no anchor, so nothing happens when it is
+    /// already visible). Rows are `Identifiable` by `SidebarRow.id`, which `ForEach` hands to `scrollTo`.
+    private func scrollSelectionIntoView(_ proxy: ScrollViewProxy, _ rows: [SidebarRow]) {
+        if let id = SidebarRows.rowID(for: catalog.selectedFilter, in: rows) { proxy.scrollTo(id) }
     }
 
     // MARK: Rows

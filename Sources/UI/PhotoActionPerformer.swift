@@ -31,6 +31,7 @@ extension PhotoActionContext {
         context.hasCollections = !catalog.collections.isEmpty
         context.smartPreviewQueueBusy = catalog.smartPreviewQueueBusy
         context.toolSheetBusy = catalog.toolSheetIsBusy
+        context.recentlyDeletedOpen = catalog.recentlyDeletedPresented
         return context
     }
 }

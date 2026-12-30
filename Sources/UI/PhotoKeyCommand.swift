@@ -25,6 +25,10 @@ enum PhotoKeyCommand: Equatable {
         }
     }
 
+    /// Whether a photo key acts for this key event: a fresh press does, an auto-repeat (key held down) does not, so holding F / . /
+    /// a label key never re-toggles. Callers still swallow the repeat of a photo key (handled, no beep) rather than let it fall through.
+    static func acts(onRepeat isRepeat: Bool) -> Bool { !isRepeat }
+
     /// The flag a `.flag` command produces for a photo currently flagged `current` (nil for other kinds).
     func flagStatus(from current: FlagStatus) -> FlagStatus? {
         guard case .flag(let status) = self else { return nil }

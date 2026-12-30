@@ -640,7 +640,7 @@ final class RelocateFolderModelTests: XCTestCase {
             return nil
         }), catalog: catalog)
         XCTAssertNotNil(model.pending)
-        XCTAssertEqual(afterPanel, 2, "one check right after the panel and one after the plan was built (a pause there can change anything)")
+        XCTAssertEqual(afterPanel, 2, "BRITTLE ON PURPOSE: this pins the exact number of busy checks after the folder panel (one right after the panel, one after the plan was built, since a pause there can change anything). If it fails because you intentionally added or removed a check, update the expected count here; if you did not, a check was lost or duplicated by accident.")
     }
 
     func testOpenPhotoRefusalIsCaseInsensitive() async throws {
@@ -689,7 +689,17 @@ final class RelocateFolderModelTests: XCTestCase {
         // The first run is slow (its mount list takes a while); a second run starts and finishes meanwhile with the drive gone.
         let catalogRef = catalog!
         let slow = Task { await catalogRef.refreshMissingFolders(mounts: { Thread.sleep(forTimeInterval: 0.4); return mounted() }) }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // Wait until the slow run has actually started (it takes generation 1), instead of sleeping and hoping.
+        var slowRunStarted = false
+        for _ in 0..<250 {
+            if catalog.missingFoldersGeneration == 1 { slowRunStarted = true; break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard slowRunStarted else {
+            slow.cancel()
+            XCTFail("timed out after 5 s waiting for missingFoldersGeneration == 1 (the slow refreshMissingFolders run never started; generation is \(catalog.missingFoldersGeneration))")
+            return
+        }
         await catalog.refreshMissingFolders(mounts: { [.init(mountPoint: "/", isLocal: true)] })
         await slow.value
         XCTAssertTrue(catalog.missingFolderPaths.isEmpty, "the last started run wins")

@@ -1181,6 +1181,11 @@ private struct LibraryThumbnailCell: View {
         // visible `Text(photo.filename)` row below, both already children).
         .accessibilityElement(children: .contain)
         .onHover { isHovered = $0 }
+        // Defensive only: a cell stuck at `isHovered == true` after scrolling away from a stationary pointer was NOT
+        // reproduced by hand; this just guarantees the dimmed chrome cannot outlive the cell's appearance. (The `.task(id:)` reset below already
+        // clears it on every (re)appear, so this only covers the time the cell is hidden; a cell that stays on screen while the content moves
+        // under the pointer is not helped by it.)
+        .onDisappear { isHovered = false }
         .task(id: ThumbnailTaskKey(path: photo.editKey, revision: thumbnailRevision)) {
             // Reset immediately: a reused cell carries over `@State` from
             // whatever photo it PREVIOUSLY showed (same as `image`/

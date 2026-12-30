@@ -68,4 +68,19 @@ final class CellChromeTests: XCTestCase {
     func testTheSelectionPlateFitsInTheGridSpacing() {
         XCTAssertLessThan(CellChrome.selectionPlateOutset * 2, 12)
     }
+
+    /// Defensive reset (stuck hover was never reproduced): the cell clears `isHovered` when it disappears. Scoped to the
+    /// `LibraryThumbnailCell` struct text so an `.onDisappear` elsewhere in the file cannot satisfy it.
+    func testTheCellClearsHoverWhenItDisappears() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/UI/LibraryGridView.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "private struct LibraryThumbnailCell: View {"))
+        let rest = text[start.upperBound...]
+        // The NEAREST following top-level type marker ends the cell's text.
+        let ends = ["\nprivate struct ", "\nstruct ", "\nfinal class ", "\nenum ", "\nextension "].compactMap { rest.range(of: $0)?.lowerBound }
+        let end = ends.min() ?? rest.endIndex
+        let cell = String(rest[..<end])
+        XCTAssertTrue(cell.contains(".onDisappear { isHovered = false }"))
+    }
 }

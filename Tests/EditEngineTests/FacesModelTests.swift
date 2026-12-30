@@ -601,7 +601,7 @@ final class FacesModelTests: XCTestCase {
         let end = try XCTUnwrap(rest.range(of: "private func "))
         let body = String(rest[..<end.lowerBound])
         let cancel = try XCTUnwrap(body.range(of: "catch is CancellationError {"))
-        let message = try XCTUnwrap(body.range(of: "statusMessage = \"Couldn't read people"))
+        let message = try XCTUnwrap(body.range(of: "statusMessage = \"\\(Self.readErrorPrefix)"))
         XCTAssertLessThan(cancel.lowerBound, message.lowerBound, "cancellation is handled before the message")
         let generic = try XCTUnwrap(body.range(of: "} catch {", options: .backwards))
         XCTAssertLessThan(generic.lowerBound, message.lowerBound)
@@ -622,5 +622,29 @@ final class FacesModelTests: XCTestCase {
         let ret = try XCTUnwrap(after.range(of: "return"))
         let closing = try XCTUnwrap(after.range(of: "} catch {"))
         XCTAssertLessThan(ret.lowerBound, closing.lowerBound, "the cancellation branch returns before the generic catch")
+    }
+
+    /// Behavioural: a later successful reload clears a stale read error, and only that one.
+    func testSuccessfulReloadClearsOnlyAStaleReadError() async throws {
+        try await setUpModel()
+        model.statusMessage = "\(FacesModel.readErrorPrefix): x"
+        await model.reload()
+        XCTAssertNil(model.statusMessage)
+        model.statusMessage = "Scanning…"
+        await model.reload()
+        XCTAssertEqual(model.statusMessage, "Scanning…")
+    }
+
+    /// Source pin: `reload()` clears the message after `isLatest(token)` and keys on the shared prefix, which the catch also uses.
+    func testReloadClearsReadErrorOnlyByPrefixAfterTheLatestCheck() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/FacesModel.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "func reload() async {"))
+        let rest = text[start.upperBound...]
+        let body = String(rest.prefix(upTo: try XCTUnwrap(rest.range(of: "private func ")).lowerBound))
+        let latest = try XCTUnwrap(body.range(of: "reloadLoadGate.isLatest(token) {"))
+        let clear = try XCTUnwrap(body.range(of: "message.hasPrefix(Self.readErrorPrefix)"))
+        XCTAssertLessThan(latest.lowerBound, clear.lowerBound)
+        XCTAssertTrue(body.contains("statusMessage = \"\\(Self.readErrorPrefix)"), "the catch uses the same constant")
     }
 }

@@ -69,6 +69,9 @@ final class FacesModel: ObservableObject {
 
     // MARK: Loading
 
+    /// Start of the message `reload()` shows when the catalog read fails; the success path clears only a message with this prefix.
+    static let readErrorPrefix = "Couldn't read people"
+
     /// Re-reads people, counts and tile crops from the catalog.
     func reload() async {
         guard let database else { return }
@@ -85,6 +88,8 @@ final class FacesModel: ObservableObject {
                 tileCrops = crops
                 unsortedCount = unsorted
                 smallFaceCount = small
+                // A transient read error from an earlier reload is stale now; any other status message (scan, rename, merge) is not ours.
+                if let message = statusMessage, message.hasPrefix(Self.readErrorPrefix) { statusMessage = nil }
                 if case .person(let id)? = selection, !loaded.contains(where: { $0.id == id }) { selection = nil }
             }
             await reloadSelectedFaces()
@@ -92,7 +97,7 @@ final class FacesModel: ObservableObject {
             return // the People sheet closed: nothing to report
         } catch {
             // An older reload that failed after a newer one succeeded must not put a stale error on screen.
-            if reloadLoadGate.isLatest(token) { statusMessage = "Couldn't read people: \(error.localizedDescription)" }
+            if reloadLoadGate.isLatest(token) { statusMessage = "\(Self.readErrorPrefix): \(error.localizedDescription)" }
         }
     }
 

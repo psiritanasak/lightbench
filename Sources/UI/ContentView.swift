@@ -1915,6 +1915,16 @@ struct ContentView: View {
                 isImagePaneFocused = true
             }
         }
+        // Cull replaces the whole window, so when it ends back into the Editor (`showLibrary` is already false: no change to re-fire the
+        // handler above) the image pane has lost keyboard focus and the photo keys (F, 1-5, ...) did nothing until a click. MEASURED on screen
+        // 2026-12-30: F toggled Pick in a fresh Editor but not after Cull + Esc. One turn later, once the Editor is back, claim focus again.
+        .onChange(of: cull.isActive) { _, active in
+            guard !active, !showLibrary else { return }
+            DispatchQueue.main.async {
+                guard !showLibrary, !cull.isActive, !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                isImagePaneFocused = true
+            }
+        }
         .toolbar {
             libraryToolbarItems.withoutToolbarBackground()
             cropDoneToolbarItem

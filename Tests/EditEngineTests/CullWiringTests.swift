@@ -89,5 +89,22 @@ final class CullWiringTests: XCTestCase {
         XCTAssertTrue(view.contains("press.phase == .repeat"))
         XCTAssertTrue(view.contains("case .previous, .next: break"))
     }
-}
 
+    /// Cull replaces the window, so ending it into the Editor loses image-pane focus (measured on screen: F did nothing after Cull + Esc). The
+    /// Editor claims it back when `cull.isActive` turns false, one turn later and not while a text field is editing.
+    func testTheEditorClaimsImagePaneFocusWhenCullEnds() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/ContentView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: ".onChange(of: cull.isActive) { _, active in"))
+        // The handler ends where the toolbar modifiers begin (a fixed size would let the NEXT handler's focus line satisfy the pin).
+        let rest = text[start.lowerBound...]
+        let end = try XCTUnwrap(rest.range(of: ".toolbar {"))
+        let body = String(rest[..<end.lowerBound])
+        XCTAssertTrue(body.contains("guard !active, !showLibrary else { return }"), "only when Cull ended and the Editor is showing")
+        XCTAssertTrue(body.contains("guard !showLibrary, !cull.isActive,"), "re-checked inside the async block")
+        let async = try XCTUnwrap(body.range(of: "DispatchQueue.main.async"))
+        let focus = try XCTUnwrap(body.range(of: "isImagePaneFocused = true"))
+        XCTAssertLessThan(async.lowerBound, focus.lowerBound, "focus is claimed one turn later, once the Editor is back")
+        XCTAssertTrue(body.contains("firstResponder is NSTextView"), "never steals focus from a text field")
+    }
+}

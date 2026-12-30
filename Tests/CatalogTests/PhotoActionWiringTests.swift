@@ -216,4 +216,14 @@ final class PhotoActionWiringTests: XCTestCase {
             XCTAssertEqual(holders.subtracting(["PhotoActionMenu.swift"]), shared[id] ?? [], "\(literal) appears in an unexpected file")
         }
     }
+
+    func testRenameGatesFollowToolSheetIsBusyInTheContextAndTheUndoMenuItem() throws {
+        let performer = try source("Sources/UI/PhotoActionPerformer.swift")
+        XCTAssertTrue(performer.contains("context.toolSheetBusy = catalog.toolSheetIsBusy"), "the live context fills toolSheetBusy")
+        let app = try source("Sources/App/PhotoAppApp.swift")
+        let start = try XCTUnwrap(app.range(of: "Button(\"Undo Rename\")"))
+        let tail = app[start.upperBound...]
+        let end = try XCTUnwrap(tail.range(of: "Divider()"))
+        XCTAssertTrue(tail[..<end.lowerBound].contains("catalog.toolSheetIsBusy"), "Undo Rename is disabled while a tool sheet is busy")
+    }
 }

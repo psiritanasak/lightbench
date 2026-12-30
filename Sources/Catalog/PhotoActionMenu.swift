@@ -64,6 +64,9 @@ struct PhotoActionContext: Equatable, Sendable {
     var hasCollections = false
     /// `catalog.smartPreviews.isBusy`: the Smart Preview build queue has work (running or paused).
     var smartPreviewQueueBusy = false
+    /// `catalog.toolSheetIsBusy`: a tool sheet's work (a Faces/Duplicates scan winding down after Done, Recently Deleted, ...) is still
+    /// running. `ContentView` drops a Rename request in this state, so Rename Files must be disabled rather than silently do nothing.
+    var toolSheetBusy = false
 
     /// Any of the five Library sheets is up.
     var sheetUp: Bool { keywordSheetOpen || infoSheetOpen || duplicatesSheetOpen || peopleSheetOpen || autoStackSheetOpen }
@@ -278,7 +281,7 @@ enum PhotoActionMenu {
                 && !c.loadInFlight && !c.otherSheetIsPresented
         case .renameFiles:
             // Library only since A3 (it moved to the Library menu): in the Editor a hidden Library selection must not enable it.
-            return library && t.count > 0 && !renameBusy && !c.loadInFlight && !c.mergeBusy && !c.fileToolBusy && !c.sheetUp
+            return library && t.count > 0 && !renameBusy && !c.loadInFlight && !c.mergeBusy && !c.fileToolBusy && !c.sheetUp && !c.toolSheetBusy
         case .locate:
             return library && t.count > 0 && !c.renameInProgress
         case .removeFromLibrary:

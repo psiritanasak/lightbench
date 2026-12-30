@@ -571,4 +571,39 @@ final class FacesModelTests: XCTestCase {
         let assign = try XCTUnwrap(body.range(of: "selectedFaces = loaded"))
         XCTAssertLessThan(check.lowerBound, assign.lowerBound, "the latest-check guards the assignment")
     }
+
+    /// Source pin: `reload()` takes its token before its first `await` and checks `isLatest` before assigning `people`.
+    func testReloadTakesItsTokenBeforeAwaitingAndChecksItBeforeAssigning() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/FacesModel.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "func reload() async {"))
+        let rest = text[start.upperBound...]
+        let end = try XCTUnwrap(rest.range(of: "private func "))
+        let body = String(rest[..<end.lowerBound])
+        let begin = try XCTUnwrap(body.range(of: "reloadLoadGate.begin()"))
+        let firstAwait = try XCTUnwrap(body.range(of: "await "))
+        XCTAssertLessThan(begin.lowerBound, firstAwait.lowerBound, "the token is taken before the first await")
+        let check = try XCTUnwrap(body.range(of: "reloadLoadGate.isLatest(token)"))
+        let trailing = try XCTUnwrap(body.range(of: "await reloadSelectedFaces()"))
+        for assignment in ["people = loaded", "tileCrops = crops", "unsortedCount = ", "smallFaceCount = ", "selection = nil"] {
+            let assign = try XCTUnwrap(body.range(of: assignment), assignment)
+            XCTAssertLessThan(check.lowerBound, assign.lowerBound, "the latest-check guards \(assignment)")
+            XCTAssertLessThan(assign.lowerBound, trailing.lowerBound, "\(assignment) sits inside the gated block, before the trailing load")
+        }
+    }
+
+    /// Source pin: a cancelled `reloadSelectedFaces` returns without assigning (it must not blank a good list).
+    func testReloadSelectedFacesReturnsOnCancellationWithoutAssigning() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/FacesModel.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "private func reloadSelectedFaces() async {"))
+        let body = String(text[start.upperBound...].prefix(upTo: try XCTUnwrap(text.range(of: "// MARK: Marking")).lowerBound))
+        let cancel = try XCTUnwrap(body.range(of: "catch is CancellationError {"))
+        let assign = try XCTUnwrap(body.range(of: "selectedFaces = loaded"))
+        XCTAssertLessThan(cancel.lowerBound, assign.lowerBound)
+        let after = body[cancel.upperBound...]
+        let ret = try XCTUnwrap(after.range(of: "return"))
+        let closing = try XCTUnwrap(after.range(of: "} catch {"))
+        XCTAssertLessThan(ret.lowerBound, closing.lowerBound, "the cancellation branch returns before the generic catch")
+    }
 }

@@ -64,21 +64,29 @@ final class FacesModel: ObservableObject {
     private var generation = 0
     /// One number per `reloadSelectedFaces()` call: two loads for the SAME selection can finish out of order, and only the latest may land.
     private var selectedFacesLoadGate = LatestLoadGate()
+    /// One number per `reload()` call: two overlapping reloads can finish out of order, and only the latest may assign people and counts.
+    private var reloadLoadGate = LatestLoadGate()
 
     // MARK: Loading
 
     /// Re-reads people, counts and tile crops from the catalog.
     func reload() async {
         guard let database else { return }
+        let token = reloadLoadGate.begin()
         do {
             let loaded = try await database.peopleSummaries()
             var crops: [Int64: Data] = [:]
             for person in loaded { if let crop = try await database.representativeCrop(forPersonID: person.id) { crops[person.id] = crop } }
-            people = loaded
-            tileCrops = crops
-            unsortedCount = try await database.unassignedFaceCount()
-            smallFaceCount = try await database.smallFaceCount()
-            if case .person(let id)? = selection, !loaded.contains(where: { $0.id == id }) { selection = nil }
+            let unsorted = try await database.unassignedFaceCount()
+            let small = try await database.smallFaceCount()
+            // An older reload that finished last must not overwrite a newer one's result. It still runs the call below: that has its own gate.
+            if reloadLoadGate.isLatest(token) {
+                people = loaded
+                tileCrops = crops
+                unsortedCount = unsorted
+                smallFaceCount = small
+                if case .person(let id)? = selection, !loaded.contains(where: { $0.id == id }) { selection = nil }
+            }
             await reloadSelectedFaces()
         } catch {
             statusMessage = "Couldn't read people: \(error.localizedDescription)"
@@ -98,6 +106,8 @@ final class FacesModel: ObservableObject {
             case .smallFaces?: loaded = try await database.smallFaces()
             case nil: loaded = []
             }
+        } catch is CancellationError {
+            return // a cancelled load must not blank a good list
         } catch {
             loaded = []
         }

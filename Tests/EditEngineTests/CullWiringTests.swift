@@ -34,7 +34,7 @@ final class CullWiringTests: XCTestCase {
         let text = app.joined(separator: "\n")
         // Copy / Paste Settings, Create Virtual Copy, Stack, Merge, XMP and Rename Files read the model, which is off in `.cull`
         // (`testTheModelItemsAreOffWhileCulling` below); the scene must hand it the cull state.
-        XCTAssertTrue(text.contains("cullActive: cull.isActive, showLibrary: showLibrary, exportActive: false"), "the model's cull mode comes from the cull model")
+        XCTAssertTrue(text.contains("cullActive: cull.isActive, showLibrary: showLibrary, exportActive: catalog.exportActive"), "the model's cull mode comes from the cull model")
         for (title, needle) in [("Edit Keywords", "cullActive: cull.isActive, libraryBlocked: keywordsLibraryBlocked"),
                                 ("Find Duplicates", "cull.isActive || !showLibrary || catalog.duplicatesSheetPresented"),
                                 ("Undo Rename", "cull.isActive || !renameModel.canUndo")] {

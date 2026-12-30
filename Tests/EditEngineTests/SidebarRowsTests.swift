@@ -213,4 +213,35 @@ final class SidebarRowsTests: XCTestCase {
                                          editing: .renameSmart(5))
         XCTAssertEqual(smartRows.filter(\.isEditing).map(\.id), ["smart-5"])
     }
+
+    // MARK: rowID (keyboard scroll target)
+
+    func testRowIDForEachKindOfItemFilter() {
+        let rows = SidebarRows.rows(collections: sample.collections, smartCollections: sample.smart, expandedFolders: [])
+        XCTAssertEqual(SidebarRows.rowID(for: .allPhotos, in: rows), "all")
+        XCTAssertEqual(SidebarRows.rowID(for: .collection(1), in: rows), "collection-1")
+        XCTAssertEqual(SidebarRows.rowID(for: .collection(20), in: rows), "folder-20")
+        XCTAssertEqual(SidebarRows.rowID(for: .smartCollection(5), in: rows), "smart-5")
+    }
+
+    func testRowIDIsNilForAHiddenOrUnknownFilter() {
+        let collapsed = SidebarRows.rows(collections: sample.collections, smartCollections: sample.smart, expandedFolders: [])
+        XCTAssertNil(SidebarRows.rowID(for: .collection(11), in: collapsed), "Alps is inside the collapsed 2024 folder")
+        XCTAssertNil(SidebarRows.rowID(for: .collection(999), in: collapsed))
+        let expanded = SidebarRows.rows(collections: sample.collections, smartCollections: sample.smart, expandedFolders: [10])
+        XCTAssertEqual(SidebarRows.rowID(for: .collection(11), in: expanded), "folder-11")
+    }
+
+    func testUpAndDownHandlersScrollTheSelectionIntoView() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/UI/CollectionSidebarView.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+        for key in [".upArrow", ".downArrow"] {
+            let start = try XCTUnwrap(source.range(of: ".onKeyPress(\(key))"))
+            let line = String(source[start.lowerBound...].prefix { $0 != "\n" })
+            XCTAssertTrue(line.contains("scrollSelectionIntoView(proxy, rows)"), "\(key) handler must scroll")
+            XCTAssertTrue(line.contains("focusedEdit != nil"), "\(key) keeps its edit guard")
+        }
+        XCTAssertTrue(source.contains("SidebarRows.rowID(for: catalog.selectedFilter, in: rows)"))
+    }
 }

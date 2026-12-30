@@ -112,6 +112,12 @@ enum SidebarRows {
         rows.compactMap { $0.kind == .item ? $0.filter : nil }
     }
 
+    /// The `id` of the visible selectable row for `filter` (what the sidebar scrolls to), nil when it has no visible row (e.g. inside a
+    /// collapsed folder). An album and a folder never share a filter, so the first match is the row.
+    static func rowID(for filter: LibraryFilter, in rows: [SidebarRow]) -> String? {
+        rows.first { $0.kind == .item && $0.filter == filter }?.id
+    }
+
     /// The filter `offset` rows away from `current` among the visible selectable rows, clamped at both ends. An unknown `current` (its
     /// row is hidden, e.g. inside a collapsed folder) selects the first row for a forward move and stays put for none.
     static func moved(from current: LibraryFilter, by offset: Int, in rows: [SidebarRow]) -> LibraryFilter {

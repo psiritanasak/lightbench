@@ -88,8 +88,11 @@ final class FacesModel: ObservableObject {
                 if case .person(let id)? = selection, !loaded.contains(where: { $0.id == id }) { selection = nil }
             }
             await reloadSelectedFaces()
+        } catch is CancellationError {
+            return // the People sheet closed: nothing to report
         } catch {
-            statusMessage = "Couldn't read people: \(error.localizedDescription)"
+            // An older reload that failed after a newer one succeeded must not put a stale error on screen.
+            if reloadLoadGate.isLatest(token) { statusMessage = "Couldn't read people: \(error.localizedDescription)" }
         }
     }
 

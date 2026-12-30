@@ -592,6 +592,23 @@ final class FacesModelTests: XCTestCase {
         }
     }
 
+    /// Source pin: `reload()`'s catch ignores cancellation and only reports an error when its reload is still the latest.
+    func testReloadCatchIgnoresCancellationAndStaleErrors() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/FacesModel.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "func reload() async {"))
+        let rest = text[start.upperBound...]
+        let end = try XCTUnwrap(rest.range(of: "private func "))
+        let body = String(rest[..<end.lowerBound])
+        let cancel = try XCTUnwrap(body.range(of: "catch is CancellationError {"))
+        let message = try XCTUnwrap(body.range(of: "statusMessage = \"Couldn't read people"))
+        XCTAssertLessThan(cancel.lowerBound, message.lowerBound, "cancellation is handled before the message")
+        let generic = try XCTUnwrap(body.range(of: "} catch {", options: .backwards))
+        XCTAssertLessThan(generic.lowerBound, message.lowerBound)
+        let beforeMessage = body[generic.upperBound..<message.lowerBound]
+        XCTAssertTrue(beforeMessage.contains("isLatest(token)"), "the generic catch checks the token before the error message")
+    }
+
     /// Source pin: a cancelled `reloadSelectedFaces` returns without assigning (it must not blank a good list).
     func testReloadSelectedFacesReturnsOnCancellationWithoutAssigning() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

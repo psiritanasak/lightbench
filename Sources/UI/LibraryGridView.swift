@@ -585,6 +585,8 @@ struct LibraryGridView: View {
         default: break
         }
         if let character = keyPress.characters.first, let command = PhotoKeyCommand.command(for: character) {
+            // A held key repeats: swallow it (handled, so no beep) instead of re-applying the toggle / rating.
+            guard PhotoKeyCommand.acts(onRepeat: keyPress.phase == .repeat) else { return .handled }
             switch command {
             case .rating(let digit): return setRatingOnFocused(digit, in: displayed)
             case .label(let label): return setLabelOnFocused(label, in: displayed)

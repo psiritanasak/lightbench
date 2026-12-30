@@ -54,4 +54,40 @@ final class PhotoKeyCommandTests: XCTestCase {
         XCTAssertEqual(PhotoKeyCommand.label(.red).label(from: .blue), .red)
         XCTAssertNil(PhotoKeyCommand.flag(nil).label(from: .red))
     }
+
+    // MARK: held keys
+
+    func testRepeatDoesNotAct() {
+        XCTAssertTrue(PhotoKeyCommand.acts(onRepeat: false))
+        XCTAssertFalse(PhotoKeyCommand.acts(onRepeat: true))
+        // Only photo keys are subject to the rule; arrows / pan keys are not photo keys and keep repeating.
+        for c in ["a", "-", "="] as [Character] { XCTAssertNil(PhotoKeyCommand.command(for: c)) }
+        XCTAssertNotNil(PhotoKeyCommand.command(for: "f"))
+    }
+
+    private func text(_ relative: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(relative), encoding: .utf8)
+    }
+
+    private func index(of needle: String, in haystack: String) throws -> String.Index {
+        try XCTUnwrap(haystack.range(of: needle)?.lowerBound, "missing \(needle)")
+    }
+
+    func testGridConsultsPhaseBeforeApplying() throws {
+        let src = try text("Sources/UI/LibraryGridView.swift")
+        let body = String(src[try index(of: "func handleKeyPress(", in: src)...])
+        let phase = try index(of: "PhotoKeyCommand.acts(onRepeat:", in: body)
+        XCTAssertLessThan(phase, try index(of: "setRatingOnFocused(", in: body))
+        XCTAssertLessThan(phase, try index(of: "setFlagOnFocused(", in: body))
+        XCTAssertLessThan(phase, try index(of: "setLabelOnFocused(", in: body))
+    }
+
+    func testEditorConsultsPhaseBeforeApplying() throws {
+        let src = try text("Sources/UI/ContentView.swift")
+        let body = String(src[try index(of: "func handleImagePaneKeyPress(", in: src)...])
+        let phase = try index(of: "PhotoKeyCommand.acts(onRepeat:", in: body)
+        XCTAssertLessThan(phase, try index(of: "editorMeta.apply(", in: body))
+        XCTAssertLessThan(phase, try index(of: "handlePanKeyPress(keyPress)", in: body))
+    }
 }

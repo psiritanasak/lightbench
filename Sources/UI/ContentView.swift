@@ -835,8 +835,14 @@ struct ContentView: View {
         // Rating / flag / label keys (1-5, P/X/U/F/., 6-9 — `0` stays "reset zoom"): the same table as the Library grid. Only when
         // the open photo has a catalog row (`editorMeta.apply` is false otherwise, so any other key still reaches pan handling).
         if !isCroppingActive, let character = keyPress.characters.first,
-           let command = PhotoKeyCommand.command(for: character, allowsZero: false), editorMeta.apply(command) {
-            return .handled
+           let command = PhotoKeyCommand.command(for: character, allowsZero: false) {
+            // A held photo key repeats: swallow it (handled) without acting, but only when a catalog row exists, so with none the
+            // key still falls through to pan handling exactly as a fresh press does.
+            if !PhotoKeyCommand.acts(onRepeat: keyPress.phase == .repeat) {
+                if editorMeta.photo != nil { return .handled }
+            } else if editorMeta.apply(command) {
+                return .handled
+            }
         }
         if canZoom, zoomScale > 1, compareMode != .split {
             return handlePanKeyPress(keyPress)

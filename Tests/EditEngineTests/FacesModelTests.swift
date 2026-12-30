@@ -546,4 +546,29 @@ final class FacesModelTests: XCTestCase {
         await running.value
         XCTAssertTrue(model.markedFaceIDs.isEmpty, "marks belong to the selection they were made in")
     }
+
+    func testLatestLoadGateOnlyTheNewestTokenIsCurrent() {
+        var gate = LatestLoadGate()
+        let first = gate.begin()
+        XCTAssertTrue(gate.isLatest(first))
+        let second = gate.begin()
+        XCTAssertFalse(gate.isLatest(first), "an older load was overtaken")
+        XCTAssertTrue(gate.isLatest(second))
+        XCTAssertNotEqual(first, second)
+    }
+
+    /// Source pin (the out-of-order race itself needs a hook into the database await, which does not exist): the token is taken before the
+    /// first `await`, and `isLatest` is checked before `selectedFaces` is assigned.
+    func testReloadSelectedFacesTakesItsTokenBeforeAwaitingAndChecksItBeforeAssigning() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Sources/UI/FacesModel.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "private func reloadSelectedFaces() async {"))
+        let body = String(text[start.upperBound...].prefix(upTo: try XCTUnwrap(text.range(of: "// MARK: Marking")).lowerBound))
+        let begin = try XCTUnwrap(body.range(of: "selectedFacesLoadGate.begin()"))
+        let firstAwait = try XCTUnwrap(body.range(of: "await "))
+        XCTAssertLessThan(begin.lowerBound, firstAwait.lowerBound, "the token is taken before the first await")
+        let check = try XCTUnwrap(body.range(of: "selectedFacesLoadGate.isLatest(token)"))
+        let assign = try XCTUnwrap(body.range(of: "selectedFaces = loaded"))
+        XCTAssertLessThan(check.lowerBound, assign.lowerBound, "the latest-check guards the assignment")
+    }
 }

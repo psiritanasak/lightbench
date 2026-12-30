@@ -1,5 +1,12 @@
 import Foundation
 
+/// Hands out increasing numbers so a slow, older load can tell it was overtaken: only the token from the latest `begin()` is current.
+struct LatestLoadGate {
+    private(set) var current = 0
+    mutating func begin() -> Int { current += 1; return current }
+    func isLatest(_ token: Int) -> Bool { token == current }
+}
+
 /// State for the People sheet: runs the cancellable face scan, regroups every stored face, and exposes people and their faces for
 /// review and correction. Everything is on-device and catalog-only: it reads photo files and writes only catalog rows. It never
 /// modifies a photo file or a sidecar.
@@ -55,6 +62,8 @@ final class FacesModel: ObservableObject {
 
     private var task: Task<Void, Never>?
     private var generation = 0
+    /// One number per `reloadSelectedFaces()` call: two loads for the SAME selection can finish out of order, and only the latest may land.
+    private var selectedFacesLoadGate = LatestLoadGate()
 
     // MARK: Loading
 
@@ -80,6 +89,7 @@ final class FacesModel: ObservableObject {
         guard let database else { selectedFaces = []; return }
         // A slower, older load must not land under a newer selection (the grid's menu would act on the wrong person's faces).
         let requested = selection
+        let token = selectedFacesLoadGate.begin()
         var loaded: [Face] = []
         do {
             switch requested {
@@ -91,7 +101,7 @@ final class FacesModel: ObservableObject {
         } catch {
             loaded = []
         }
-        if selection == requested {
+        if selection == requested, selectedFacesLoadGate.isLatest(token) {
             selectedFaces = loaded
             // A face that left the list (assigned away, a rescan) must not stay marked: an action would act on it unseen.
             markedFaceIDs.formIntersection(Set(loaded.compactMap(\.id)))

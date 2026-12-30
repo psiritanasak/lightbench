@@ -696,7 +696,8 @@ final class RelocateFolderModelTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         guard slowRunStarted else {
-            slow.cancel()
+            slow.cancel() // `refreshMissingFolders` never checks for cancellation, so also let the slow run finish before the test returns
+            await slow.value
             XCTFail("timed out after 5 s waiting for missingFoldersGeneration == 1 (the slow refreshMissingFolders run never started; generation is \(catalog.missingFoldersGeneration))")
             return
         }

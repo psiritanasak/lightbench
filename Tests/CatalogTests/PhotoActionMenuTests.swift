@@ -687,6 +687,16 @@ final class PhotoActionMenuTests: XCTestCase {
         }
     }
 
+    func testRenameFilesIsDisabledWhileAToolSheetIsBusyAndNothingElseChanges() {
+        XCTAssertTrue(enabled(.renameFiles, selection, library), "baseline: enabled")
+        var busy = library
+        busy.toolSheetBusy = true
+        XCTAssertFalse(enabled(.renameFiles, selection, busy), "ContentView drops a Rename request while catalog.toolSheetIsBusy")
+        for action in PhotoActionID.allCases where action != .renameFiles {
+            XCTAssertEqual(enabled(action, selection, busy), enabled(action, selection, library), "\(action) is unchanged by toolSheetBusy")
+        }
+    }
+
     func testCopySettingsOnACellNeedsTheOpenPhoto() {
         // The plan's addition (the menu bar's Copy Settings is not subject to it): a cell or bar target is enabled only when the open
         // photo is among its photos.

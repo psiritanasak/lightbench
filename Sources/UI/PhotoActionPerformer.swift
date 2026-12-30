@@ -30,6 +30,7 @@ extension PhotoActionContext {
         context.keywordSheetOpen = catalog.keywordSheetPhotoIDs != nil; context.infoSheetOpen = catalog.infoSheetPhotoIDs != nil; context.duplicatesSheetOpen = catalog.duplicatesSheetPresented; context.peopleSheetOpen = catalog.peopleSheetPresented; context.autoStackSheetOpen = catalog.autoStackSheetPresented; context.autoStackWorking = catalog.autoStack.isWorking
         context.hasCollections = !catalog.collections.isEmpty
         context.smartPreviewQueueBusy = catalog.smartPreviewQueueBusy
+        context.toolSheetBusy = catalog.toolSheetIsBusy
         return context
     }
 }

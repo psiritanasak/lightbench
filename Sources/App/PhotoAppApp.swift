@@ -405,7 +405,7 @@ struct PhotoAppApp: App {
                 Button("Undo Rename") { renameModel.request = .undo }
                     .disabled(
                         cull.isActive || !renameModel.canUndo || renameModel.isWorking || renameModel.isPresentingSheet || catalog.mergeBusy || catalog.fileToolBusy
-                            || document.isLoadInFlight || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || !showLibrary
+                            || catalog.toolSheetIsBusy || document.isLoadInFlight || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || catalog.duplicatesSheetPresented || catalog.peopleSheetPresented || catalog.autoStackSheetPresented || !showLibrary
                     )
                 Divider()
                 // Library-only, destructive: only REQUEST (`TrashDialogModifier` confirms, naming what the Library is showing).

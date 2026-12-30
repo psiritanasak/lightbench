@@ -1833,7 +1833,9 @@ final class CatalogModel: ObservableObject {
         duplicates.scan(photos: smartCollectionSourcePhotos, database: database)
     }
 
-    /// True while a Library tool sheet (keywords, duplicates, people) is up or one of their scans runs; batch rename must not start then.
+    /// True while any Library tool sheet or the work behind one is up or running: keywords, info, duplicates (and its scan), people (and face scan),
+    /// Auto Stack, Recently Deleted, Merge, XMP, Trash, Copy Photos, Tether, catalog backup/repair, a drop import, Relocate Folder.
+    /// Batch rename (and a few menu gates) must not start then.
     var toolSheetIsBusy: Bool { toolSheetIsBusyCore || dropImportBusy || relocateFolderBusy }
 
     /// `toolSheetIsBusy` without Relocate Folder's OWN flag (what that tool checks, so it does not refuse itself).

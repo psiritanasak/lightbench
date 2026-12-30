@@ -237,7 +237,7 @@ final class PhotoActionMenuTests: XCTestCase {
     func testEachBusyFlagAgainstItsExpectedTable() {
         let osp: Set<PhotoActionID> = [.editKeywords, .editInfo, .stackSelected, .unstack, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .moveToTrash]
         let toolBusy = osp.union([.pasteSettings, .createVirtualCopy, .renameFiles])
-        let sheetUp: Set<PhotoActionID> = [.editInfo, .pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles]
+        let sheetUp: Set<PhotoActionID> = [.editInfo, .pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles, .moveToTrash /* the Trash modifier drops a request while a Library sheet is up */]
         let cases: [(String, (inout PhotoActionContext) -> Void, Set<PhotoActionID>)] = [
             ("loadInFlight", { $0.loadInFlight = true },
              [.pasteSettings, .createVirtualCopy, .mergeHDR, .mergePanorama, .mergeFocusStack, .writeXMP, .readXMP, .renameFiles, .moveToTrash]),
@@ -257,6 +257,7 @@ final class PhotoActionMenuTests: XCTestCase {
             ("peopleSheetOpen", { $0.peopleSheetOpen = true }, sheetUp),
             ("autoStackSheetOpen", { $0.autoStackSheetOpen = true }, sheetUp.union([.stackSelected, .unstack])),
             ("autoStackWorking", { $0.autoStackWorking = true }, [.stackSelected, .unstack]),
+            ("recentlyDeletedOpen", { $0.recentlyDeletedOpen = true }, [.moveToTrash]),
             ("noCollections", { $0.hasCollections = false }, [.collectionMenu])
         ]
         for (name, mutate, expected) in cases {
@@ -609,6 +610,8 @@ final class PhotoActionMenuTests: XCTestCase {
         case .makeCover, .removeFromStack, .removeFromLibrary: return t.count == 0
         case .openInEditor: return t.count == 0 || c.renameWorking
         case .export: return c.exportActive
+        // The Trash modifier drops a request while a Library sheet is up, so the item is off then (added with the Recently Deleted gate).
+        case .moveToTrash: return c.sheetUp
         default: return false
         }
     }
@@ -695,6 +698,40 @@ final class PhotoActionMenuTests: XCTestCase {
         for action in PhotoActionID.allCases where action != .renameFiles {
             XCTAssertEqual(enabled(action, selection, busy), enabled(action, selection, library), "\(action) is unchanged by toolSheetBusy")
         }
+    }
+
+    func testMoveToTrashIsDisabledWhileRecentlyDeletedIsUpAndNothingElseChanges() {
+        XCTAssertTrue(enabled(.moveToTrash, selection, library), "baseline: enabled")
+        var open = library
+        open.recentlyDeletedOpen = true
+        XCTAssertFalse(enabled(.moveToTrash, selection, open), "TrashDialogModifier drops a request while Recently Deleted is up")
+        for action in PhotoActionID.allCases where action != .moveToTrash {
+            XCTAssertEqual(enabled(action, selection, open), enabled(action, selection, library), "\(action) is unchanged by recentlyDeletedOpen")
+        }
+        // toolSheetBusy is not a subset of the Trash's blocked expression, so it must NOT disable Move to Trash.
+        var busy = library
+        busy.toolSheetBusy = true
+        XCTAssertTrue(enabled(.moveToTrash, selection, busy), "toolSheetBusy alone does not block the Trash")
+        // A Library sheet being up does.
+        var sheet = library
+        sheet.keywordSheetOpen = true
+        XCTAssertFalse(enabled(.moveToTrash, selection, sheet))
+    }
+
+    func testMoveRejectedMenuItemDisabledExpressionMatchesTheTrashBlockedTerms() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("Sources/App/PhotoAppApp.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(app.range(of: "Button(\"Move Rejected to Trash…\")"))
+        let rest = app[start.upperBound...]
+        let end = [rest.range(of: "Button("), rest.range(of: "Divider()")].compactMap { $0?.lowerBound }.min() ?? rest.endIndex
+        let item = String(rest[..<end])
+        XCTAssertTrue(item.contains(".disabled("))
+        for term in ["actionContext.otherSheetIsPresented", "actionContext.recentlyDeletedOpen", "catalog.fileToolBusy", "catalog.mergeBusy",
+                     "catalog.duplicatesSheetPresented", "catalog.keywordSheetPhotoIDs != nil", "catalog.infoSheetPhotoIDs != nil",
+                     "catalog.peopleSheetPresented", "catalog.autoStackSheetPresented"] {
+            XCTAssertTrue(item.contains(term), "Move Rejected to Trash… must be disabled on \(term)")
+        }
+        XCTAssertFalse(item.contains("toolSheetIsBusy"), "toolSheetIsBusy is not a subset of the Trash's blocked expression")
     }
 
     func testCopySettingsOnACellNeedsTheOpenPhoto() {

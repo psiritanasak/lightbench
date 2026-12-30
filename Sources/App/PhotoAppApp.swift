@@ -414,6 +414,7 @@ struct PhotoAppApp: App {
                         cull.isActive || !showLibrary || catalog.fileToolBusy || catalog.mergeBusy || catalog.peopleSheetPresented || catalog.autoStackSheetPresented
                             || catalog.duplicatesSheetPresented || catalog.keywordSheetPhotoIDs != nil || catalog.infoSheetPhotoIDs != nil || renameModel.isWorking
                             || renameModel.isPresentingSheet || document.isLoadInFlight
+                            || actionContext.otherSheetIsPresented || actionContext.recentlyDeletedOpen
                     )
                 // Library-only; only REQUESTS (`RecentlyDeletedSheetModifier` drops it while another sheet is up). No default shortcut.
                 Button("Recently Deleted…") { catalog.recentlyDeletedRequested = true }

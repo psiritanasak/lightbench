@@ -67,6 +67,10 @@ struct PhotoActionContext: Equatable, Sendable {
     /// `catalog.toolSheetIsBusy`: a tool sheet's work (a Faces/Duplicates scan winding down after Done, Recently Deleted, ...) is still
     /// running. `ContentView` drops a Rename request in this state, so Rename Files must be disabled rather than silently do nothing.
     var toolSheetBusy = false
+    /// `catalog.recentlyDeletedPresented`: the Recently Deleted sheet is up. `TrashDialogModifier` drops a Trash request then
+    /// (`LibraryToolSheetsModifier` adds it to `blocked`), so Move to Trash must be disabled. Not `toolSheetBusy`: that is NOT a subset
+    /// of what the Trash blocks on (it also holds tether/backup/scan flags the Trash ignores).
+    var recentlyDeletedOpen = false
 
     /// Any of the five Library sheets is up.
     var sheetUp: Bool { keywordSheetOpen || infoSheetOpen || duplicatesSheetOpen || peopleSheetOpen || autoStackSheetOpen }
@@ -288,7 +292,7 @@ enum PhotoActionMenu {
             return t.count > 0
         case .moveToTrash:
             return library && t.visibleCount > 0 && !c.otherSheetIsPresented && !c.fileToolBusy && !c.mergeBusy
-                && !c.renameWorking && !c.loadInFlight
+                && !c.renameWorking && !c.loadInFlight && !c.sheetUp && !c.recentlyDeletedOpen
         case .export:
             return t.count > 0 && !c.exportActive && !c.renameWorking
                 && SmartPreviewGate.canExport(visibleCount: t.visibleCount, offlineCount: t.offlineCount)

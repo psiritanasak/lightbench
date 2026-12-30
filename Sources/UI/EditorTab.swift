@@ -42,6 +42,14 @@ enum EditorTab: CaseIterable {
         )
     }
 
+    // MARK: - Crop's Done
+
+    /// Where Crop's Done button goes: back to the tab the user entered Crop from; Adjust when that is unknown (or Crop itself).
+    static func cropDoneDestination(cameFrom: EditorTab?) -> EditorTab {
+        guard let cameFrom, cameFrom != .crop else { return .adjust }
+        return cameFrom
+    }
+
     // MARK: - Tool rail
 
     /// The tabs the right-hand tool rail shows, top to bottom.

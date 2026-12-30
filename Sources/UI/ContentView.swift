@@ -568,6 +568,8 @@ struct ContentView: View {
         editSections: AdjustSectionExpansion(stored: AppPreferences.shared.editPanelOpenSections))
     /// Per-tab sidebar scroll offsets and the retouch-spot / Point Color selections remembered across tab switches (`TabMemory`).
     @State private var tabMemory = TabMemory()
+    /// The tab the user was on when they entered Crop, so Crop's Done returns there (`EditorTab.cropDoneDestination`). Cleared on any exit.
+    @State private var cropReturnTab: EditorTab?
     /// The Looks tab's thumbnail previews. Owned here, not by `LooksTabView`, which is torn down on every tab switch.
     @StateObject private var lookPreviews = LookPreviewModel()
 
@@ -1611,6 +1613,7 @@ struct ContentView: View {
         .onChange(of: document.currentEditKey) { _, _ in // not currentURL: a master and its virtual copy are one URL
             syncEditorMeta()
             isHistoryPresented = false
+            cropReturnTab = nil
             selectedTab = .adjust
             selectedAspect = .freeform
             customAspectRatio = nil
@@ -1663,6 +1666,8 @@ struct ContentView: View {
         }
         .onChange(of: selectedTab) { oldTab, newTab in
             if newTab == .crop { isHistoryPresented = false } // jumping history mid-crop would fight the crop edit
+            // Entering Crop records where from; leaving it any way (Done, another tab, a new photo) forgets it.
+            cropReturnTab = newTab == .crop && oldTab != .crop ? oldTab : nil
             // Remember the owning tab's selection BEFORE the switch clears it (`TabMemory`: only the owner writes its entry).
             tabMemory.stash(leaving: oldTab, retouchSpotID: adjustPanel.selectedRetouchSpotID, pointColorID: adjustPanel.selectedPointColorID)
             let effects = newTab.switchEffects(armed: interactionMode)
@@ -1998,7 +2003,7 @@ struct ContentView: View {
     private var cropDoneToolbarItem: some ToolbarContent {
         if selectedTab == .crop {
             ToolbarItem(placement: .automatic) {
-                Button("Done") { selectedTab = .adjust }
+                Button("Done") { selectedTab = EditorTab.cropDoneDestination(cameFrom: cropReturnTab) }
                     .buttonStyle(FlatButtonStyle(prominent: true))
             }
         }
